@@ -133,7 +133,9 @@ _UIA_MENUITEM_CONTROL_TYPE_ID = 50011
 _UIA_RADIOBUTTON_CONTROL_TYPE_ID = 50013
 _UIA_TABITEM_CONTROL_TYPE_ID = 50019
 _UIA_TEXT_CONTROL_TYPE_ID = 50020
+_UIA_TREE_CONTROL_TYPE_ID = 50023
 _UIA_TREEITEM_CONTROL_TYPE_ID = 50025
+_UIA_GROUP_CONTROL_TYPE_ID = 50026
 _UIA_THUMB_CONTROL_TYPE_ID = 50027
 # Official UIA ids: ScrollBar=50014, DataGrid=50028 (not swapped).
 _UIA_SCROLLBAR_CONTROL_TYPE_ID = 50014
@@ -146,6 +148,7 @@ _UIA_PANE_CONTROL_TYPE_ID = 50033
 _UIA_HEADER_CONTROL_TYPE_ID = 50034
 _UIA_HEADERITEM_CONTROL_TYPE_ID = 50035
 # Live FindAll + OCR-clip field hosts treated as input boxes.
+# Pane/Document stay here for geometry FindAll; EFP tokens are pane/document.
 _UIA_INPUT_CONTROL_TYPE_IDS = (
     _UIA_EDIT_CONTROL_TYPE_ID,
     _UIA_DOCUMENT_CONTROL_TYPE_ID,
@@ -555,8 +558,10 @@ def canonicalize_uia_shell_status_label(text: str | None) -> str:
 def control_type_token_from_id(control_type_id: int | None) -> str:
     """Stable token for a UIA control type, or ``""`` when unmapped.
 
-    Edit/Document/ComboBox/Pane map to ``\"input\"`` so press-time EFP can
-    mark field hosts (FindAll still enumerates them as geometry-only inputs).
+    Edit/ComboBox map to ``\"input\"`` (field hosts). Pane/Document/Tree/Group/
+    List keep distinct tokens so empty-background container clicks can avoid
+    leaf-center snap. FindAll still enumerates Pane/Document via
+    ``_UIA_INPUT_CONTROL_TYPE_IDS``.
     """
     if control_type_id is None:
         return ""
@@ -571,16 +576,18 @@ def control_type_token_from_id(control_type_id: int | None) -> str:
         _UIA_RADIOBUTTON_CONTROL_TYPE_ID: "radio_button",
         _UIA_TABITEM_CONTROL_TYPE_ID: "tab_item",
         _UIA_TEXT_CONTROL_TYPE_ID: "text",
+        _UIA_TREE_CONTROL_TYPE_ID: "tree",
         _UIA_TREEITEM_CONTROL_TYPE_ID: "tree_item",
+        _UIA_GROUP_CONTROL_TYPE_ID: "group",
         _UIA_DATAITEM_CONTROL_TYPE_ID: "data_item",
         _UIA_DATAGRID_CONTROL_TYPE_ID: "data_grid",
         _UIA_SPLITBUTTON_CONTROL_TYPE_ID: "split_button",
         _UIA_HEADER_CONTROL_TYPE_ID: "header",
         _UIA_HEADERITEM_CONTROL_TYPE_ID: "header_item",
         _UIA_EDIT_CONTROL_TYPE_ID: "input",
-        _UIA_DOCUMENT_CONTROL_TYPE_ID: "input",
+        _UIA_DOCUMENT_CONTROL_TYPE_ID: "document",
         _UIA_COMBOBOX_CONTROL_TYPE_ID: "input",
-        _UIA_PANE_CONTROL_TYPE_ID: "input",
+        _UIA_PANE_CONTROL_TYPE_ID: "pane",
         _UIA_THUMB_CONTROL_TYPE_ID: "thumb",
         _UIA_SCROLLBAR_CONTROL_TYPE_ID: "scrollbar",
     }.get(int(control_type_id), "")
@@ -799,40 +806,64 @@ def efp_payload_screen_bbox_xywh(
     return (sx, sy, sw, sh)
 
 
-# Explorer folder Items View list host Names (localized + English).
-# Kept out of usable labeled leaves so icon clicks still force point-child
-# drill onto list_items; empty-background clicks reopen the hub after drill
-# via :func:`efp_payload_opens_uia_hub` when ``efp_host`` is stamped.
-_EXPLORER_ITEMS_VIEW_LIST_LABELS = frozenset(
+# Hosts that expose empty background vs discrete children. Kept out of usable
+# labeled leaves so clicks force point-child drill first; empty-background
+# clicks reopen via :func:`efp_payload_opens_uia_hub` when ``efp_host`` is set.
+_CHILD_HOSTING_CONTAINER_CONTROL_TYPES = frozenset(
     {
-        "項目檢視",
-        "items view",
+        "list",
+        "pane",
+        "group",
+        "document",
+        "tree",
     }
 )
 
 
-def efp_payload_is_explorer_items_view_list(
+def is_child_hosting_container_control_type(control_type: str | None) -> bool:
+    """True for ``list`` / ``pane`` / ``group`` / ``document`` / ``tree`` tokens."""
+    return str(control_type or "").strip().lower() in (
+        _CHILD_HOSTING_CONTAINER_CONTROL_TYPES
+    )
+
+
+def efp_payload_is_child_hosting_container(
     payload: dict[str, Any] | None,
 ) -> bool:
-    """True when EFP names Explorer's Items View ``list`` host.
+    """True when EFP names a child-hosting container host (list/pane/…).
 
-    Raw ``control_type=list`` must not open the hub before point-child drill
-    (icon clicks need the ``list_item``). Empty-background clicks keep this
-    leaf after a failed promote and stamp ``efp_host`` so analysis can reopen.
+    Raw container types must not open the hub before point-child drill.
+    Empty-background clicks keep the leaf after a failed promote and stamp
+    ``efp_host`` so analysis/replay can reopen without center-snapping.
     """
     if not isinstance(payload, dict):
         return False
-    if str(payload.get("control_type") or "").strip() != "list":
+    control_type = str(payload.get("control_type") or "").strip()
+    if not is_child_hosting_container_control_type(control_type):
         return False
     label = resolve_usable_uia_probe_label(
         name=str(payload.get("name") or "").strip(),
         value=str(payload.get("value") or "").strip(),
     )
-    if not label or is_uia_desktop_root_name(label):
+    if (
+        not label
+        or not is_usable_uia_landmark_label(label)
+        or is_weak_efp_hub_label(label)
+        or is_uia_desktop_root_name(label)
+    ):
         return False
-    return canonicalize_uia_shell_status_label(label).casefold() in (
-        _EXPLORER_ITEMS_VIEW_LIST_LABELS
-    )
+    return efp_payload_screen_bbox_xywh(payload) is not None
+
+
+def efp_payload_is_explorer_items_view_list(
+    payload: dict[str, Any] | None,
+) -> bool:
+    """Backward-compatible alias for Explorer Items View ``list`` hosts."""
+    if not isinstance(payload, dict):
+        return False
+    if str(payload.get("control_type") or "").strip() != "list":
+        return False
+    return efp_payload_is_child_hosting_container(payload)
 
 
 def efp_payload_is_usable_labeled_leaf(payload: dict[str, Any] | None) -> bool:
@@ -879,9 +910,9 @@ def efp_payload_opens_uia_hub(payload: dict[str, Any] | None) -> bool:
     parent) with a screen bbox. Legacy WinForms Name ``Position`` without
     typed leaf/parents still opens when bbox is present.
 
-    Explorer Items View ``list`` alone stays closed (forces icon child drill).
-    After a failed promote, recording stamps ``efp_host`` on that list leaf so
-    empty-background clicks can open the hub without re-recording as untyped.
+    Child-hosting containers (``list``/``pane``/…) alone stay closed (forces
+    child drill). After a failed promote, recording stamps ``efp_host`` so
+    empty-background clicks can open the hub without center-snapping.
     """
     if efp_payload_is_usable_labeled_leaf(payload):
         return True
@@ -896,11 +927,11 @@ def efp_payload_opens_uia_hub(payload: dict[str, Any] | None) -> bool:
         str(payload.get("name") or "").strip()
     ):
         return True
-    # Empty-background Items View: drill already ran (``efp_host`` present).
+    # Empty-background container: drill already ran (``efp_host`` present).
     return (
         isinstance(payload.get("efp_host"), dict)
         and bool(payload.get("efp_host"))
-        and efp_payload_is_explorer_items_view_list(payload)
+        and efp_payload_is_child_hosting_container(payload)
     )
 
 
@@ -2378,9 +2409,9 @@ def _element_from_point_name_value_impl(x: int, y: int) -> dict[str, Any]:
                 _com_release(element)
                 element = promoted
                 _apply_efp_leaf_fields(out, element, automation)
-            elif host and efp_payload_is_explorer_items_view_list(out):
-                # No list_item under the point (empty folder background).
-                # Keep ``efp_host`` so opens_uia_hub can reopen this list leaf.
+            elif host and efp_payload_is_child_hosting_container(out):
+                # No usable child under the point (empty container background).
+                # Keep ``efp_host`` so opens_uia_hub can reopen this host leaf.
                 out["efp_host"] = host
         return out
     except Exception:
@@ -5435,12 +5466,16 @@ def control_type_id_from_token(token: str | None) -> int | None:
         "menu_item": _UIA_MENUITEM_CONTROL_TYPE_ID,
         "radio_button": _UIA_RADIOBUTTON_CONTROL_TYPE_ID,
         "tab_item": _UIA_TABITEM_CONTROL_TYPE_ID,
+        "tree": _UIA_TREE_CONTROL_TYPE_ID,
         "tree_item": _UIA_TREEITEM_CONTROL_TYPE_ID,
+        "group": _UIA_GROUP_CONTROL_TYPE_ID,
         "data_item": _UIA_DATAITEM_CONTROL_TYPE_ID,
         "data_grid": _UIA_DATAGRID_CONTROL_TYPE_ID,
         "split_button": _UIA_SPLITBUTTON_CONTROL_TYPE_ID,
         "header": _UIA_HEADER_CONTROL_TYPE_ID,
         "header_item": _UIA_HEADERITEM_CONTROL_TYPE_ID,
+        "document": _UIA_DOCUMENT_CONTROL_TYPE_ID,
+        "pane": _UIA_PANE_CONTROL_TYPE_ID,
         "scrollbar": _UIA_SCROLLBAR_CONTROL_TYPE_ID,
         "thumb": _UIA_THUMB_CONTROL_TYPE_ID,
     }.get(key)

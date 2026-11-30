@@ -8,6 +8,8 @@ from cua_mcp.select_mouse_target import (
     YOLO_CLASS_INPUT,
     YOLO_CLASS_SCROLLBAR,
     YOLO_CLASS_TEXT,
+    _CONTAINER_EMPTY_EFP_STEP_X,
+    _CONTAINER_EMPTY_EFP_STEP_Y,
     _DATA_ITEM_EFP_STEP_X,
     _DATA_ITEM_EFP_STEP_Y,
     _chebyshev_ring_offsets,
@@ -29,6 +31,7 @@ from cua_mcp.select_mouse_target import (
     _prefer_pool_over_efp_leaf,
     _preferred_yolo_class_for_near_synth,
     _recorded_efp_present,
+    _scan_container_empty_point,
     _scan_efp_neighbors_for_name,
     _should_run_constellation_efp,
     _subtarget_hub_for_efp_gate,
@@ -2367,3 +2370,287 @@ def test_subtarget_yolo_boxes_in_hub_uses_debug_when_pending_empty() -> None:
     assert _subtarget_should_force_ocr_finish(
         pending_count=0, in_hub_count=len(pool)
     )
+
+
+def test_verify_list_container_keeps_empty_synth_point() -> None:
+    """Items View list: EFP at synth matches hub → keep synth, no center snap."""
+    list_bbox = (100, 100, 400, 300)
+    synth = (180, 250)  # empty background inside list
+
+    def probe(x: int, y: int):
+        if (x, y) == synth:
+            return ("項目檢視", list_bbox, "list", "項目檢視", "")
+        return ("other", None, "text", "other", "")
+
+    det, point, reason = _verify_geometry_candidates_with_efp(
+        [],
+        synth=synth,
+        geom_det=None,
+        recorded_name="項目檢視",
+        recorded_value="",
+        point_probe_fn=probe,
+        control_type_token="list",
+    )
+    assert reason == "synth_hit"
+    assert det is None
+    assert point == synth
+
+
+def test_verify_pane_container_keeps_empty_synth_point() -> None:
+    """Small pane container: empty synth stays at probe point."""
+    pane_bbox = (50, 50, 80, 60)
+    synth = (70, 80)
+
+    def probe(x: int, y: int):
+        if (x, y) == synth:
+            return ("內容區", pane_bbox, "pane", "內容區", "")
+        return ("other", None, "text", "other", "")
+
+    det, point, reason = _verify_geometry_candidates_with_efp(
+        [],
+        synth=synth,
+        geom_det=None,
+        recorded_name="內容區",
+        recorded_value="",
+        point_probe_fn=probe,
+        control_type_token="pane",
+    )
+    assert reason == "synth_hit"
+    assert point == synth
+
+
+def test_verify_non_container_still_snaps_to_leaf_center() -> None:
+    """data_item / button keep leaf-center snap (not empty-space synth)."""
+    leaf_bbox = (200, 200, 40, 20)
+    pool = UiDetection(
+        bbox=(190, 190, 80, 40),
+        cx=230,
+        cy=210,
+        class_id=YOLO_CLASS_TEXT,
+        class_name="text",
+        text="Value|cell",
+        source="uia",
+    )
+
+    def probe(x: int, y: int):
+        if (x, y) == (230, 210):
+            return ("Value", leaf_bbox, "data_item", "Value", "cell")
+        return ("other", None, "text", "other", "")
+
+    det, point, reason = _verify_geometry_candidates_with_efp(
+        [pool],
+        synth=(230, 210),
+        geom_det=None,
+        recorded_name="Value",
+        recorded_value="cell",
+        point_probe_fn=probe,
+        control_type_token="data_item",
+    )
+    assert reason == "hit"
+    assert det is not None
+    assert det.bbox == leaf_bbox
+    assert point == (200 + 40 // 2, 200 + 20 // 2)
+
+    button_leaf = (10, 10, 60, 24)
+
+    def probe_btn(x: int, y: int):
+        if (x, y) == (40, 22):
+            return ("確定", button_leaf, "button", "確定", "")
+        return ("other", None, "text", "other", "")
+
+    btn_pool = UiDetection(
+        bbox=(5, 5, 80, 40),
+        cx=40,
+        cy=22,
+        class_id=YOLO_CLASS_TEXT,
+        class_name="text",
+        text="確定",
+        source="uia",
+    )
+    det2, point2, reason2 = _verify_geometry_candidates_with_efp(
+        [btn_pool],
+        synth=(40, 22),
+        geom_det=None,
+        recorded_name="確定",
+        recorded_value="",
+        point_probe_fn=probe_btn,
+        control_type_token="button",
+    )
+    assert reason2 == "hit"
+    assert det2 is not None
+    assert det2.bbox == button_leaf
+    assert point2 == (10 + 60 // 2, 10 + 24 // 2)
+
+
+def test_scan_container_empty_skips_child_then_hits() -> None:
+    """Occupied synth child bbox skipped; ring finds empty host background."""
+    container = (100, 100, 400, 300)
+    synth = (200, 200)
+    child_bbox = (180, 180, 50, 50)  # covers ring-1 toward (200-32, 200)
+    empty_pt = (200 - _CONTAINER_EMPTY_EFP_STEP_X, 200)  # cardinal left ring 1
+    # Ensure empty_pt is outside child and inside container.
+    assert not _leaf_bbox_contains_point(child_bbox, *empty_pt)
+    assert _leaf_bbox_contains_point(container, *empty_pt)
+
+    def probe(x: int, y: int):
+        if (x, y) == synth:
+            return ("檔案A", child_bbox, "list_item", "檔案A", "")
+        if (x, y) == empty_pt:
+            return ("項目檢視", container, "list", "項目檢視", "")
+        return ("other", (x - 4, y - 4, 8, 8), "list_item", "other", "")
+
+    hit = _scan_container_empty_point(
+        synth,
+        container,
+        "項目檢視",
+        "",
+        point_probe_fn=probe,
+        step_x=_CONTAINER_EMPTY_EFP_STEP_X,
+        step_y=_CONTAINER_EMPTY_EFP_STEP_Y,
+    )
+    assert hit == empty_pt
+
+
+def test_uia_first_list_empty_synth_hit() -> None:
+    """Constellation synth still on empty list background → synth_hit."""
+    list_bbox = (100, 80, 500, 400)
+    synth_xy = (320, 350)
+    geom = _simple_landmark_geometry(target_xy=synth_xy)
+    landmark = _det(100, 100, text="LM", class_name="text")
+
+    def probe(x: int, y: int):
+        if (x, y) == synth_xy:
+            return ("項目檢視", list_bbox, "list", "項目檢視", "")
+        return ("other", None, "text", "other", "")
+
+    chosen, reason = _try_uia_first_unique_select(
+        [landmark],
+        anchor="項目檢視",
+        nearby_hints=[],
+        nearby_labels=[],
+        nearby_phrases=[],
+        control_type_token="list",
+        landmark_geometry=geom,
+        recorded_efp_name="項目檢視",
+        recorded_efp_value="",
+        hub_source="uia_efp",
+        point_probe_fn=probe,
+        efp_path_lookup_fn=lambda *_a, **_k: (
+            list_bbox,
+            "項目檢視",
+            "",
+            "list",
+        ),
+    )
+    assert reason == "landmark_efp_synth_hit"
+    assert chosen is not None
+    assert (chosen.cx, chosen.cy) == synth_xy
+
+
+def test_uia_first_list_occupied_scan_hit() -> None:
+    """Synth on list child → empty-space scan finds host background."""
+    list_bbox = (100, 80, 500, 400)
+    synth_xy = (200, 200)
+    child_bbox = (180, 180, 50, 50)
+    empty_pt = (200 - _CONTAINER_EMPTY_EFP_STEP_X, 200)
+    geom = _simple_landmark_geometry(target_xy=synth_xy)
+    landmark = _det(100, 100, text="LM", class_name="text")
+
+    def probe(x: int, y: int):
+        if (x, y) == synth_xy:
+            return ("檔案A", child_bbox, "list_item", "檔案A", "")
+        if (x, y) == empty_pt:
+            return ("項目檢視", list_bbox, "list", "項目檢視", "")
+        return ("other", (x - 4, y - 4, 8, 8), "list_item", "other", "")
+
+    chosen, reason = _try_uia_first_unique_select(
+        [landmark],
+        anchor="項目檢視",
+        nearby_hints=[],
+        nearby_labels=[],
+        nearby_phrases=[],
+        control_type_token="list",
+        landmark_geometry=geom,
+        recorded_efp_name="項目檢視",
+        recorded_efp_value="",
+        hub_source="uia_efp",
+        point_probe_fn=probe,
+        efp_path_lookup_fn=lambda *_a, **_k: (
+            list_bbox,
+            "項目檢視",
+            "",
+            "list",
+        ),
+    )
+    assert reason == "landmark_efp_synth_hit"
+    assert chosen is not None
+    assert (chosen.cx, chosen.cy) == empty_pt
+
+
+def test_uia_first_list_occupied_scan_miss_skips_efp_path() -> None:
+    """Occupied synth + empty scan miss → landmark_efp_miss (no center click)."""
+    list_bbox = (100, 80, 500, 400)
+    synth_xy = (200, 200)
+    child_bbox = (100, 80, 500, 400)  # whole container occupied as child leaf
+    geom = _simple_landmark_geometry(target_xy=synth_xy)
+    landmark = _det(100, 100, text="LM", class_name="text")
+    path_calls: list[tuple] = []
+
+    def probe(x: int, y: int):
+        return ("檔案A", child_bbox, "list_item", "檔案A", "")
+
+    def efp_path(*args, **kwargs):
+        path_calls.append(args)
+        return (list_bbox, "項目檢視", "", "list")
+
+    chosen, reason = _try_uia_first_unique_select(
+        [landmark],
+        anchor="項目檢視",
+        nearby_hints=[],
+        nearby_labels=[],
+        nearby_phrases=[],
+        control_type_token="list",
+        landmark_geometry=geom,
+        recorded_efp_name="項目檢視",
+        recorded_efp_value="",
+        hub_source="uia_efp",
+        point_probe_fn=probe,
+        efp_path_lookup_fn=efp_path,
+    )
+    assert reason == "landmark_efp_miss"
+    assert chosen is None
+    # Bbox resolve used efp_path once; center-click path must not run again.
+    assert len(path_calls) == 1
+
+
+def test_uia_first_pane_occupied_scan_miss_skips_efp_path() -> None:
+    """Pane container: empty-scan miss skips efp_path center → YOLO twin."""
+    pane_bbox = (40, 40, 120, 90)
+    synth_xy = (80, 70)
+    geom = _simple_landmark_geometry(target_xy=synth_xy)
+    landmark = _det(100, 100, text="LM", class_name="text")
+
+    def probe(x: int, y: int):
+        return ("子控制項", (70, 60, 30, 20), "button", "子控制項", "")
+
+    chosen, reason = _try_uia_first_unique_select(
+        [landmark],
+        anchor="內容區",
+        nearby_hints=[],
+        nearby_labels=[],
+        nearby_phrases=[],
+        control_type_token="pane",
+        landmark_geometry=geom,
+        recorded_efp_name="內容區",
+        recorded_efp_value="",
+        hub_source="uia_efp",
+        point_probe_fn=probe,
+        efp_path_lookup_fn=lambda *_a, **_k: (
+            pane_bbox,
+            "內容區",
+            "",
+            "pane",
+        ),
+    )
+    assert reason == "landmark_efp_miss"
+    assert chosen is None

@@ -4890,6 +4890,114 @@ def _scan_efp_neighbors_for_name(
     return None
 
 
+# Empty-background scan inside a child-hosting container (list/pane/…).
+_CONTAINER_EMPTY_EFP_STEP_X = 32
+_CONTAINER_EMPTY_EFP_STEP_Y = 28
+_CONTAINER_EMPTY_EFP_LIVE_CAP = 24
+_CONTAINER_EMPTY_EFP_MAX_RING = 6
+
+
+def _scan_container_empty_point(
+    synth: tuple[int, int],
+    container_bbox: tuple[int, int, int, int],
+    recorded_name: str,
+    recorded_value: str,
+    *,
+    point_probe_fn: Any | None = None,
+    step_x: int = _CONTAINER_EMPTY_EFP_STEP_X,
+    step_y: int = _CONTAINER_EMPTY_EFP_STEP_Y,
+    live_cap: int = _CONTAINER_EMPTY_EFP_LIVE_CAP,
+    max_ring: int = _CONTAINER_EMPTY_EFP_MAX_RING,
+) -> tuple[int, int] | None:
+    """Find an empty host point near ``synth`` inside ``container_bbox``.
+
+    Occupies foreign child leaf bboxes from each live probe; accepts the first
+    point still inside the container where EFP Name/Value matches the recorded
+    container hub. Returns ``None`` when no empty host point is found.
+    """
+    rn = str(recorded_name or "").strip()
+    rv = str(recorded_value or "").strip()
+    if not rn and not rv:
+        return None
+    bx, by, bw, bh = (int(v) for v in container_bbox)
+    if bw <= 0 or bh <= 0:
+        return None
+    sx, sy = int(synth[0]), int(synth[1])
+    if not point_in_rect_xywh(sx, sy, (bx, by, bw, bh)):
+        return None
+
+    occupied: list[tuple[int, int, int, int]] = []
+    logs: list[str] = []
+
+    def _occupy(bbox: tuple[int, int, int, int] | None) -> None:
+        if bbox is None:
+            return
+        occupied.append(bbox)
+
+    def _is_occupied(x: int, y: int) -> bool:
+        return any(point_in_rect_xywh(x, y, box) for box in occupied)
+
+    def _in_container(x: int, y: int) -> bool:
+        return point_in_rect_xywh(x, y, (bx, by, bw, bh))
+
+    seed_name, seed_value, seed_bbox = _probe_efp_leaf_at(
+        sx, sy, point_probe_fn=point_probe_fn
+    )
+    logs.append(
+        f"[seed] point=[{sx},{sy}] name={seed_name!r} value={seed_value!r} "
+        f"bbox={seed_bbox!r}"
+    )
+    if _efp_name_value_matches(seed_name, seed_value, rn, rv):
+        _log_info(
+            "move_mouse landmark_container_empty_hit "
+            f"point=[{sx},{sy}] name={seed_name!r} value={seed_value!r} "
+            f"(seed)\n" + "\n".join(logs)
+        )
+        return (sx, sy)
+    # Seed sits on a child (or other non-hub leaf) — skip its bbox.
+    _occupy(seed_bbox)
+
+    live = 0
+    for ring in range(1, max(1, int(max_ring)) + 1):
+        if live >= int(live_cap):
+            break
+        for ix, iy in _chebyshev_ring_offsets(ring):
+            if live >= int(live_cap):
+                break
+            x = sx + int(ix) * int(step_x)
+            y = sy + int(iy) * int(step_y)
+            if not _in_container(x, y):
+                logs.append(f"[skip] point=[{x},{y}] ring={ring} outside")
+                continue
+            if _is_occupied(x, y):
+                logs.append(f"[skip] point=[{x},{y}] ring={ring} occupied")
+                continue
+            live_name, live_value, live_bbox = _probe_efp_leaf_at(
+                x, y, point_probe_fn=point_probe_fn
+            )
+            live += 1
+            logs.append(
+                f"[live] point=[{x},{y}] ring={ring} "
+                f"name={live_name!r} value={live_value!r} bbox={live_bbox!r}"
+            )
+            if _efp_name_value_matches(live_name, live_value, rn, rv):
+                _log_info(
+                    "move_mouse landmark_container_empty_hit "
+                    f"point=[{x},{y}] name={live_name!r} value={live_value!r} "
+                    f"live={live}\n" + "\n".join(logs)
+                )
+                return (x, y)
+            _occupy(live_bbox)
+
+    _log_info(
+        "move_mouse landmark_container_empty_miss "
+        f"synth=[{sx},{sy}] container={list(container_bbox)!r} "
+        f"recorded_name={rn!r} recorded_value={rv!r} "
+        f"live={live} occupied={len(occupied)}\n" + "\n".join(logs)
+    )
+    return None
+
+
 def _order_geometry_efp_candidates(
     pool: list[UiDetection],
     synth: tuple[int, int],
@@ -5187,15 +5295,45 @@ def _commit_geometry_efp_hit(
     recorded_name: str,
     recorded_value: str,
     via: str,
+    empty_container_xy: tuple[int, int] | None = None,
+    container_hub: bool = False,
 ) -> tuple[UiDetection | None, tuple[int, int] | None, str]:
     """Commit a Name/Value EFP match.
 
     Prefer live EFP leaf bbox over coarse pool geometry (Excel Value cells /
     wide tree rows). Keep an ELEMENT/icon pool box when its center sits inside
     the leaf — EFP only verified the row; the glyph is the click target.
+
+    Child-hosting container hubs (list/pane/…) keep the empty-space synth /
+    probe point instead of snapping to the container BoundingRectangle center.
     """
     rn = str(recorded_name or "").strip()
     rv = str(recorded_value or "").strip()
+    if container_hub:
+        for candidate in (empty_container_xy, probe_xy):
+            if candidate is None:
+                continue
+            cx, cy = int(candidate[0]), int(candidate[1])
+            if leaf_bbox is not None and not _leaf_bbox_contains_point(
+                leaf_bbox, cx, cy
+            ):
+                continue
+            _log_info(
+                "move_mouse landmark_geometry_efp synth_hit "
+                f"point=[{cx},{cy}] name={live_name!r} value={live_value!r} "
+                f"recorded_name={rn!r} recorded_value={rv!r} "
+                f"leaf_bbox={list(leaf_bbox) if leaf_bbox else None!r} "
+                f"via={via}_container_empty"
+            )
+            return None, (cx, cy), "synth_hit"
+        # No in-container empty point — do not fall through to center snap.
+        _log_info(
+            "move_mouse landmark_geometry_efp container_empty_miss "
+            f"name={live_name!r} value={live_value!r} "
+            f"probe=[{int(probe_xy[0])},{int(probe_xy[1])}] "
+            f"leaf_bbox={list(leaf_bbox) if leaf_bbox else None!r} via={via}"
+        )
+        return None, None, "miss"
     if leaf_bbox is not None and _prefer_pool_over_efp_leaf(pool_det, leaf_bbox):
         assert pool_det is not None
         keep_via = f"{via}_keep_pool"
@@ -5248,6 +5386,7 @@ def _verify_geometry_candidates_with_efp(
     recorded_value: str,
     point_probe_fn: Any | None = None,
     prefer_synth_first: bool = False,
+    control_type_token: str | None = None,
 ) -> tuple[UiDetection | None, tuple[int, int] | None, str]:
     """Probe EFP on geometry candidates; return first Name/Value match.
 
@@ -5256,15 +5395,20 @@ def _verify_geometry_candidates_with_efp(
 
     On a Name/Value match, prefer the live EFP **leaf bbox** (when the probe
     returns one) over the FindAll/YOLO pool box whose center was probed — so a
-    tree-row hub snaps to the Value cell under that center.
+    tree-row hub snaps to the Value cell under that center. Child-hosting
+    container hubs keep the constellation synth / probe point instead.
 
     Default (and constellation UIA-first) is **pool-first**, then one synth
     probe last so a FindAll/YOLO box is preferred over a bare synth commit.
     ``prefer_synth_first`` remains for callers that explicitly want synth
     before centers (generally avoided when a FindAll hub label exists).
     """
+    from src.recorder.uia_probe import is_child_hosting_container_control_type
+
     rn = str(recorded_name or "").strip()
     rv = str(recorded_value or "").strip()
+    container_hub = is_child_hosting_container_control_type(control_type_token)
+    empty_xy = (int(synth[0]), int(synth[1]))
     if not rn and not rv:
         if geom_det is not None:
             return geom_det, (int(geom_det.cx), int(geom_det.cy)), "hit"
@@ -5277,6 +5421,38 @@ def _verify_geometry_candidates_with_efp(
         probed.append(
             f"[{kind}] point=[{int(x)},{int(y)}] name={name!r} value={value!r}"
         )
+
+    # Child-hosting containers: only accept EFP at the constellation synth
+    # point (empty background). Pool-center matches must not commit a synth
+    # that sits on a child — Case B empty-scan handles that.
+    if container_hub:
+        live_name, live_value, leaf_bbox = _probe_efp_leaf_at(
+            int(synth[0]), int(synth[1]), point_probe_fn=point_probe_fn
+        )
+        _record_probe("synth", int(synth[0]), int(synth[1]), live_name, live_value)
+        if _efp_name_value_matches(live_name, live_value, rn, rv):
+            committed = _commit_geometry_efp_hit(
+                pool_det=None,
+                leaf_bbox=leaf_bbox,
+                live_name=live_name,
+                live_value=live_value,
+                probe_xy=(int(synth[0]), int(synth[1])),
+                recorded_name=rn,
+                recorded_value=rv,
+                via="synth",
+                empty_container_xy=empty_xy,
+                container_hub=True,
+            )
+            if committed[2] != "miss":
+                return committed
+        probe_dump = "\n".join(probed) if probed else "(no probes)"
+        _log_info(
+            "move_mouse landmark_geometry_efp_miss "
+            f"pool=0 synth=[{int(synth[0])},{int(synth[1])}] "
+            f"recorded_name={rn!r} recorded_value={rv!r} "
+            f"container_hub=1 probes={len(probed)}\n{probe_dump}"
+        )
+        return None, None, "miss"
 
     if prefer_synth_first:
         live_name, live_value, leaf_bbox = _probe_efp_leaf_at(
@@ -5700,6 +5876,7 @@ def _try_uia_first_unique_select(
     from src.recorder.uia_probe import (
         _normalize_parents_chain,
         control_type_id_from_token,
+        is_child_hosting_container_control_type,
         parents_chain_at_point,
         parents_chains_agree,
         split_uia_name_value_label,
@@ -5707,6 +5884,7 @@ def _try_uia_first_unique_select(
     )
 
     token = (control_type_token or "").strip().lower()
+    container_hub = is_child_hosting_container_control_type(token)
     parents = _normalize_parents_chain(recorded_efp_parents)
     efp_identity = _recorded_efp_present(recorded_efp_name, recorded_efp_value)
     run_uia_efp = (
@@ -5823,14 +6001,20 @@ def _try_uia_first_unique_select(
         )
         return det, "uia_data_item_name_hit"
 
-    def _try_efp_path_lookup() -> tuple[UiDetection | None, str | None]:
+    def _efp_path_raw_hit() -> tuple[Any, str, str] | None:
+        """Ancestor-scoped path lookup payload, or ``None``.
+
+        Returns ``(hit_tuple, raw_name, raw_value)`` where ``hit_tuple[0]`` is
+        the screen bbox xywh. Shared by center-click ``efp_path_hit`` and
+        container empty-background bbox resolve (no center commit).
+        """
         if efp_path_lookup_fn is None:
-            return None, None
+            return None
         raw_name = str(recorded_efp_name or "").strip()
         if not raw_name:
             raw_name = str(split_uia_name_value_label(anchor)[0] or "").strip()
         if not raw_name:
-            return None, None
+            return None
         raw_value = str(recorded_efp_value or "").strip()
         type_id = control_type_id_from_token(token)
         try:
@@ -5843,27 +6027,48 @@ def _try_uia_first_unique_select(
                     "move_mouse uia_first efp_path_lookup error "
                     f"name={raw_name!r} value={raw_value!r} err={exc!r}"
                 )
-                return None, None
+                return None
         except Exception as exc:
             _log_info(
                 "move_mouse uia_first efp_path_lookup error "
                 f"name={raw_name!r} value={raw_value!r} err={exc!r}"
             )
-            return None, None
+            return None
         if hit is None:
             _log_info(
                 "move_mouse uia_first efp_path_miss "
                 f"name={raw_name!r} value={raw_value!r} "
                 f"parents={len(parents)}"
             )
-            return None, None
+            return None
         if not (
             isinstance(hit, tuple)
             and len(hit) >= 3
             and isinstance(hit[0], (list, tuple))
             and len(hit[0]) == 4
         ):
+            return None
+        return hit, raw_name, raw_value
+
+    def _resolve_efp_path_bbox() -> tuple[int, int, int, int] | None:
+        """Container bbox via efp_path — geometry only, no center click."""
+        packed = _efp_path_raw_hit()
+        if packed is None:
+            return None
+        hit, _raw_name, _raw_value = packed
+        try:
+            sx, sy, sw, sh = (int(v) for v in hit[0][:4])
+        except (TypeError, ValueError):
+            return None
+        if sw <= 0 or sh <= 0:
+            return None
+        return (sx, sy, sw, sh)
+
+    def _try_efp_path_lookup() -> tuple[UiDetection | None, str | None]:
+        packed = _efp_path_raw_hit()
+        if packed is None:
             return None, None
+        hit, raw_name, _raw_value = packed
         try:
             sx, sy, sw, sh = (int(v) for v in hit[0][:4])
         except (TypeError, ValueError):
@@ -5968,6 +6173,7 @@ def _try_uia_first_unique_select(
                 recorded_value=str(recorded_efp_value or ""),
                 point_probe_fn=point_probe_fn,
                 prefer_synth_first=False,
+                control_type_token=control_type_token,
             )
             if efp_reason == "hit" and efp_det is not None:
                 committed, commit_reason = _commit_with_parents(
@@ -5993,6 +6199,42 @@ def _try_uia_first_unique_select(
                         f"point=[{efp_point[0]},{efp_point[1]}]"
                     )
                     return committed, commit_reason
+            if container_hub:
+                # Synth sits on a child / non-hub: resolve container bbox via
+                # efp_path (bbox only), scan for empty host background, then
+                # soft-miss to YOLO twin — never center-click the container.
+                path_bbox = _resolve_efp_path_bbox()
+                empty_pt: tuple[int, int] | None = None
+                if path_bbox is not None and point_in_rect_xywh(
+                    int(geom_point[0]), int(geom_point[1]), path_bbox
+                ):
+                    empty_pt = _scan_container_empty_point(
+                        geom_point,
+                        path_bbox,
+                        str(recorded_efp_name or ""),
+                        str(recorded_efp_value or ""),
+                        point_probe_fn=point_probe_fn,
+                    )
+                if empty_pt is not None:
+                    empty_det = _synth_detection_at_point(
+                        empty_pt,
+                        text=str(recorded_efp_name or "").strip() or None,
+                    )
+                    committed, commit_reason = _commit_with_parents(
+                        empty_det, "landmark_efp_synth_hit"
+                    )
+                    if committed is not None:
+                        _log_info(
+                            "move_mouse uia_first landmark_container_empty_synth "
+                            f"point=[{empty_pt[0]},{empty_pt[1]}] "
+                            f"container={list(path_bbox)!r}"
+                        )
+                        return committed, commit_reason
+                _log_info(
+                    "move_mouse uia_first landmark_efp_miss "
+                    f"container_hub pool={len(pool)}; skip efp_path → YOLO twin"
+                )
+                return None, "landmark_efp_miss"
             if token == "data_item":
                 name_det, name_reason = _try_data_item_name_lookup()
                 if name_det is not None and name_reason is not None:
@@ -6035,6 +6277,8 @@ def _try_uia_first_unique_select(
         if name_det is not None and name_reason is not None:
             return name_det, name_reason
 
+    # Case C / non-container: efp_path center remains available when no
+    # landmark geometry ran, or constellation soft-missed a leaf hub.
     path_det, path_reason = _try_efp_path_lookup()
     if path_det is not None and path_reason is not None:
         return path_det, path_reason
@@ -7934,6 +8178,7 @@ async def _find_mouse_point_attempt(
                             geom_det=None,
                             recorded_name=recorded_efp_name,
                             recorded_value=recorded_efp_value,
+                            control_type_token=control_type_token,
                         )
                     )
                     if efp_reason == "hit" and efp_det is not None:
@@ -7995,6 +8240,7 @@ async def _find_mouse_point_attempt(
                             geom_det=None,
                             recorded_name=recorded_efp_name,
                             recorded_value=recorded_efp_value,
+                            control_type_token=control_type_token,
                         )
                     )
                     if efp_reason != "miss" and efp_det is not None:
@@ -9028,6 +9274,7 @@ async def _find_mouse_point_attempt(
                             geom_det=geom_det,
                             recorded_name=recorded_efp_name,
                             recorded_value=recorded_efp_value,
+                            control_type_token=control_type_token,
                         )
                     )
                     if efp_reason == "hit" and efp_det is not None:
@@ -9148,6 +9395,7 @@ async def _find_mouse_point_attempt(
                 geom_det=None,
                 recorded_name=recorded_efp_name,
                 recorded_value=recorded_efp_value,
+                control_type_token=control_type_token,
             )
             if efp_reason == "hit" and efp_det is not None:
                 chosen = efp_det

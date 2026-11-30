@@ -36,9 +36,11 @@ from src.recorder.uia_probe import (
     compose_uia_input_landmark_label,
     control_type_token_from_id,
     element_from_point_name_value,
+    efp_payload_is_child_hosting_container,
     efp_payload_is_scrollbar_part,
     efp_payload_is_usable_labeled_leaf,
     efp_payload_opens_uia_hub,
+    is_child_hosting_container_control_type,
     select_efp_point_child_promotee,
     filter_uia_input_rects,
     filter_uia_scrollbar_rects,
@@ -73,12 +75,27 @@ def test_uia_input_control_type_ids_include_combobox_and_pane() -> None:
 
 def test_control_type_token_from_id_maps_edit_hosts_to_input() -> None:
     assert control_type_token_from_id(_UIA_EDIT_CONTROL_TYPE_ID) == "input"
-    assert control_type_token_from_id(_UIA_DOCUMENT_CONTROL_TYPE_ID) == "input"
     assert control_type_token_from_id(_UIA_COMBOBOX_CONTROL_TYPE_ID) == "input"
-    assert control_type_token_from_id(_UIA_PANE_CONTROL_TYPE_ID) == "input"
     assert control_type_token_from_id(_UIA_BUTTON_CONTROL_TYPE_ID) == "button"
     assert control_type_token_from_id(_UIA_TEXT_CONTROL_TYPE_ID) == "text"
     assert control_type_token_from_id(None) == ""
+
+
+def test_control_type_token_from_id_maps_child_hosting_containers() -> None:
+    """Pane/Document/Tree/Group keep distinct tokens (not folded into input)."""
+    assert control_type_token_from_id(_UIA_PANE_CONTROL_TYPE_ID) == "pane"
+    assert control_type_token_from_id(_UIA_DOCUMENT_CONTROL_TYPE_ID) == "document"
+    assert control_type_id_from_token("pane") == _UIA_PANE_CONTROL_TYPE_ID
+    assert control_type_id_from_token("document") == _UIA_DOCUMENT_CONTROL_TYPE_ID
+    assert is_child_hosting_container_control_type("list")
+    assert is_child_hosting_container_control_type("pane")
+    assert is_child_hosting_container_control_type("group")
+    assert is_child_hosting_container_control_type("document")
+    assert is_child_hosting_container_control_type("tree")
+    assert not is_child_hosting_container_control_type("button")
+    assert not is_child_hosting_container_control_type("list_item")
+    assert not is_child_hosting_container_control_type("input")
+    assert not is_child_hosting_container_control_type("data_item")
 
 
 def test_control_type_token_from_id_maps_scrollbar_and_datagrid_official_ids() -> None:
@@ -1515,6 +1532,7 @@ def test_efp_payload_opens_uia_hub() -> None:
         "control_type": "list",
         "bbox": [339, 128, 1101, 876],
     }
+    assert efp_payload_is_child_hosting_container(items_view_list)
     assert not efp_payload_opens_uia_hub(items_view_list)
     assert not efp_payload_is_usable_labeled_leaf(items_view_list)
     # After failed point-child promote, recording stamps efp_host so empty
@@ -1528,6 +1546,43 @@ def test_efp_payload_opens_uia_hub() -> None:
                 "control_type": "list",
                 "bbox": [339, 128, 1101, 876],
             },
+        }
+    )
+    # Small pane (well under any former ~40% window-area gate) with efp_host.
+    small_pane = {
+        "name": "內容區",
+        "value": "",
+        "control_type": "pane",
+        "bbox": [100, 100, 80, 60],
+    }
+    assert efp_payload_is_child_hosting_container(small_pane)
+    assert not efp_payload_opens_uia_hub(small_pane)
+    assert efp_payload_opens_uia_hub(
+        {
+            **small_pane,
+            "efp_host": {
+                "name": "內容區",
+                "value": "",
+                "control_type": "pane",
+                "bbox": [100, 100, 80, 60],
+            },
+        }
+    )
+    # Weak chrome / Desktop exclusions even among container types.
+    assert not efp_payload_is_child_hosting_container(
+        {
+            "name": "CoreInput",
+            "value": "",
+            "control_type": "pane",
+            "bbox": [1, 1, 100, 100],
+        }
+    )
+    assert not efp_payload_is_child_hosting_container(
+        {
+            "name": "桌面",
+            "value": "",
+            "control_type": "list",
+            "bbox": [0, 0, 1918, 920],
         }
     )
     # Shell Desktop root (event_001 shape: empty control_type + full desktop

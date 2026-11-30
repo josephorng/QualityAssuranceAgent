@@ -65,6 +65,33 @@ def recorded_has_latin_letters(text: str) -> bool:
     return any(("a" <= ch <= "z") or ("A" <= ch <= "Z") for ch in str(text or ""))
 
 
+def _strip_trailing_ocr_caret_glyphs(text: str) -> str:
+    """Strip trailing caret glyphs OCR often attaches (``|`` or ``<``)."""
+    cleaned = _strip_ocr_caret(str(text or "")).strip()
+    while cleaned and cleaned[-1] in "|<>":
+        cleaned = cleaned[:-1].rstrip()
+    return cleaned
+
+
+def ocr_extends_recorded_with_non_letter_prefix(recorded: str, ocr: str) -> str | None:
+    """Return cleaned OCR when it is recorded plus a non-letter prefix.
+
+    Used after zh→en wipe left digits on screen while recorded kept only the
+    English burst (e.g. recorded ``joseph``, OCR ``123joseph<`` → ``123joseph``).
+    """
+    recorded_n = normalize_text_for_compare(recorded)
+    ocr_cleaned = _strip_trailing_ocr_caret_glyphs(ocr)
+    ocr_n = normalize_text_for_compare(ocr_cleaned)
+    if not recorded_n or not ocr_n or len(ocr_n) <= len(recorded_n):
+        return None
+    if not ocr_n.endswith(recorded_n):
+        return None
+    prefix = ocr_n[: len(ocr_n) - len(recorded_n)]
+    if not prefix or recorded_has_latin_letters(prefix):
+        return None
+    return ocr_cleaned
+
+
 def collect_ocr_candidates(text_resolution: dict[str, Any]) -> list[str]:
     """Unique OCR strings from ``ocr_text`` / ``ocr_options`` (order preserved)."""
     options: list[str] = []
@@ -192,8 +219,24 @@ def apply_text_choice_hard_rules(text_resolution: dict[str, Any]) -> dict[str, A
             updated["reason"] = "masked OCR; prefer recorded"
             return updated
 
-    # 3. English IME for the burst → recorded (ignore nearby CJK UI chrome).
+    # 3. English IME for the burst → recorded (ignore nearby CJK UI chrome),
+    #    unless OCR is recorded with a non-letter prefix (zh→en digit keep).
     if ime_chinese is False and recorded:
+        digit_prefix_ocr = next(
+            (
+                extended
+                for text in ocr_candidates
+                if (extended := ocr_extends_recorded_with_non_letter_prefix(recorded, text))
+            ),
+            None,
+        )
+        if digit_prefix_ocr is not None:
+            updated["resolved_text"] = digit_prefix_ocr
+            updated["source"] = "ocr"
+            updated["reason"] = (
+                "English IME; OCR extends recorded with non-letter prefix"
+            )
+            return updated
         updated["resolved_text"] = recorded
         updated["source"] = "recorded"
         updated["reason"] = "English IME; prefer recorded"

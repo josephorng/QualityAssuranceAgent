@@ -214,6 +214,44 @@ def test_apply_hard_rules_english_ime_keeps_recorded_despite_cjk_ocr() -> None:
     assert "English IME" in updated["reason"]
 
 
+def test_apply_hard_rules_english_ime_prefers_ocr_digit_prefix_extension() -> None:
+    """zh→en wipe left digits on screen; OCR recovers recorded + digit prefix."""
+    updated = apply_text_choice_hard_rules(
+        {
+            "recorded_text": "joseph",
+            "uia_text": None,
+            "ime": {"chinese": False, "lang_id": 1028},
+            "ocr_text": "123joseph<",
+            "ocr_options": ["[檔案] 索引標籤", "123joseph<", "文字預測: 關閉"],
+            "resolved_text": "joseph",
+            "source": "recorded",
+            "reason": "prefer recorded",
+        }
+    )
+    assert updated["resolved_text"] == "123joseph"
+    assert updated["source"] == "ocr"
+    assert "non-letter prefix" in updated["reason"]
+
+
+def test_apply_hard_rules_english_ime_ignores_ocr_letter_prefix_extension() -> None:
+    """Nearby chrome ending with the typed word must not override recorded."""
+    updated = apply_text_choice_hard_rules(
+        {
+            "recorded_text": "joseph",
+            "uia_text": None,
+            "ime": {"chinese": False, "lang_id": 1028},
+            "ocr_text": "xxjoseph",
+            "ocr_options": ["xxjoseph", "文件1"],
+            "resolved_text": "joseph",
+            "source": "recorded",
+            "reason": "prefer recorded",
+        }
+    )
+    assert updated["resolved_text"] == "joseph"
+    assert updated["source"] == "recorded"
+    assert updated["reason"] == "English IME; prefer recorded"
+
+
 def test_apply_hard_rules_chinese_ime_prefers_cjk_ocr() -> None:
     updated = apply_text_choice_hard_rules(
         {

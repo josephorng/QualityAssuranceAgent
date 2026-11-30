@@ -1904,10 +1904,21 @@ class RecordingSession:
         if self._maybe_recover_missed_text_input(sealed_signals):
             self._request_keyboard_listener_restart("uia_focus_value_miss")
 
+    @staticmethod
+    def _is_ime_composition_latin_char(ch: str) -> bool:
+        """True for a single A–Z/a–z key (Chinese IME Latin composition / pinyin)."""
+        return len(ch) == 1 and ("A" <= ch <= "Z" or "a" <= ch <= "z")
+
     def _sync_ime_state(self) -> ImeInputState:
-        """Sample IME 中/英 mode; wipe the pending text buffer on zh→en switches."""
+        """Sample IME 中/英 mode; wipe composition Latin keys on zh→en switches.
+
+        Digits, symbols, and CJK under Chinese IME are already committed into the
+        app, so they stay in the pending buffer. Only Latin letters (pinyin /
+        composition) are discarded before the English burst that follows.
+        """
         state = read_ime_input_state()
         wiped: str | None = None
+        kept = ""
         with self._lock:
             prev = self._last_ime_chinese
             if state.lang_id is not None:
@@ -1916,9 +1927,21 @@ class RecordingSession:
                 self._last_ime_chinese = state.chinese_mode
             if prev is True and state.chinese_mode is False:
                 if self._pending_text_chars:
-                    wiped = "".join(self._pending_text_chars)
-                self._pending_text_chars = []
-                self._pending_text_caret = 0
+                    kept_chars = [
+                        ch
+                        for ch in self._pending_text_chars
+                        if not self._is_ime_composition_latin_char(ch)
+                    ]
+                    wiped_chars = [
+                        ch
+                        for ch in self._pending_text_chars
+                        if self._is_ime_composition_latin_char(ch)
+                    ]
+                    kept = "".join(kept_chars)
+                    if wiped_chars:
+                        wiped = "".join(wiped_chars)
+                    self._pending_text_chars = kept_chars
+                    self._pending_text_caret = len(kept_chars)
                 # Composition Latin keys are gone; restart IME summary for the
                 # English burst that follows.
                 self._pending_ime_saw_chinese = None
@@ -1929,7 +1952,7 @@ class RecordingSession:
                 self._log(
                     run_dir,
                     "key "
-                    f"action=ime_zh_to_en_wipe wiped={wiped!r} "
+                    f"action=ime_zh_to_en_wipe wiped={wiped!r} kept={kept!r} "
                     f"ime={state.mode_label} lang={state.lang_label}",
                 )
             except Exception:
@@ -1953,8 +1976,7 @@ class RecordingSession:
         already-committed text, so Enter should still become a key_press.
         """
         return any(
-            len(ch) == 1 and ("A" <= ch <= "Z" or "a" <= ch <= "z")
-            for ch in self._pending_text_chars
+            self._is_ime_composition_latin_char(ch) for ch in self._pending_text_chars
         )
 
     def _notify_event(self, event: RecordedEvent) -> None:

@@ -733,8 +733,18 @@ def _timing_payload_with_roi(
     return payload
 
 
-def _notify_replay_phase(phase: str) -> None:
-    """Publish a coarse live phase for the replay「重播中」badge (best-effort)."""
+def _notify_replay_phase(
+    phase: str,
+    *,
+    vision_path: str | None = None,
+) -> None:
+    """Publish a coarse live phase for the replay「重播中」badge (best-effort).
+
+    When ``vision_path`` is set, also publish the UIA / YOLO+OCR row so the
+    amber badge shows which select path the current action is under.
+    """
+    if vision_path is not None:
+        _notify_replay_vision_path(vision_path)
     try:
         notify_step_progress(phase)
     except Exception:
@@ -7827,8 +7837,10 @@ async def _find_mouse_point_attempt(
         uia_first_started = time.perf_counter()
         uia_first_measured = True
         select_pool: list[UiDetection] = []
+        # Amber badge: current action is under UIA for the whole first-pass.
+        _notify_replay_vision_path("uia")
         if constellation_joint:
-            _notify_replay_phase("選取 · YOLO")
+            _notify_replay_phase("選取 · YOLO", vision_path="uia")
             vision = await asyncio.to_thread(
                 _finish_captured_mouse_candidates,
                 monitor_indices,
@@ -7869,7 +7881,7 @@ async def _find_mouse_point_attempt(
                 f"deferred n={len(constellation_yolo_dets)} "
                 f"yolo_s={float(constellation_yolo_timing.get('yolo_s', 0.0)):.3f}"
             )
-        _notify_replay_phase("選取 · EFP路徑")
+        _notify_replay_phase("選取 · EFP路徑", vision_path="uia")
         uia_first_chosen, uia_first_reason = _select_uia_snapshot(select_pool)
         uia_first_s += time.perf_counter() - uia_first_started
         if uia_first_chosen is None:
@@ -8056,7 +8068,7 @@ async def _find_mouse_point_attempt(
                 _fb_occ,
                 _fb_track,
             ) = parse_mouse_target_instruction(ocr_fallback.instruction)
-            _notify_replay_phase("選取 · 子目標")
+            _notify_replay_phase("選取 · 子目標", vision_path="uia_yolo_subtarget")
             vision = await asyncio.to_thread(
                 _finish_captured_mouse_candidates,
                 monitor_indices,
@@ -8580,7 +8592,10 @@ async def _find_mouse_point_attempt(
         # （YOLO+OCR）never commits via UIA, so OCR must run during capture
         # (and overlaps the parallel UIA replay-repair walk when present).
         defer_ocr = bool(allow_uia_select)
-        _notify_replay_phase("選取 · YOLO" if defer_ocr else "選取 · OCR")
+        _notify_replay_phase(
+            "選取 · YOLO" if defer_ocr else "選取 · OCR",
+            vision_path="yolo_ocr",
+        )
         if grabbed_frames:
             vision = await asyncio.to_thread(
                 _finish_captured_mouse_candidates,

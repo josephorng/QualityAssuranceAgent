@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from cua_mcp.select_mouse_target import _replay_vision_path_label
+from cua_mcp.select_mouse_target import (
+    _notify_replay_phase,
+    _replay_vision_path_label,
+)
 from src.recorder.stop_overlay import (
     RecordingStopOverlay,
     ReplayControlOverlay,
@@ -23,6 +26,32 @@ def test_replay_vision_path_label_maps_uia_and_yolo() -> None:
     assert _replay_vision_path_label("") == ""
     assert _replay_vision_path_label(None) == ""
     assert _replay_vision_path_label("unknown") == ""
+
+
+def test_notify_replay_phase_publishes_vision_path(monkeypatch) -> None:
+    """Select phases under UIA / YOLO+OCR publish the amber path row immediately."""
+    phases: list[str] = []
+    paths: list[str] = []
+    monkeypatch.setattr(
+        "cua_mcp.select_mouse_target.notify_step_progress",
+        phases.append,
+    )
+    monkeypatch.setattr(
+        "cua_mcp.select_mouse_target.notify_step_vision_path",
+        paths.append,
+    )
+
+    _notify_replay_phase("選取 · EFP路徑", vision_path="uia")
+    assert phases == ["選取 · EFP路徑"]
+    assert paths == ["UIA"]
+
+    _notify_replay_phase("選取 · OCR", vision_path="yolo_ocr")
+    assert phases[-1] == "選取 · OCR"
+    assert paths[-1] == "YOLO+OCR"
+
+    _notify_replay_phase("執行中")
+    assert phases[-1] == "執行中"
+    assert paths == ["UIA", "YOLO+OCR"]
 
 
 
@@ -344,13 +373,6 @@ def test_replay_monitor_frame_overlay_set_progress_updates_labels() -> None:
     overlay.set_progress(path_text="YOLO+OCR")
     assert path.text == "YOLO+OCR"
     assert path.mapped is True
-
-    # Path row stays visible (placeholder) before UIA / YOLO+OCR is known.
-    overlay.set_progress(path_text="", phase="執行中", elapsed_text="00:01")
-    assert path.text == "…"
-    assert path.mapped is True
-    assert path.after_widget is title
-    assert phase.after_widget is path
 
     overlay.clear_progress()
     assert title.text == "重播中"

@@ -2122,10 +2122,17 @@ class RecordingSession:
         Caller holds ``_lock``. Used to skip mouse-move re-probes inside an
         Excel cell, File-tab button, or ``Position`` thumb; force-refresh
         bypasses this.
+
+        When the cursor is over a shell/WinUI flyout but idle EFP is the
+        content behind it (Explorer Items View punch-through), return False
+        so the LED re-probes the popup instead of keeping the huge host bbox.
         """
         from src.recorder.uia_probe import (
+            efp_payload_belongs_to_flyout,
+            efp_payload_is_behind_flyout_fallthrough,
             efp_payload_opens_uia_hub,
             efp_payload_screen_bbox_xywh,
+            flyout_hwnd_at_point,
         )
 
         payload = self._idle_efp_payload
@@ -2135,7 +2142,15 @@ class RecordingSession:
         bbox = efp_payload_screen_bbox_xywh(payload)
         if bbox is None:
             return False
-        return point_in_rect_xywh(int(x), int(y), bbox)
+        if not point_in_rect_xywh(int(x), int(y), bbox):
+            return False
+        flyout_hwnd = flyout_hwnd_at_point(int(x), int(y))
+        if flyout_hwnd is not None and (
+            efp_payload_is_behind_flyout_fallthrough(payload, flyout_hwnd)
+            or not efp_payload_belongs_to_flyout(payload)
+        ):
+            return False
+        return True
 
     def _schedule_idle_efp(self, x: int, y: int, *, force: bool = False) -> None:
         """Debounce ElementFromPoint for the LED label. Hook-safe (timer only).
@@ -4934,6 +4949,34 @@ class RecordingSession:
         name, value = RecordingSession._efp_name_value_pair(payload)
         return bool(name or value)
 
+    @staticmethod
+    def _idle_efp_reusable_for_press(
+        idle: dict[str, Any] | None,
+        click_window: ClickWindowInfo | None,
+    ) -> bool:
+        """True when near-press idle EFP may skip a live probe on this press.
+
+        Usable Name/Value alone is not enough over a flyout: idle may still be
+        Explorer Items View behind ``快顯主機`` (bbox covers the popup). Those
+        leaves must not block the flyout-scoped live EFP probe.
+        """
+        if not RecordingSession._efp_payload_usable(idle):
+            return False
+        if click_window is None or not bool(click_window.is_flyout):
+            return True
+        from src.recorder.uia_probe import (
+            efp_payload_belongs_to_flyout,
+            efp_payload_is_behind_flyout_fallthrough,
+        )
+
+        hwnd = int(click_window.hwnd or 0)
+        flyout_hwnd = hwnd if hwnd > 0 else None
+        if efp_payload_is_behind_flyout_fallthrough(idle, flyout_hwnd):
+            return False
+        if not efp_payload_belongs_to_flyout(idle):
+            return False
+        return True
+
     def _idle_efp_payload_near_press_locked(
         self,
         x: int,
@@ -5072,14 +5115,16 @@ class RecordingSession:
         with self._lock:
             run_dir = self._run_dir
             idle_efp = self._left_press_efp_idle.get(job.press_seq)
+            click_window = self._left_press_click_windows.get(job.press_seq)
         if run_dir is None:
             self._unpin_settle_frame(job.settle_frame)
             return
 
-        # Live EFP only when idle was empty (post-click races / Excel cells).
-        # Usable idle already names click-time UI — skip the deferred probe.
+        # Live EFP when idle is empty/unusable, or when a flyout press still
+        # carries behind-popup Items View idle (must not skip HWND-scoped probe).
         live_efp: dict[str, Any] | None = None
-        if not self._efp_payload_usable(idle_efp):
+        if not self._idle_efp_reusable_for_press(idle_efp, click_window):
+            idle_efp = None
             live_efp = self._probe_element_from_point_at(
                 job.cursor_xy,
                 run_dir=run_dir,
@@ -5133,11 +5178,13 @@ class RecordingSession:
         with self._lock:
             run_dir = self._run_dir
             idle_efp = self._right_press_efp_idle.get(job.press_seq)
+            click_window = self._right_press_click_windows.get(job.press_seq)
         if run_dir is None:
             self._unpin_settle_frame(job.settle_frame)
             return
         live_efp: dict[str, Any] | None = None
-        if not self._efp_payload_usable(idle_efp):
+        if not self._idle_efp_reusable_for_press(idle_efp, click_window):
+            idle_efp = None
             live_efp = self._probe_element_from_point_at(
                 job.cursor_xy,
                 run_dir=run_dir,

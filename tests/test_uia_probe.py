@@ -36,10 +36,13 @@ from src.recorder.uia_probe import (
     compose_uia_input_landmark_label,
     control_type_token_from_id,
     element_from_point_name_value,
+    efp_payload_belongs_to_flyout,
+    efp_payload_is_behind_flyout_fallthrough,
     efp_payload_is_child_hosting_container,
     efp_payload_is_scrollbar_part,
     efp_payload_is_usable_labeled_leaf,
     efp_payload_opens_uia_hub,
+    flyout_hwnd_at_point,
     is_child_hosting_container_control_type,
     select_efp_point_child_promotee,
     filter_uia_input_rects,
@@ -1746,6 +1749,208 @@ def test_efp_host_snapshot_and_promoted_payload_open_hub() -> None:
     out["children"] = [child]
     assert efp_payload_opens_uia_hub(out)
     assert out["efp_host"]["name"] == "CoreInput"
+
+
+def test_efp_behind_flyout_fallthrough_detector() -> None:
+    """Fail event_006 punch-through vs success event_002 popup leaf."""
+    fallthrough = {
+        "name": "項目檢視",
+        "value": "",
+        "control_type": "list",
+        "bbox": [339, 128, 1101, 876],
+        "parents": [
+            {
+                "control_type": "pane",
+                "name": "Shell 資料夾檢視",
+                "automation_id": "listview",
+            }
+        ],
+        "efp_host": {
+            "name": "項目檢視",
+            "value": "",
+            "control_type": "list",
+            "bbox": [339, 128, 1101, 876],
+        },
+    }
+    popup_leaf = {
+        "name": "新增",
+        "value": "",
+        "control_type": "menu_item",
+        "bbox": [859, 519, 255, 37],
+        "parents": [
+            {"name": "快顯", "automation_id": "OverflowPopup"},
+            {"control_type": "input", "name": "快顯主機"},
+        ],
+    }
+    assert efp_payload_belongs_to_flyout(popup_leaf) is True
+    assert efp_payload_belongs_to_flyout(fallthrough) is False
+    assert efp_payload_is_behind_flyout_fallthrough(fallthrough, 28707682) is True
+    assert efp_payload_is_behind_flyout_fallthrough(popup_leaf, 28707682) is False
+    assert efp_payload_is_behind_flyout_fallthrough(fallthrough, None) is False
+    assert efp_payload_opens_uia_hub(fallthrough) is True
+    from src.recorder.uia_probe import _strip_behind_flyout_fallthrough_hub
+
+    stripped = dict(fallthrough)
+    _strip_behind_flyout_fallthrough_hub(stripped)
+    assert "efp_host" not in stripped
+    assert efp_payload_opens_uia_hub(stripped) is False
+
+
+def test_flyout_hwnd_at_point_uses_resolve_click_window(monkeypatch) -> None:
+    from src.recorder import uia_probe as mod
+    from src.recorder.window_snapshot import ClickWindowInfo
+
+    calls: list[tuple[int, int]] = []
+
+    def fake_resolve(x: int, y: int):
+        calls.append((x, y))
+        return ClickWindowInfo(
+            hwnd=59642694,
+            title="快顯主機",
+            process_name="explorer.exe",
+            left=843,
+            top=356,
+            width=287,
+            height=388,
+            is_maximized=False,
+            is_flyout=True,
+            class_name="Microsoft.UI.Content.PopupWindowSiteBridge",
+        )
+
+    monkeypatch.setattr(mod.os, "name", "nt")
+    monkeypatch.setattr(
+        "src.recorder.window_snapshot.resolve_click_window", fake_resolve
+    )
+    assert flyout_hwnd_at_point(923, 536) == 59642694
+    assert calls == [(923, 536)]
+
+    monkeypatch.setattr(
+        "src.recorder.window_snapshot.resolve_click_window",
+        lambda *_a, **_k: ClickWindowInfo(
+            hwnd=1,
+            title="檔案總管",
+            process_name="explorer.exe",
+            left=0,
+            top=0,
+            width=100,
+            height=100,
+            is_maximized=False,
+            is_flyout=False,
+            class_name="CabinetWClass",
+        ),
+    )
+    assert flyout_hwnd_at_point(10, 10) is None
+
+
+def test_try_flyout_hwnd_scoped_leaf_promotes_menu_item(monkeypatch) -> None:
+    from src.recorder import uia_probe as mod
+
+    menu_el = object()
+    released: list[object] = []
+    menu_payload = {
+        "name": "新增",
+        "value": "",
+        "control_type": "menu_item",
+        "bbox": [859, 519, 255, 37],
+        "parents": [{"name": "快顯", "automation_id": "OverflowPopup"}],
+    }
+    handle_calls: list[tuple[int, int, int]] = []
+
+    def fake_handle_leaf(_a, hwnd, x, y):
+        handle_calls.append((int(hwnd), int(x), int(y)))
+        return menu_el, [dict(menu_payload)]
+
+    monkeypatch.setattr(mod, "_element_from_handle_point_leaf", fake_handle_leaf)
+
+    def fake_apply(out, element, automation=None):
+        assert element is menu_el
+        out.clear()
+        out.update(menu_payload)
+
+    monkeypatch.setattr(mod, "_apply_efp_leaf_fields", fake_apply)
+    monkeypatch.setattr(mod, "_com_release", lambda ptr: released.append(ptr))
+    monkeypatch.setattr(mod, "_FLYOUT_EFP_RETRY_DELAY_S", 0.0)
+
+    out: dict = {}
+    promoted = mod._try_flyout_hwnd_scoped_leaf(None, 59642694, 923, 536, out)
+    assert promoted is menu_el
+    assert out["name"] == "新增"
+    assert out["control_type"] == "menu_item"
+    assert efp_payload_opens_uia_hub(out) is True
+    assert handle_calls == [(59642694, 923, 536)]
+    assert released == []
+
+
+def test_try_flyout_hwnd_scoped_leaf_retries_then_misses(monkeypatch) -> None:
+    from src.recorder import uia_probe as mod
+
+    calls = {"n": 0}
+    sleeps: list[float] = []
+
+    def fake_handle_leaf(*_a, **_k):
+        calls["n"] += 1
+        return None, []
+
+    monkeypatch.setattr(mod, "_element_from_handle_point_leaf", fake_handle_leaf)
+    monkeypatch.setattr(mod, "_FLYOUT_EFP_RETRY_DELAY_S", 0.01)
+    monkeypatch.setattr(mod.time, "sleep", lambda s: sleeps.append(float(s)))
+
+    out: dict = {"keep": 1}
+    promoted = mod._try_flyout_hwnd_scoped_leaf(None, 1, 10, 20, out)
+    assert promoted is None
+    assert calls["n"] == 2
+    assert sleeps == [0.01]
+    assert out == {"keep": 1}
+
+
+def test_element_from_handle_point_leaf_releases_root(monkeypatch) -> None:
+    from src.recorder import uia_probe as mod
+
+    root = object()
+    promotee = object()
+    released: list[object] = []
+
+    monkeypatch.setattr(mod, "_element_from_handle", lambda _a, _h: root)
+    monkeypatch.setattr(
+        mod,
+        "_efp_point_children_and_promote",
+        lambda _a, r, _x, _y: (promotee, [{"name": "新增"}])
+        if r is root
+        else (None, []),
+    )
+    monkeypatch.setattr(mod, "_com_release", lambda ptr: released.append(ptr))
+
+    el, children = mod._element_from_handle_point_leaf(None, 99, 1, 2)
+    assert el is promotee
+    assert children == [{"name": "新增"}]
+    assert released == [root]
+
+
+def test_non_flyout_efp_leaf_still_opens_hub() -> None:
+    """Ordinary labeled leaves remain hub-openable (non-flyout path unchanged)."""
+    leaf = {
+        "name": "G8",
+        "value": "",
+        "control_type": "data_item",
+        "bbox": [466, 477, 72, 22],
+    }
+    assert efp_payload_opens_uia_hub(leaf) is True
+    assert efp_payload_is_behind_flyout_fallthrough(leaf, None) is False
+    # Empty-container Items View still opens hub when not under a flyout.
+    items = {
+        "name": "項目檢視",
+        "value": "",
+        "control_type": "list",
+        "bbox": [339, 128, 1101, 876],
+        "efp_host": {
+            "name": "項目檢視",
+            "value": "",
+            "control_type": "list",
+            "bbox": [339, 128, 1101, 876],
+        },
+    }
+    assert efp_payload_opens_uia_hub(items) is True
+    assert efp_payload_is_behind_flyout_fallthrough(items, 0) is False
 
 
 def test_efp_point_children_and_promote_picks_smallest_from_walk(

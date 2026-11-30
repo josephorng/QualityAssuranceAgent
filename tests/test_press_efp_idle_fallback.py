@@ -232,6 +232,142 @@ def test_worker_pending_left_press_idle_fallback(tmp_path: Path) -> None:
     assert recorded["bbox"] == [30, 60, 67, 37]
 
 
+def test_idle_efp_reusable_for_press_rejects_behind_flyout() -> None:
+    session = RecordingSession(runs_root=None)  # type: ignore[arg-type]
+    flyout = ClickWindowInfo(
+        hwnd=397742460,
+        title="快顯主機",
+        process_name="explorer.exe",
+        left=600,
+        top=406,
+        width=287,
+        height=388,
+        is_maximized=False,
+        is_flyout=True,
+        class_name="Microsoft.UI.Content.PopupWindowSiteBridge",
+    )
+    items_view = {
+        "name": "項目檢視",
+        "value": "",
+        "control_type": "list",
+        "bbox": [339, 128, 1101, 876],
+        "parents": [
+            {
+                "control_type": "pane",
+                "name": "Shell 資料夾檢視",
+                "automation_id": "listview",
+            }
+        ],
+        "efp_host": {
+            "name": "項目檢視",
+            "value": "",
+            "control_type": "list",
+            "bbox": [339, 128, 1101, 876],
+        },
+    }
+    menu_item = {
+        "name": "新增",
+        "value": "",
+        "control_type": "menu_item",
+        "bbox": [859, 519, 255, 37],
+        "parents": [{"name": "快顯", "automation_id": "OverflowPopup"}],
+    }
+    normal = ClickWindowInfo(
+        hwnd=1,
+        title="圖片 - 檔案總管",
+        process_name="explorer.exe",
+        left=0,
+        top=0,
+        width=1000,
+        height=800,
+        is_maximized=False,
+        is_flyout=False,
+        class_name="CabinetWClass",
+    )
+    assert session._idle_efp_reusable_for_press(items_view, flyout) is False
+    assert session._idle_efp_reusable_for_press(menu_item, flyout) is True
+    assert session._idle_efp_reusable_for_press(items_view, normal) is True
+    assert session._idle_efp_reusable_for_press(None, flyout) is False
+
+
+def test_worker_pending_left_press_live_probe_on_flyout_stale_idle(
+    tmp_path: Path,
+) -> None:
+    """Flyout press must not reuse Items View idle; live flyout EFP runs."""
+    session = RecordingSession(runs_root=tmp_path)
+    session._run_dir = tmp_path
+    flyout = ClickWindowInfo(
+        hwnd=397742460,
+        title="快顯主機",
+        process_name="explorer.exe",
+        left=600,
+        top=406,
+        width=287,
+        height=388,
+        is_maximized=False,
+        is_flyout=True,
+        class_name="Microsoft.UI.Content.PopupWindowSiteBridge",
+    )
+    idle = {
+        "name": "項目檢視",
+        "value": "",
+        "control_type": "list",
+        "bbox": [339, 128, 1101, 876],
+        "parents": [
+            {
+                "control_type": "pane",
+                "name": "Shell 資料夾檢視",
+                "automation_id": "listview",
+            }
+        ],
+        "efp_host": {
+            "name": "項目檢視",
+            "value": "",
+            "control_type": "list",
+            "bbox": [339, 128, 1101, 876],
+        },
+        "element_from_point_s": 0.038,
+    }
+    live = {
+        "name": "新增",
+        "value": "",
+        "control_type": "menu_item",
+        "bbox": [620, 580, 255, 37],
+        "parents": [{"name": "快顯", "automation_id": "OverflowPopup"}],
+        "element_from_point_s": 0.05,
+    }
+    session._left_press_efp_idle[1] = idle
+    session._left_press_click_windows[1] = flyout
+    session._left_press_captures[1] = (None, None)
+    with (
+        patch(
+            "src.recorder.capture._finalize_screenshot",
+            return_value=("shot.jpeg", 1, (0, 0)),
+        ),
+        patch(
+            "src.recorder.uia_probe.element_from_point_name_value",
+            return_value=live,
+        ) as live_probe,
+        patch.object(
+            session,
+            "_pending_screenshot_from_settle_or_capture",
+            return_value=("shot.jpeg", 1, (0, 0)),
+        ),
+    ):
+        session._worker_pending_left_press(
+            _DeferredCaptureJob(
+                action="pending_left_press",
+                cursor_xy=(669, 593),
+                press_seq=1,
+            )
+        )
+        live_probe.assert_called_once()
+    recorded = session._left_press_efp[1]
+    assert recorded is not None
+    assert recorded["name"] == "新增"
+    assert recorded["control_type"] == "menu_item"
+
+
 def test_worker_pending_left_press_keeps_live_when_idle_far(tmp_path: Path) -> None:
     session = RecordingSession(runs_root=tmp_path)
     session._run_dir = tmp_path

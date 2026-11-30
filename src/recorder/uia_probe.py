@@ -935,6 +935,106 @@ def efp_payload_opens_uia_hub(payload: dict[str, Any] | None) -> bool:
     )
 
 
+# WinUI / Explorer popup ancestry markers (success EFP parents under 快顯主機).
+_FLYOUT_EFP_PARENT_NAMES = frozenset(
+    {
+        "快顯",
+        "快顯主機",
+    }
+)
+_FLYOUT_EFP_PARENT_AUTOMATION_IDS = frozenset({"OverflowPopup"})
+# Screen-EFP punch-through under a flyout cursor (fail event_006 shape).
+_BEHIND_FLYOUT_SHELL_PARENT_NAMES = frozenset(
+    {
+        "Shell 資料夾檢視",
+        "Shell Folder View",
+    }
+)
+_BEHIND_FLYOUT_SHELL_PARENT_AUTOMATION_IDS = frozenset({"listview"})
+# Brief wait before a second HWND-scoped walk when the popup tree is empty.
+_FLYOUT_EFP_RETRY_DELAY_S = 0.05
+
+
+def flyout_hwnd_at_point(x: int, y: int) -> int | None:
+    """Return the flyout HWND under ``(x, y)``, or ``None``.
+
+    Uses :func:`resolve_click_window` (``WindowFromPoint`` + flyout class/title
+    gates). Cheap; called on every shared idle/press EFP probe.
+    """
+    if os.name != "nt":
+        return None
+    try:
+        from src.recorder.window_snapshot import resolve_click_window
+
+        info = resolve_click_window(int(x), int(y))
+    except Exception:
+        return None
+    if info is None or not bool(getattr(info, "is_flyout", False)):
+        return None
+    hwnd = int(getattr(info, "hwnd", 0) or 0)
+    return hwnd if hwnd > 0 else None
+
+
+def efp_payload_belongs_to_flyout(payload: dict[str, Any] | None) -> bool:
+    """True when EFP parents/name look like a shell / WinUI popup tree."""
+    if not isinstance(payload, dict):
+        return False
+    leaf_name = str(payload.get("name") or "").strip()
+    if leaf_name in _FLYOUT_EFP_PARENT_NAMES:
+        return True
+    for raw in payload.get("parents") or []:
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("name") or "").strip()
+        automation_id = str(raw.get("automation_id") or "").strip()
+        if name in _FLYOUT_EFP_PARENT_NAMES:
+            return True
+        if automation_id in _FLYOUT_EFP_PARENT_AUTOMATION_IDS:
+            return True
+    return False
+
+
+def efp_payload_is_behind_flyout_fallthrough(
+    payload: dict[str, Any] | None,
+    flyout_hwnd: int | None,
+) -> bool:
+    """True when screen EFP punched through a flyout onto content behind it.
+
+    Cursor is over a flyout HWND, but the leaf belongs to Explorer Items View /
+    Shell folder view (or another child-hosting container kept via
+    ``efp_host``), not the popup tree (``快顯`` / ``OverflowPopup``).
+    """
+    if not flyout_hwnd or int(flyout_hwnd) <= 0:
+        return False
+    if not isinstance(payload, dict):
+        return False
+    if efp_payload_belongs_to_flyout(payload):
+        return False
+    if efp_payload_is_explorer_items_view_list(payload):
+        return True
+    for raw in payload.get("parents") or []:
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("name") or "").strip()
+        automation_id = str(raw.get("automation_id") or "").strip()
+        if name in _BEHIND_FLYOUT_SHELL_PARENT_NAMES:
+            return True
+        if automation_id in _BEHIND_FLYOUT_SHELL_PARENT_AUTOMATION_IDS:
+            return True
+    # Empty-container reopen after failed drill behind the popup.
+    return (
+        isinstance(payload.get("efp_host"), dict)
+        and bool(payload.get("efp_host"))
+        and efp_payload_is_child_hosting_container(payload)
+    )
+
+
+def _strip_behind_flyout_fallthrough_hub(payload: dict[str, Any]) -> None:
+    """Clear hub-opening sidecars so punch-through leaves stay non-openable."""
+    payload.pop("efp_host", None)
+    payload.pop("children", None)
+
+
 def _efp_payload_bbox_area(payload: dict[str, Any] | None) -> int | None:
     """Area of EFP ``bbox`` xywh, or ``None`` when missing/invalid."""
     box = efp_payload_screen_bbox_xywh(payload)
@@ -2353,13 +2453,75 @@ def _efp_point_children_and_promote(
             _com_release(el)
 
 
+def _element_from_handle_point_leaf(
+    automation: ctypes.c_void_p,
+    hwnd: int,
+    x: int,
+    y: int,
+) -> tuple[ctypes.c_void_p | None, list[dict[str, Any]]]:
+    """HWND-scoped point leaf under a flyout root.
+
+    ``ElementFromHandle(hwnd)`` then the same point-child promote used for weak
+    EFP hosts. Returns ``(AddRef'd promotee or None, children snapshots)``.
+    Caller must ``_com_release`` the promotee when non-None.
+    """
+    root = _element_from_handle(automation, int(hwnd))
+    if root is None:
+        return None, []
+    try:
+        return _efp_point_children_and_promote(
+            automation, root, int(x), int(y)
+        )
+    finally:
+        _com_release(root)
+
+
+def _try_flyout_hwnd_scoped_leaf(
+    automation: ctypes.c_void_p,
+    flyout_hwnd: int,
+    x: int,
+    y: int,
+    out: dict[str, Any],
+) -> ctypes.c_void_p | None:
+    """Prefer a usable labeled leaf under the flyout HWND; one short retry.
+
+    On success writes leaf fields onto ``out`` and returns the AddRef'd
+    element for the caller to release. On miss leaves ``out`` unchanged and
+    returns ``None``.
+    """
+    for attempt in range(2):
+        promoted, children = _element_from_handle_point_leaf(
+            automation, int(flyout_hwnd), int(x), int(y)
+        )
+        if promoted is not None:
+            probe: dict[str, Any] = {}
+            _apply_efp_leaf_fields(probe, promoted, automation)
+            if children:
+                probe["children"] = children
+            if efp_payload_is_usable_labeled_leaf(probe) or efp_payload_opens_uia_hub(
+                probe
+            ):
+                out.clear()
+                out.update(probe)
+                return promoted
+            _com_release(promoted)
+        if attempt == 0:
+            time.sleep(float(_FLYOUT_EFP_RETRY_DELAY_S))
+    return None
+
+
 def _element_from_point_name_value_impl(x: int, y: int) -> dict[str, Any]:
     """EFP Name/Value/bbox/type plus optional parents chain (same leaf).
 
-    When the raw leaf cannot open the UIA hub, drills budgeted point-containing
-    ControlView children (then one parent) and may promote a usable labeled
-    descendant. Successful drills attach ``efp_host`` (original leaf) and
-    ``children`` (capped labeled hits).
+    When the cursor is over a shell/WinUI flyout, prefers
+    ``ElementFromHandle(flyout)`` + point-child promote so popup menu items
+    are not lost to screen ``ElementFromPoint`` punch-through onto Explorer
+    Items View. Otherwise uses screen EFP; when the raw leaf cannot open the
+    UIA hub, drills budgeted point-containing ControlView children (then one
+    parent) and may promote a usable labeled descendant. Successful drills
+    attach ``efp_host`` (original leaf) and ``children`` (capped labeled
+    hits). Behind-flyout punch-through results are stripped of hub-opening
+    sidecars so idle/press stay on YOLO+OCR instead of a wrong UIA hub.
     """
     started = time.perf_counter()
     out: dict[str, Any] = {}
@@ -2378,6 +2540,7 @@ def _element_from_point_name_value_impl(x: int, y: int) -> dict[str, Any]:
 
     automation: ctypes.c_void_p | None = None
     element: ctypes.c_void_p | None = None
+    flyout_hwnd = flyout_hwnd_at_point(int(x), int(y))
     try:
         clsid = _guid_from_string(_CLSID_CUIAutomation)
         iid = _guid_from_string(_IID_IUIAutomation)
@@ -2392,6 +2555,13 @@ def _element_from_point_name_value_impl(x: int, y: int) -> dict[str, Any]:
         if hr != _S_OK or not automation_ptr:
             return out
         automation = automation_ptr
+        if flyout_hwnd is not None:
+            promoted = _try_flyout_hwnd_scoped_leaf(
+                automation, int(flyout_hwnd), int(x), int(y), out
+            )
+            if promoted is not None:
+                element = promoted
+                return out
         element = _element_from_point(automation, int(x), int(y))
         if not element:
             return out
@@ -2413,6 +2583,8 @@ def _element_from_point_name_value_impl(x: int, y: int) -> dict[str, Any]:
                 # No usable child under the point (empty container background).
                 # Keep ``efp_host`` so opens_uia_hub can reopen this host leaf.
                 out["efp_host"] = host
+        if efp_payload_is_behind_flyout_fallthrough(out, flyout_hwnd):
+            _strip_behind_flyout_fallthrough_hub(out)
         return out
     except Exception:
         return out
@@ -2439,8 +2611,10 @@ def element_from_point_name_value(x: int, y: int) -> dict[str, Any]:
     ``{control_type?, name?, automation_id?}`` from immediate parent to root.
     When a weak host leaf is drilled, may also include ``efp_host`` (original
     leaf) and ``children`` (capped labeled point-containing descendants).
-    Analysis uses the leaf as the UIA hub; nearby landmarks come from YOLO+OCR.
-    Marshals onto the UIA worker.
+    Over a shell/WinUI flyout, prefers ``ElementFromHandle`` + point-child
+    promote and rejects Items View punch-through hub opens. Analysis uses the
+    leaf as the UIA hub; nearby landmarks come from YOLO+OCR. Marshals onto
+    the UIA worker.
     """
     from src.recorder.uia_thread import uia_call
 

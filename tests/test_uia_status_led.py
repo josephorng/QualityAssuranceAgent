@@ -306,6 +306,41 @@ def test_schedule_idle_efp_skips_inside_same_leaf_bbox() -> None:
     session._idle_efp_timer.cancel()
 
 
+def test_schedule_idle_efp_reprobes_flyout_over_items_view() -> None:
+    """Items View bbox covers 快顯; entering the flyout must not same-leaf skip."""
+    from unittest.mock import patch
+
+    session = RecordingSession(runs_root=None)  # type: ignore[arg-type]
+    session._accepting_input = True
+    session._idle_efp_payload = {
+        "name": "項目檢視",
+        "value": "",
+        "control_type": "list",
+        "bbox": [339, 128, 1101, 876],
+        "parents": [
+            {
+                "control_type": "pane",
+                "name": "Shell 資料夾檢視",
+                "automation_id": "listview",
+            }
+        ],
+        "efp_host": {
+            "name": "項目檢視",
+            "value": "",
+            "control_type": "list",
+            "bbox": [339, 128, 1101, 876],
+        },
+    }
+    # Inside Items View bbox (would skip without the flyout gate).
+    with patch(
+        "src.recorder.uia_probe.flyout_hwnd_at_point",
+        return_value=397742460,
+    ):
+        session._schedule_idle_efp(669, 593)
+    assert session._idle_efp_timer is not None
+    session._idle_efp_timer.cancel()
+
+
 def test_schedule_idle_efp_skips_inside_position_thumb_bbox() -> None:
     session = RecordingSession(runs_root=None)  # type: ignore[arg-type]
     session._accepting_input = True

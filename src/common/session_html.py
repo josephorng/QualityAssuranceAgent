@@ -5037,10 +5037,19 @@ _REPLAY_VISION_LABELS = {"uia": "UIA", "yolo_ocr": "YOLO+OCR"}
 
 
 def _replay_vision_label(timing: Any) -> str | None:
-    """Label for a live pointer resolve. ``None`` when the tool did not record one."""
+    """Label for a live pointer resolve. ``None`` when the tool did not record one.
+
+    ``uia_*`` variants (subtarget / constellation) count as UIA — same rule as
+    the amber replay badge.
+    """
     if not isinstance(timing, dict):
         return None
-    return _REPLAY_VISION_LABELS.get(timing.get("vision_path"))
+    key = str(timing.get("vision_path") or "").strip().lower()
+    if key == "yolo_ocr":
+        return "YOLO+OCR"
+    if key == "uia" or key.startswith("uia_"):
+        return "UIA"
+    return _REPLAY_VISION_LABELS.get(key) or None
 
 
 def _replay_paths_for_operation(operation: dict[str, Any]) -> list[str]:

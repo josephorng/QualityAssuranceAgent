@@ -8700,9 +8700,13 @@ async def _find_mouse_point_attempt(
                     + _format_ui_candidates_text(detections, include_geometry=True)
                 )
         else:
+            # Soft-select recovered UIA after the YOLO/OCR capture branch had
+            # already painted YOLO+OCR on the amber badge — flip back.
             vision_timing["uia_first_hit"] = True
+            vision_timing["vision_path"] = "uia"
             vision_timing.pop("uia_first_pending", None)
             ocr_pendings = []
+            _notify_replay_phase("選取 · EFP路徑", vision_path="uia")
             _log_info("move_mouse uia_first=hit; skipping leftover OCR")
     elif ocr_pendings and not detections:
         # Should not happen (pending implies partial candidates), but finish anyway.

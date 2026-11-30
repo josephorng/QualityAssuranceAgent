@@ -4319,6 +4319,32 @@ def test_replay_step_records_the_path_that_succeeded(tmp_path: Path) -> None:
     assert "回放 YOLO+OCR" not in uia_html
     assert "<dt>路徑</dt><dd>UIA</dd>" in uia_html
 
+    sub_html = _render_instruction_group_html(
+        run_root=tmp_path,
+        goal="（UIA）將滑鼠移到「檔案」文字",
+        operations=[
+            {
+                "operation_number": 1,
+                "action": "move_mouse",
+                "ok": True,
+                "message": "executed",
+                "timestamp": None,
+                "before": None,
+                "after": None,
+                "args": {
+                    "instruction": "（UIA）「檔案」文字",
+                    "timing": {
+                        "vision_path": "uia_yolo_subtarget",
+                        "uia_first_hit": True,
+                    },
+                },
+            }
+        ],
+        step_number=1,
+    )
+    assert "回放 UIA" in sub_html
+    assert "回放 YOLO+OCR" not in sub_html
+
 
 def test_replay_step_summary_shows_vision_path_reason(tmp_path: Path) -> None:
     from src.common.session_html import _render_instruction_group_html

@@ -5397,6 +5397,118 @@ def test_format_recording_analysis_done_message_includes_failed_steps() -> None:
     assert "YOLO/OCR" not in cancelled
 
 
+def test_format_analysis_timing_summary_includes_phase_percent_and_slowest() -> None:
+    from src.common.ctk_dialogs import (
+        format_analysis_timing_summary,
+        parse_analysis_timing_phases,
+    )
+
+    assert format_analysis_timing_summary(None) == ""
+    assert format_analysis_timing_summary({}) == ""
+    assert parse_analysis_timing_phases(None)["phases"] == []
+    assert parse_analysis_timing_phases({})["phases"] == []
+
+    payload = {
+        "duration_seconds": 10.0,
+        "summary": {
+            "total_seconds": 10.0,
+            "vision_seconds": 8.0,
+            "instruction_seconds": 1.5,
+            "assemble_seconds": 0.5,
+        },
+    }
+    parsed = parse_analysis_timing_phases(payload)
+    assert parsed["total"] == 10.0
+    assert parsed["phases"][0]["label"] == "視覺階段"
+    assert parsed["phases"][0]["pct"] == 80
+    assert parsed["phases"][0]["fraction"] == 0.8
+    assert parsed["slowest"] == {"label": "視覺階段", "seconds": 8.0}
+
+    text = format_analysis_timing_summary(payload)
+    assert "總長 10.00s" in text
+    assert "視覺階段 8.00s (80%)" in text
+    assert "指令生成 1.50s (15%)" in text
+    assert "寫入分析 0.50s (5%)" in text
+    assert "最慢階段：視覺階段 8.00s" in text
+
+
+def test_collect_recording_analysis_timing_rows_maps_time_profile(tmp_path: Path) -> None:
+    from src.common.ctk_dialogs import (
+        collect_recording_analysis_timing_rows,
+        format_event_timing_table,
+    )
+
+    analysis = tmp_path / "analysis"
+    analysis.mkdir()
+    (analysis / "event_001.json").write_text(
+        json.dumps(
+            {
+                "event_index": 1,
+                "instruction": "點擊「搜尋」按鈕",
+                "time_profile": [
+                    {
+                        "kind": "vision",
+                        "label": "Vision prep",
+                        "duration_seconds": 1.25,
+                        "findall_s": 0.312,
+                    },
+                    {
+                        "kind": "instruction",
+                        "label": "Instruction build",
+                        "duration_seconds": 0.8,
+                    },
+                    {
+                        "kind": "assemble",
+                        "label": "Write analysis JSON",
+                        "duration_seconds": 0.1,
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (analysis / "event_002.json").write_text(
+        json.dumps(
+            {
+                "event_index": 2,
+                "instruction": "按下 Enter 鍵",
+                "time_profile": [
+                    {
+                        "kind": "vision",
+                        "duration_seconds": 0.05,
+                    },
+                    {
+                        "kind": "instruction",
+                        "duration_seconds": 0.01,
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    rows = collect_recording_analysis_timing_rows(tmp_path)
+    assert len(rows) == 2
+    assert rows[0]["index"] == 1
+    assert rows[0]["instruction"] == "點擊「搜尋」按鈕"
+    assert "findall" not in rows[0]
+    assert rows[0]["vision"] == 1.25
+    assert rows[0]["instruction_s"] == 0.8
+    assert rows[0]["assemble"] == 0.1
+    assert rows[0]["total"] == 2.15
+    assert rows[1]["index"] == 2
+    assert rows[1]["total"] == 0.06
+
+    table = format_event_timing_table(rows)
+    assert "各事件分析耗時" in table
+    assert "FindAll" not in table
+    assert any(line.startswith("*") and "點擊「搜尋」按鈕" in line for line in table.splitlines())
+    assert "最慢事件：#1 2.15s" in table
+    assert "按下 Enter 鍵" in table
+
+
 def _write_click_recording(run_dir: Path, *, yolo_error: str | None) -> None:
     (run_dir / "events").mkdir(parents=True)
     (run_dir / "yolo_ocr").mkdir()

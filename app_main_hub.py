@@ -21,6 +21,7 @@ import tkinter as tk
 from main import analyze_screen_recording, dismiss_nuitka_onefile_splash, prepare_run_session, run_coordinator_sync
 from src.common.agent_settings_dialog import clamp_script_font_size, open_agent_settings_dialog
 from src.common.ctk_dialogs import (
+    collect_recording_analysis_timing_rows,
     confirm_ctk_message,
     format_recording_analysis_done_message,
     prompt_append_recording_instructions,
@@ -4447,6 +4448,12 @@ class MainHub(ctk.CTk):
         if not current_name and run_dir is not None:
             current_name = run_dir.name
         continue_open = self._is_recording_script_open()
+        analysis_timing = report.get("analysis_timing")
+        if not isinstance(analysis_timing, dict):
+            analysis_timing = None
+        event_timings: list[dict[str, Any]] = []
+        if run_dir is not None and Path(run_dir).is_dir():
+            event_timings = collect_recording_analysis_timing_rows(Path(run_dir))
         choice, folder_name = prompt_append_recording_instructions(
             self,
             msg,
@@ -4454,6 +4461,8 @@ class MainHub(ctk.CTk):
             allow_append=not continue_open and (
                 (run_dir is not None and Path(run_dir).is_dir()) or bool(current_name)
             ),
+            analysis_timing=analysis_timing,
+            event_timings=event_timings or None,
         )
         if current_name:
             current_name = self._rename_recording_folder_from_dialog(

@@ -493,6 +493,144 @@ def test_recording_uia_status_overlay_efp_only() -> None:
     assert overlay._label.cget("text") == "EFP (empty)"
 
 
+def test_recording_uia_status_overlay_led_and_ring_color_sync() -> None:
+    """set_state / pulse update both LED text_color and ring canvas outline."""
+    from src.recorder import stop_overlay as so
+
+    class _FakeLed:
+        def __init__(self) -> None:
+            self.text_color = so._UIA_LED_COLORS["red"]
+
+        def configure(self, **kwargs: object) -> None:
+            if "text_color" in kwargs:
+                self.text_color = str(kwargs["text_color"])
+
+    class _FakeCanvas:
+        def __init__(self) -> None:
+            self.outline = so._UIA_LED_COLORS["red"]
+
+        def itemconfigure(self, _oval_id: int, **kwargs: object) -> None:
+            if "outline" in kwargs:
+                self.outline = str(kwargs["outline"])
+
+    class _FakeMaster:
+        def __init__(self) -> None:
+            self.callbacks: list[object] = []
+
+        def after(self, _ms: int, callback: object) -> str:
+            self.callbacks.append(callback)
+            return f"after-{len(self.callbacks)}"
+
+        def after_cancel(self, _after_id: object) -> None:
+            return None
+
+    overlay = so.RecordingUiaStatusOverlay.__new__(so.RecordingUiaStatusOverlay)
+    overlay._destroyed = False
+    overlay._master = _FakeMaster()
+    overlay._state = "red"
+    overlay._led = _FakeLed()
+    overlay._ring_canvas = _FakeCanvas()
+    overlay._ring_oval_id = 1
+    overlay._ring_color = so._UIA_LED_COLORS["red"]
+    overlay._pulse_after_id = None
+
+    overlay.set_state("green")
+    assert overlay._state == "green"
+    assert overlay._led.text_color == so._UIA_LED_COLORS["green"]
+    assert overlay._ring_canvas.outline == so._UIA_LED_COLORS["green"]
+    assert overlay._ring_color == so._UIA_LED_COLORS["green"]
+
+    overlay.set_state("yellow")
+    assert overlay._led.text_color == so._UIA_LED_COLORS["yellow"]
+    assert overlay._ring_canvas.outline == so._UIA_LED_COLORS["yellow"]
+
+    overlay.pulse("attach")
+    assert overlay._led.text_color == so._UIA_LED_PULSE_COLORS["attach"]
+    assert overlay._ring_canvas.outline == so._UIA_LED_PULSE_COLORS["attach"]
+    assert overlay._pulse_after_id is not None
+    assert overlay._master.callbacks
+
+    # Pulse restore returns to the sticky LED state color.
+    restore = overlay._master.callbacks[-1]
+    assert callable(restore)
+    restore()
+    assert overlay._pulse_after_id is None
+    assert overlay._led.text_color == so._UIA_LED_COLORS["yellow"]
+    assert overlay._ring_canvas.outline == so._UIA_LED_COLORS["yellow"]
+
+    overlay.pulse("miss")
+    assert overlay._led.text_color == so._UIA_LED_PULSE_COLORS["miss"]
+    assert overlay._ring_canvas.outline == so._UIA_LED_PULSE_COLORS["miss"]
+
+
+def test_recording_uia_status_overlay_place_cursor_ring() -> None:
+    from src.recorder import stop_overlay as so
+
+    class _FakeRing:
+        def __init__(self) -> None:
+            self.geometry_arg: str | None = None
+            self.topmost = False
+            self.lifted = False
+
+        def geometry(self, value: str) -> None:
+            self.geometry_arg = value
+
+        def attributes(self, key: str, value: object = None) -> None:
+            if key == "-topmost":
+                self.topmost = bool(value)
+
+        def lift(self) -> None:
+            self.lifted = True
+
+    overlay = so.RecordingUiaStatusOverlay.__new__(so.RecordingUiaStatusOverlay)
+    overlay._destroyed = False
+    overlay._ring_window = _FakeRing()
+    with patch.object(so, "_pin_window_topmost", return_value=False):
+        overlay._place_cursor_ring(100, 200)
+    size = so._UIA_CURSOR_RING_SIZE
+    assert overlay._ring_window.geometry_arg == (
+        f"{size}x{size}+{100 - size // 2}+{200 - size // 2}"
+    )
+    assert overlay._ring_window.topmost is True
+    assert overlay._ring_window.lifted is True
+
+
+def test_pin_window_topmost_moves_and_pins() -> None:
+    from src.recorder import stop_overlay as so
+
+    calls: list[tuple] = []
+
+    class _FakeUser32:
+        def SetWindowPos(self, *args: object) -> int:
+            calls.append(args)
+            return 1
+
+    class _FakeWin:
+        def __init__(self) -> None:
+            self.topmost = False
+
+        def attributes(self, key: str, value: object = None) -> None:
+            if key == "-topmost":
+                self.topmost = bool(value)
+
+    win = _FakeWin()
+    with (
+        patch.object(so, "_toplevel_hwnd", return_value=42),
+        patch.object(so.ctypes, "windll", create=True) as windll,
+    ):
+        windll.user32 = _FakeUser32()
+        assert so._pin_window_topmost(win, x=10, y=20, width=24, height=24) is True
+    assert win.topmost is True
+    assert len(calls) == 1
+    hwnd, insert_after, x, y, w, h, flags = calls[0]
+    assert hwnd == 42
+    assert insert_after == so._HWND_TOPMOST
+    assert (x, y, w, h) == (10, 20, 24, 24)
+    assert flags & so._SWP_NOACTIVATE
+    assert not (flags & so._SWP_NOMOVE)
+    assert not (flags & so._SWP_NOSIZE)
+
+
 def test_format_scroll_percent_label() -> None:
     from src.recorder.verify_signals import format_scroll_percent_label
 

@@ -23,6 +23,13 @@ _WS_EX_TRANSPARENT = 0x00000020
 _WS_EX_TOOLWINDOW = 0x00000080
 _LWA_ALPHA = 0x00000002
 _SM_REMOTESESSION = 0x1000
+# Keep the cursor ring above context menus / 快顯視窗 in the topmost band.
+_HWND_TOPMOST = -1
+_SWP_NOSIZE = 0x0001
+_SWP_NOMOVE = 0x0002
+_SWP_NOACTIVATE = 0x0010
+_SWP_SHOWWINDOW = 0x0040
+_SWP_NOOWNERZORDER = 0x0200
 # "0" / "false" / "no" forces the strip into capture (and onto RDP/VM viewers).
 _UIA_STATUS_EXCLUDE_FROM_CAPTURE_ENV = "CUA_UIA_STATUS_EXCLUDE_FROM_CAPTURE"
 _VM_PRODUCT_MARKERS = (
@@ -50,6 +57,12 @@ _UIA_LED_PULSE_COLORS = {
 }
 _UIA_LED_SIZE = 14
 _UIA_STATUS_PULSE_MS = 350
+# Hollow ring that tracks the cursor tip and mirrors LED / pulse colors.
+_UIA_CURSOR_RING_SIZE = 24
+_UIA_CURSOR_RING_STROKE = 3
+_UIA_CURSOR_RING_POLL_MS = 50
+# Chromakey for Tk ``-transparentcolor`` (must not match ring outline colors).
+_UIA_CURSOR_RING_CHROMA = "#ff00ff"
 # EFP (+ parent/scroll) strip; keep generous so the plate can grow to fit.
 _UIA_EFP_LABEL_WIDTH = 256
 _UIA_BG_LABEL_WIDTH = 36
@@ -675,8 +688,62 @@ def _apply_click_through(win: Any) -> None:
         pass
 
 
+def _pin_window_topmost(
+    win: Any,
+    *,
+    x: int | None = None,
+    y: int | None = None,
+    width: int | None = None,
+    height: int | None = None,
+) -> bool:
+    """Force ``win`` to the top of the topmost Z-band (above 快顯視窗).
+
+    Optional geometry args move/resize in the same ``SetWindowPos`` call so a
+    follow-tick cannot leave the ring buried under a newly raised popup.
+    """
+    if os.name != "nt":
+        return False
+    hwnd = _toplevel_hwnd(win)
+    if hwnd <= 0:
+        return False
+    flags = _SWP_NOACTIVATE | _SWP_SHOWWINDOW | _SWP_NOOWNERZORDER
+    ox = 0 if x is None else int(x)
+    oy = 0 if y is None else int(y)
+    ow = 0 if width is None else int(width)
+    oh = 0 if height is None else int(height)
+    if x is None or y is None:
+        flags |= _SWP_NOMOVE
+    if width is None or height is None:
+        flags |= _SWP_NOSIZE
+    try:
+        ok = bool(
+            ctypes.windll.user32.SetWindowPos(
+                hwnd,
+                _HWND_TOPMOST,
+                ox,
+                oy,
+                ow,
+                oh,
+                flags,
+            )
+        )
+    except Exception:
+        return False
+    if not ok:
+        return False
+    try:
+        win.attributes("-topmost", True)
+    except Exception:
+        pass
+    return True
+
+
 class RecordingUiaStatusOverlay:
-    """Always-on-top settle-UIA LED + idle ElementFromPoint control_type/Name/Value."""
+    """Always-on-top settle-UIA LED + idle ElementFromPoint control_type/Name/Value.
+
+    Also owns a click-through hollow ring centered on the cursor tip that
+    mirrors the LED / pulse colors for live recording feedback.
+    """
 
     def __init__(self, master: Any) -> None:
         self._master = master
@@ -685,6 +752,11 @@ class RecordingUiaStatusOverlay:
         self._bg_label: ctk.CTkLabel | None = None
         self._label: ctk.CTkLabel | None = None
         self._row: ctk.CTkFrame | None = None
+        self._ring_window: tk.Toplevel | None = None
+        self._ring_canvas: tk.Canvas | None = None
+        self._ring_oval_id: int | None = None
+        self._ring_color = _UIA_LED_COLORS["red"]
+        self._ring_poll_after_id: str | None = None
         self._state = "red"
         self._bg_text = ""
         self._pulse_after_id: str | None = None
@@ -745,13 +817,96 @@ class RecordingUiaStatusOverlay:
         )
         self._label.pack(side="left")
 
+        self._build_cursor_ring(master)
+
         self.ensure_visible(force=True)
         self._schedule_poll()
+        self._schedule_ring_poll()
         # hwnd is valid after map; apply capture-exclude + click-through.
         try:
             win.after(50, lambda: self._harden_window(win))
         except Exception:
             self._harden_window(win)
+
+    def _build_cursor_ring(self, master: Any) -> None:
+        """Tiny chromakey ring window centered on the cursor tip."""
+        size = int(_UIA_CURSOR_RING_SIZE)
+        chroma = _UIA_CURSOR_RING_CHROMA
+        color = self._ring_color
+        # Plain Tk toplevel: CTk nested frames break ``-transparentcolor``.
+        ring = tk.Toplevel(master)
+        self._ring_window = ring
+        ring.title("UIA cursor")
+        ring.resizable(False, False)
+        try:
+            ring.overrideredirect(True)
+        except Exception:
+            pass
+        try:
+            ring.attributes("-topmost", True)
+        except Exception:
+            pass
+        try:
+            # Tk chromakey: fill matches transparentcolor so only the stroke shows.
+            ring.configure(bg=chroma)
+        except Exception:
+            pass
+        try:
+            ring.wm_attributes("-transparentcolor", chroma)
+        except Exception:
+            pass
+
+        pad = max(1, int(_UIA_CURSOR_RING_STROKE))
+        canvas = tk.Canvas(
+            ring,
+            width=size,
+            height=size,
+            highlightthickness=0,
+            bd=0,
+            bg=chroma,
+        )
+        canvas.pack(fill="both", expand=True)
+        oval_id = canvas.create_oval(
+            pad,
+            pad,
+            size - pad,
+            size - pad,
+            outline=color,
+            width=int(_UIA_CURSOR_RING_STROKE),
+            fill=chroma,
+        )
+        self._ring_canvas = canvas
+        self._ring_oval_id = int(oval_id)
+
+        xy = self._cursor_xy()
+        if xy is not None:
+            self._place_cursor_ring(xy[0], xy[1])
+        try:
+            ring.deiconify()
+            ring.lift()
+            ring.attributes("-topmost", True)
+        except Exception:
+            pass
+        try:
+            ring.after(50, lambda: self._harden_ring_window(ring))
+        except Exception:
+            self._harden_ring_window(ring)
+
+    def _harden_ring_window(self, win: Any) -> None:
+        if self._destroyed:
+            return
+        _apply_exclude_from_capture(win)
+        _apply_click_through(win)
+        # Re-assert chromakey after layered-style changes.
+        try:
+            win.wm_attributes("-transparentcolor", _UIA_CURSOR_RING_CHROMA)
+        except Exception:
+            pass
+        xy = self._cursor_xy()
+        if xy is not None:
+            self._place_cursor_ring(xy[0], xy[1])
+        else:
+            _pin_window_topmost(win)
 
     def _cursor_xy(self) -> tuple[int, int] | None:
         try:
@@ -890,6 +1045,55 @@ class RecordingUiaStatusOverlay:
                         pass
         self._schedule_poll()
 
+    def _place_cursor_ring(self, x: int, y: int) -> None:
+        ring = self._ring_window
+        if ring is None or self._destroyed:
+            return
+        size = int(_UIA_CURSOR_RING_SIZE)
+        ox = int(x) - size // 2
+        oy = int(y) - size // 2
+        # Win32 pin+move every tick so context menus cannot bury the ring.
+        if _pin_window_topmost(ring, x=ox, y=oy, width=size, height=size):
+            return
+        try:
+            ring.geometry(f"{size}x{size}+{ox}+{oy}")
+            ring.attributes("-topmost", True)
+            ring.lift()
+        except Exception:
+            return
+
+    def _schedule_ring_poll(self) -> None:
+        if self._destroyed or self._ring_window is None:
+            return
+        try:
+            self._ring_poll_after_id = self._master.after(
+                _UIA_CURSOR_RING_POLL_MS,
+                self._poll_cursor_ring,
+            )
+        except Exception:
+            self._ring_poll_after_id = None
+
+    def _cancel_ring_poll(self) -> None:
+        after_id = self._ring_poll_after_id
+        self._ring_poll_after_id = None
+        if after_id is None:
+            return
+        try:
+            self._master.after_cancel(after_id)
+        except Exception:
+            pass
+
+    def _poll_cursor_ring(self) -> None:
+        self._ring_poll_after_id = None
+        if self._destroyed or self._ring_window is None:
+            return
+        xy = self._cursor_xy()
+        if xy is not None:
+            self._place_cursor_ring(xy[0], xy[1])
+        else:
+            _pin_window_topmost(self._ring_window)
+        self._schedule_ring_poll()
+
     def _harden_window(self, win: Any) -> None:
         if self._destroyed:
             return
@@ -898,6 +1102,9 @@ class RecordingUiaStatusOverlay:
         _apply_click_through(win)
         # Click-through / affinity can reorder Z; pin again.
         self.ensure_visible(force=True)
+        ring = self._ring_window
+        if ring is not None:
+            self._harden_ring_window(ring)
 
     def set_state(self, state: str) -> None:
         if self._destroyed:
@@ -1044,10 +1251,18 @@ class RecordingUiaStatusOverlay:
         )
 
     def _apply_led_color(self, color: str) -> None:
-        if self._led is None:
+        self._ring_color = str(color)
+        if self._led is not None:
+            try:
+                self._led.configure(text_color=color)
+            except Exception:
+                pass
+        canvas = self._ring_canvas
+        oval_id = self._ring_oval_id
+        if canvas is None or oval_id is None:
             return
         try:
-            self._led.configure(text_color=color)
+            canvas.itemconfigure(oval_id, outline=color)
         except Exception:
             pass
 
@@ -1066,13 +1281,23 @@ class RecordingUiaStatusOverlay:
             return
         self._destroyed = True
         self._cancel_poll()
+        self._cancel_ring_poll()
         self._cancel_pulse()
         win = self._window
+        ring = self._ring_window
         self._window = None
+        self._ring_window = None
+        self._ring_canvas = None
+        self._ring_oval_id = None
         self._led = None
         self._bg_label = None
         self._label = None
         self._row = None
+        if ring is not None:
+            try:
+                ring.destroy()
+            except Exception:
+                pass
         if win is None:
             return
         try:

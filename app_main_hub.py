@@ -363,6 +363,11 @@ class MainHub(ctk.CTk):
         self._analysis_elapsed_label: ctk.CTkLabel | None = None
         self._analysis_elapsed_after_id: str | None = None
         self._analysis_elapsed_started_at: float | None = None
+        # Combined post-recording bar: vision prefetch + analysis as one 0→100%.
+        self._post_rec_prefetch_weight = 0
+        self._post_rec_prefetch_done = 0
+        self._post_rec_analysis_weight = 0
+        self._post_rec_analysis_done = 0
 
         self._build_header()
         # Pack bottom chrome first so the expanding script section cannot clip it
@@ -2392,10 +2397,10 @@ class MainHub(ctk.CTk):
     def _is_recording_busy(self) -> bool:
         return self._recording_session.is_active() or self._is_recording_finalizing()
 
-    def _show_analysis_progress(self) -> None:
+    def _show_analysis_progress(self, *, reset: bool = True) -> None:
         if self._analysis_progress_frame is not None:
             self._analysis_progress_frame.pack(fill="x", pady=(20, 0))
-        if self._analysis_progress is not None:
+        if reset and self._analysis_progress is not None:
             self._analysis_progress.set(0)
         self._start_analysis_elapsed_timer()
 
@@ -2405,6 +2410,38 @@ class MainHub(ctk.CTk):
             self._analysis_progress_frame.pack_forget()
         if self._analysis_progress is not None:
             self._analysis_progress.set(0)
+        self._post_rec_prefetch_weight = 0
+        self._post_rec_prefetch_done = 0
+        self._post_rec_analysis_weight = 0
+        self._post_rec_analysis_done = 0
+
+    def _post_recording_progress_active(self) -> bool:
+        return (
+            self._post_rec_prefetch_weight > 0 or self._post_rec_analysis_weight > 0
+        )
+
+    def _emit_combined_post_recording_progress(
+        self, *, phase: str, detail: str = ""
+    ) -> None:
+        total = self._post_rec_prefetch_weight + self._post_rec_analysis_weight
+        current = self._post_rec_prefetch_done + self._post_rec_analysis_done
+        if total <= 0:
+            return
+        fraction = min(1.0, current / total)
+        if self._analysis_progress is not None:
+            self._analysis_progress.set(fraction)
+        pct = int(round(100.0 * fraction))
+        if phase == "prefetch":
+            status = f"正在處理視覺資料 ({pct}%)…"
+        else:
+            status = f"分析錄製中 ({pct}%)…"
+            detail_text = (detail or "").strip()
+            if detail_text:
+                status = f"{status} {detail_text}"
+        self._status.configure(
+            text=status,
+            text_color=("gray20", "gray65"),
+        )
 
     @staticmethod
     def _format_analysis_elapsed(elapsed_seconds: float) -> str:
@@ -2509,11 +2546,20 @@ class MainHub(ctk.CTk):
         self._set_run_option_checkboxes_state("disabled")
         if self._record_btn is not None:
             self._record_btn.configure(text="停止分析", state="normal", command=self._on_record_button)
-        self._show_analysis_progress()
+        # Keep the bar when continuing from vision-prefetch into analysis.
+        self._show_analysis_progress(reset=not self._post_recording_progress_active())
 
     def _update_analysis_progress(
         self, current: int, total: int, detail: str = ""
     ) -> None:
+        if self._post_recording_progress_active():
+            if total > 0:
+                self._post_rec_analysis_weight = total
+            self._post_rec_analysis_done = max(0, current)
+            self._emit_combined_post_recording_progress(
+                phase="analysis", detail=detail
+            )
+            return
         if self._analysis_progress is not None and total > 0:
             self._analysis_progress.set(current / total)
         if total > 0:
@@ -2529,14 +2575,35 @@ class MainHub(ctk.CTk):
             text_color=("gray20", "gray65"),
         )
 
-    def _begin_vision_prefetch_progress(self, total: int) -> None:
+    def _begin_vision_prefetch_progress(
+        self,
+        total: int,
+        *,
+        event_count: int = 0,
+        analyze: bool = False,
+    ) -> None:
         if total <= 0:
             return
+        # Reserve analysis weight up front so prefetch never lands on 100%
+        # when a second analysis pass is still queued.
+        self._post_rec_prefetch_weight = total
+        self._post_rec_prefetch_done = 0
+        if analyze and event_count > 0:
+            # Matches orchestrator _PROGRESS_UNITS_PER_EVENT (vision + instruction).
+            self._post_rec_analysis_weight = max(1, event_count * 2)
+        else:
+            self._post_rec_analysis_weight = 0
+        self._post_rec_analysis_done = 0
         self._show_analysis_progress()
         self._update_vision_prefetch_progress(0, total)
 
     def _update_vision_prefetch_progress(self, current: int, total: int) -> None:
         if total <= 0:
+            return
+        self._post_rec_prefetch_weight = total
+        self._post_rec_prefetch_done = max(0, min(current, total))
+        if self._post_recording_progress_active():
+            self._emit_combined_post_recording_progress(phase="prefetch")
             return
         if self._analysis_progress is not None:
             self._analysis_progress.set(current / total)
@@ -4163,7 +4230,11 @@ class MainHub(ctk.CTk):
                     if current == 0:
                         self.after(
                             0,
-                            lambda t=total: self._begin_vision_prefetch_progress(t),
+                            lambda t=total, e=event_count, a=analyze: (
+                                self._begin_vision_prefetch_progress(
+                                    t, event_count=e, analyze=a
+                                )
+                            ),
                         )
                     else:
                         self.after(
@@ -4254,11 +4325,18 @@ class MainHub(ctk.CTk):
 
     def _start_recording_analysis(self, run_dir: Path, event_count: int) -> None:
         self._set_hub_controls_analyzing()
-        self._status.configure(
-            text="分析錄製中 (0%)…",
-            text_color=("gray20", "gray65"),
-        )
-        self._update_analysis_progress(0, max(1, event_count * 3))
+        analysis_total = max(1, event_count * 2)
+        if self._post_recording_progress_active():
+            # Continue the same bar after vision prefetch (do not snap back to 0%).
+            self._post_rec_analysis_weight = analysis_total
+            self._post_rec_analysis_done = 0
+            self._emit_combined_post_recording_progress(phase="analysis")
+        else:
+            self._status.configure(
+                text="分析錄製中 (0%)…",
+                text_color=("gray20", "gray65"),
+            )
+            self._update_analysis_progress(0, analysis_total)
         self._recording_analysis_thread = threading.Thread(
             target=self._analyze_recording_worker,
             args=(run_dir,),

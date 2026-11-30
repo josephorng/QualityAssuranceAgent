@@ -345,6 +345,13 @@ def test_replay_monitor_frame_overlay_set_progress_updates_labels() -> None:
     assert path.text == "YOLO+OCR"
     assert path.mapped is True
 
+    # Path row stays visible (placeholder) before UIA / YOLO+OCR is known.
+    overlay.set_progress(path_text="", phase="執行中", elapsed_text="00:01")
+    assert path.text == "…"
+    assert path.mapped is True
+    assert path.after_widget is title
+    assert phase.after_widget is path
+
     overlay.clear_progress()
     assert title.text == "重播中"
     assert path.text == ""

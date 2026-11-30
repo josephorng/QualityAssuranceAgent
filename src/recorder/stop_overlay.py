@@ -1274,6 +1274,18 @@ class ReplayMonitorFrameOverlay:
         except Exception:
             pass
 
+    def _display_path_text(self) -> str:
+        """UIA / YOLO+OCR row: known path, or ``…`` while a step is in progress."""
+        if self._path_text:
+            return self._path_text
+        if (
+            self._phase_text
+            or self._elapsed_text
+            or self._step_text != _REPLAY_FRAME_BADGE_TEXT
+        ):
+            return "…"
+        return ""
+
     def _resize_badge(self, badge: dict[str, Any]) -> None:
         win = badge.get("win")
         mon = badge.get("mon")
@@ -1308,6 +1320,7 @@ class ReplayMonitorFrameOverlay:
             self._phase_text = str(phase).strip()
         if elapsed_text is not None:
             self._elapsed_text = str(elapsed_text).strip()
+        display_path = self._display_path_text()
         for badge in list(self._badges):
             title = badge.get("title")
             path_label = badge.get("path")
@@ -1318,14 +1331,15 @@ class ReplayMonitorFrameOverlay:
                     title.configure(text=self._step_text)
             except Exception:
                 pass
-            self._pack_optional_label(path_label, text=self._path_text, after=title)
-            after_for_phase = path_label if self._path_text else title
+            # Always keep the UIA / YOLO+OCR row while a step is active.
+            self._pack_optional_label(path_label, text=display_path, after=title)
+            after_for_phase = path_label if display_path else title
             self._pack_optional_label(
                 phase_label, text=self._phase_text, after=after_for_phase
             )
             if self._phase_text:
                 after_for_elapsed = phase_label
-            elif self._path_text:
+            elif display_path:
                 after_for_elapsed = path_label
             else:
                 after_for_elapsed = title
@@ -1335,7 +1349,7 @@ class ReplayMonitorFrameOverlay:
                 after=after_for_elapsed,
             )
             self._resize_badge(badge)
-        if self._path_text or self._phase_text or self._elapsed_text:
+        if display_path or self._phase_text or self._elapsed_text:
             self._harden_all()
 
     def clear_progress(self) -> None:

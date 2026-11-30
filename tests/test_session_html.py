@@ -2643,6 +2643,11 @@ def test_write_recording_html_copy_includes_expected_outcome(tmp_path: Path) -> 
     assert 'class="apply-expected-outcome"' in html
     assert 'class="verify-step"' in html
     assert 'class="use-expected-outcome"' in html
+    assert 'class="skip-on-fail"' in html
+    assert 'class="continue-only-on-fail"' in html
+    assert "失敗可跳過" in html
+    assert "失敗才繼續" in html
+    assert "function applyStepFailPolicy" in html
     assert "對話框顯示" in html
     assert "function instructionCopyText" in html
     assert "# expected_outcome: " in html

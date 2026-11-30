@@ -404,6 +404,20 @@ def use_expected_outcome_enabled(analysis: dict[str, Any] | None) -> bool:
     return False
 
 
+def skip_on_fail_enabled(analysis: dict[str, Any] | None) -> bool:
+    """Whether a failed step should advance instead of stopping the run."""
+    if not isinstance(analysis, dict):
+        return False
+    return bool(analysis.get("skip_on_fail"))
+
+
+def continue_only_on_fail_enabled(analysis: dict[str, Any] | None) -> bool:
+    """Whether the step advances only when the actor fails (e.g. wait until gone)."""
+    if not isinstance(analysis, dict):
+        return False
+    return bool(analysis.get("continue_only_on_fail"))
+
+
 def use_char_target_enabled(
     analysis: dict[str, Any] | None,
     *,

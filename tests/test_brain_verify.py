@@ -36,6 +36,7 @@ def _brain_for_process_step(*, max_step_attempts: int = 0) -> BrainModule:
     )
     brain.settings = MagicMock(
         script_max_step_attempts=max_step_attempts,
+        script_continue_only_on_fail_timeout_seconds=600,
         script_smart_recovery_max_cycles=3,
         script_smart_recovery_max_per_step=2,
     )
@@ -283,6 +284,124 @@ async def test_process_step_actor_failure_fails_without_vision_recovery() -> Non
     metadata = brain._update_step_metadata.call_args.args[2]
     assert metadata["status"] == "failed"
     assert metadata["verify"] is None
+
+
+@pytest.mark.asyncio
+async def test_process_step_skip_on_fail_advances_after_actor_failure() -> None:
+    brain = _brain_for_process_step()
+    brain.loop = AsyncMock(return_value=False)
+    brain._current_step_fail_policy = MagicMock(return_value=(True, False))
+
+    result = await brain.process_step()
+
+    assert result.step_finished is True
+    assert result.run_complete is False
+    assert brain._script_step_index == 2
+    metadata = brain._update_step_metadata.call_args.args[2]
+    assert metadata["status"] == "skipped"
+    assert metadata["skip_on_fail"] is True
+    assert metadata["verify"]["branch"] == "skip"
+
+
+@pytest.mark.asyncio
+async def test_process_step_skip_on_fail_skips_move_mouse_hold_retry() -> None:
+    """move_mouse miss normally hold-retries; skip_on_fail must advance immediately."""
+    brain = _brain_for_process_step(max_step_attempts=3)
+    brain._current_step_fail_policy = MagicMock(return_value=(True, False))
+
+    async def _failed_move() -> bool:
+        brain._hold_step_retry_reason = "No mouse target matched the instruction."
+        return False
+
+    brain.loop = _failed_move
+
+    result = await brain.process_step()
+
+    assert result.step_finished is True
+    assert result.run_complete is False
+    assert brain._script_step_index == 2
+    assert brain._hold_step_retry_reason is None
+    metadata = brain._update_step_metadata.call_args.args[2]
+    assert metadata["status"] == "skipped"
+    assert metadata["verify"]["branch"] == "skip"
+
+
+@pytest.mark.asyncio
+async def test_process_step_continue_only_on_fail_advances_when_actor_fails() -> None:
+    brain = _brain_for_process_step()
+    brain.loop = AsyncMock(return_value=False)
+    brain._current_step_fail_policy = MagicMock(return_value=(False, True))
+
+    result = await brain.process_step()
+
+    assert result.step_finished is True
+    assert result.run_complete is False
+    assert brain._script_step_index == 2
+    metadata = brain._update_step_metadata.call_args.args[2]
+    assert metadata["status"] == "completed"
+    assert metadata["continue_only_on_fail"] is True
+    assert metadata["verify"]["branch"] == "advance"
+    assert "target gone" in metadata["verify"]["reason"]
+
+
+@pytest.mark.asyncio
+async def test_process_step_continue_only_on_fail_retries_then_advances(
+    monkeypatch,
+) -> None:
+    brain = _brain_for_process_step()
+    brain.settings.script_continue_only_on_fail_timeout_seconds = 30
+    brain._current_step_fail_policy = MagicMock(return_value=(False, True))
+    calls = {"n": 0}
+
+    async def _loop() -> bool:
+        calls["n"] += 1
+        return calls["n"] < 3
+
+    brain.loop = _loop
+    sleeps: list[float] = []
+
+    async def _sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr("src.brain.module.asyncio.sleep", _sleep)
+
+    result = await brain.process_step()
+
+    assert result.step_finished is True
+    assert brain._script_step_index == 2
+    assert calls["n"] == 3
+    assert sleeps == [1.0, 1.0]
+    metadata = brain._update_step_metadata.call_args.args[2]
+    assert metadata["status"] == "completed"
+    assert metadata["attempt_number"] == 3
+
+
+@pytest.mark.asyncio
+async def test_process_step_continue_only_on_fail_times_out(monkeypatch) -> None:
+    brain = _brain_for_process_step()
+    brain.settings.script_continue_only_on_fail_timeout_seconds = 1
+    brain._current_step_fail_policy = MagicMock(return_value=(False, True))
+    brain.loop = AsyncMock(return_value=True)
+
+    clock = {"t": 1000.0}
+
+    def _perf() -> float:
+        return clock["t"]
+
+    async def _sleep(seconds: float) -> None:
+        clock["t"] += seconds
+
+    monkeypatch.setattr("src.brain.module.perf_counter", _perf)
+    monkeypatch.setattr("src.brain.module.asyncio.sleep", _sleep)
+
+    result = await brain.process_step()
+
+    assert result.step_finished is False
+    assert brain._script_step_index == 1
+    assert "timed out" in result.reason
+    metadata = brain._update_step_metadata.call_args.args[2]
+    assert metadata["status"] == "failed"
+    assert metadata["continue_only_on_fail"] is True
 
 
 @pytest.mark.asyncio

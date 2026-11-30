@@ -65,6 +65,7 @@ from src.common.run_state import (
 from src.common.session_html import write_runs_index_html
 from src.common.runs_report_server import (
     apply_recording_event_instruction,
+    apply_recording_event_step_fail_policy,
     apply_recording_event_verify_conditions,
     delete_recording_event,
     ensure_runs_report_server,
@@ -3858,15 +3859,24 @@ class MainHub(ctk.CTk):
                 kind="warning",
             )
             return
-        instruction, checks = fields
-        overlay.begin_edit(instruction, checks)
+        instruction, checks, skip_on_fail, continue_only_on_fail = fields
+        overlay.begin_edit(
+            instruction,
+            checks,
+            skip_on_fail=skip_on_fail,
+            continue_only_on_fail=continue_only_on_fail,
+        )
 
     def _load_replay_step_fields(
         self,
         recording_dir: Path,
         event_index: int,
-    ) -> tuple[str, list[tuple[str, int | None, str, str, bool]]] | None:
+    ) -> tuple[str, list[tuple[str, int | None, str, str, bool]], bool, bool] | None:
         from src.common.session_html import window_verify_check_rows
+        from src.recorder.analyze import (
+            continue_only_on_fail_enabled,
+            skip_on_fail_enabled,
+        )
 
         analysis = read_json(
             Path(recording_dir) / "analysis" / f"event_{event_index:03d}.json",
@@ -3877,14 +3887,23 @@ class MainHub(ctk.CTk):
         instruction = analysis.get("instruction")
         if not isinstance(instruction, str):
             instruction = ""
-        return instruction, window_verify_check_rows(analysis)
+        continue_only_on_fail = continue_only_on_fail_enabled(analysis)
+        skip_on_fail = skip_on_fail_enabled(analysis) and not continue_only_on_fail
+        return (
+            instruction,
+            window_verify_check_rows(analysis),
+            skip_on_fail,
+            continue_only_on_fail,
+        )
 
     def _on_save_replay_step_edit(
         self,
         instruction: str,
         disabled: list[str],
+        skip_on_fail: bool = False,
+        continue_only_on_fail: bool = False,
     ) -> bool:
-        """Write the overlay instruction and unchecked checks for this step."""
+        """Write the overlay instruction, fail-policy flags, and unchecked checks."""
         overlay = self._replay_overlay
         recording_dir = self._active_recording_dir
         event_index = self._current_replay_event_index()
@@ -3898,6 +3917,8 @@ class MainHub(ctk.CTk):
                 event_index,
                 instruction=instruction,
                 disabled=disabled,
+                skip_on_fail=skip_on_fail,
+                continue_only_on_fail=continue_only_on_fail,
             )
         except ValueError as exc:
             if overlay is not None:
@@ -3929,6 +3950,8 @@ class MainHub(ctk.CTk):
         *,
         instruction: str,
         disabled: list[str],
+        skip_on_fail: bool = False,
+        continue_only_on_fail: bool = False,
     ) -> None:
         from src.recorder.window_snapshot import (
             effective_window_verify_predicate,
@@ -3948,6 +3971,10 @@ class MainHub(ctk.CTk):
             raise ValueError("instruction is too long")
         if instruction.strip() != current_instruction.strip() and not instruction.strip():
             raise ValueError("instruction is empty")
+        if skip_on_fail and continue_only_on_fail:
+            raise ValueError("skip_on_fail and continue_only_on_fail are mutually exclusive")
+        if continue_only_on_fail:
+            skip_on_fail = False
         recorded = effective_window_verify_predicate(analysis)
         normalized = (
             normalize_window_verify_disabled(recorded, disabled, strict=True)
@@ -3960,6 +3987,8 @@ class MainHub(ctk.CTk):
             current_disabled if isinstance(current_disabled, list) else [],
             strict=False,
         )
+        previous_skip = bool(analysis.get("skip_on_fail"))
+        previous_continue = bool(analysis.get("continue_only_on_fail"))
         runs_root = Path(recording_dir).parent
         run_id = Path(recording_dir).name
         if instruction.strip() != current_instruction.strip():
@@ -3976,6 +4005,14 @@ class MainHub(ctk.CTk):
                 event_index,
                 disabled=normalized,
             )
+        if (skip_on_fail, continue_only_on_fail) != (previous_skip, previous_continue):
+            apply_recording_event_step_fail_policy(
+                runs_root,
+                run_id,
+                event_index,
+                skip_on_fail=skip_on_fail,
+                continue_only_on_fail=continue_only_on_fail,
+            )
 
     @staticmethod
     def _replay_edit_error_text(exc: ValueError) -> str:
@@ -3984,6 +4021,8 @@ class MainHub(ctk.CTk):
             return "指令不可為空白"
         if message == "instruction is too long":
             return "指令過長"
+        if message == "skip_on_fail and continue_only_on_fail are mutually exclusive":
+            return "「失敗可跳過」與「失敗才繼續」不能同時啟用"
         if message in {"event not found", "analysis not found", "invalid event index"}:
             return "找不到這個步驟的錄製內容"
         return f"無法儲存：{message}"

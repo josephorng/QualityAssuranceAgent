@@ -309,6 +309,8 @@ class Settings(BaseSettings):
     smart_max_recovery_attempts: int = 3
     # Scripted playback: stop the run after N attempts on the same script line (0 = unlimited).
     script_max_step_attempts: int = 3
+    # continue_only_on_fail steps: wall-clock wait for the target to disappear (seconds).
+    script_continue_only_on_fail_timeout_seconds: int = 600
     # Nested smart recovery when script verify returns branch=smart.
     script_smart_recovery_max_cycles: int = 3
     script_smart_recovery_max_per_step: int = 2

@@ -1780,6 +1780,76 @@ _RECORDING_SCRIPT = """
     });
   });
 
+  function applyStepFailPolicy(group, changed) {
+    var skipBox = group.querySelector("input.skip-on-fail");
+    var continueBox = group.querySelector("input.continue-only-on-fail");
+    if (!skipBox || !continueBox) return;
+    var previousSkip = changed === skipBox ? !skipBox.checked : !!skipBox.checked;
+    var previousContinue = changed === continueBox
+      ? !continueBox.checked
+      : !!continueBox.checked;
+    if (changed === skipBox && skipBox.checked) continueBox.checked = false;
+    if (changed === continueBox && continueBox.checked) skipBox.checked = false;
+    if (window.location.protocol === "file:") {
+      skipBox.checked = previousSkip;
+      continueBox.checked = previousContinue;
+      return;
+    }
+    var runId = group.getAttribute("data-run-id") || "";
+    var eventIndex = group.getAttribute("data-event-index") || "";
+    if (!runId || !eventIndex) {
+      skipBox.checked = previousSkip;
+      continueBox.checked = previousContinue;
+      return;
+    }
+    var skipOnFail = !!skipBox.checked;
+    var continueOnlyOnFail = !!continueBox.checked;
+    skipBox.disabled = true;
+    continueBox.disabled = true;
+    fetch("/api/runs/" + encodeURIComponent(runId) + "/events/" + encodeURIComponent(eventIndex) + "/step_fail_policy", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        skip_on_fail: skipOnFail,
+        continue_only_on_fail: continueOnlyOnFail
+      })
+    })
+      .then(function (response) { return response.json().then(function (payload) {
+        return { ok: response.ok, payload: payload };
+      }); })
+      .then(function (result) {
+        skipBox.disabled = false;
+        continueBox.disabled = false;
+        if (!result.ok || !result.payload || !result.payload.ok) {
+          skipBox.checked = previousSkip;
+          continueBox.checked = previousContinue;
+          return;
+        }
+        skipBox.checked = !!result.payload.skip_on_fail;
+        continueBox.checked = !!result.payload.continue_only_on_fail;
+      })
+      .catch(function () {
+        skipBox.disabled = false;
+        continueBox.disabled = false;
+        skipBox.checked = previousSkip;
+        continueBox.checked = previousContinue;
+      });
+  }
+
+  Array.prototype.slice.call(document.querySelectorAll(
+    "input.skip-on-fail, input.continue-only-on-fail"
+  )).forEach(function (checkbox) {
+    checkbox.addEventListener("click", function (event) {
+      event.stopPropagation();
+    });
+    checkbox.addEventListener("change", function (event) {
+      event.stopPropagation();
+      var group = checkbox.closest(".instruction-group");
+      if (!group) return;
+      applyStepFailPolicy(group, checkbox);
+    });
+  });
+
   function applyVerificationToggle(group, checkbox) {
       if (window.location.protocol === "file:") {
         checkbox.checked = !checkbox.checked;
@@ -7059,12 +7129,35 @@ def _render_recording_step_editor_html(
             f"加入等待</button>"
         )
 
+    from src.recorder.analyze import (
+        continue_only_on_fail_enabled,
+        skip_on_fail_enabled,
+    )
+
+    skip_on_fail = skip_on_fail_enabled(analysis if isinstance(analysis, dict) else None)
+    continue_only_on_fail = continue_only_on_fail_enabled(
+        analysis if isinstance(analysis, dict) else None
+    )
+    if skip_on_fail and continue_only_on_fail:
+        skip_on_fail = False
     verify_label = (
         f'<label class="verify-step" title="啟用此步驟的驗證" '
         f'onclick="event.stopPropagation()">'
         f"驗證"
         f'<input type="checkbox" class="use-expected-outcome"'
         f'{" checked" if use_expected_outcome else ""}>'
+        f"</label>"
+        f'<label class="verify-step" title="此步驟失敗時略過並繼續下一動" '
+        f'onclick="event.stopPropagation()">'
+        f"失敗可跳過"
+        f'<input type="checkbox" class="skip-on-fail"'
+        f'{" checked" if skip_on_fail else ""}>'
+        f"</label>"
+        f'<label class="verify-step" title="找到目標時持續重試；找不到才繼續下一動" '
+        f'onclick="event.stopPropagation()">'
+        f"失敗才繼續"
+        f'<input type="checkbox" class="continue-only-on-fail"'
+        f'{" checked" if continue_only_on_fail else ""}>'
         f"</label>"
     )
     copy_button_html = (
@@ -7457,12 +7550,7 @@ def _render_recording_event_html(
         f"<summary>"
         f'<input type="checkbox" class="select-step" '
         f'aria-label="選取步驟 {step_label}" title="選取步驟">'
-        f'<label class="verify-step" title="啟用此步驟的驗證" '
-        f'onclick="event.stopPropagation()">'
-        f"驗證"
-        f'<input type="checkbox" class="use-expected-outcome"'
-        f'{" checked" if use_expected_outcome else ""}>'
-        f"</label>"
+        f'{editor["verify_label"]}'
         f'<span class="instruction-number">{step_label}</span>'
         f'<span class="instruction-summary-text">'
         f'<span class="instruction-title">{escape(title)}</span>'

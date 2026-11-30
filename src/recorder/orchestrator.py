@@ -1095,6 +1095,8 @@ def _write_event_analysis(
                 else {}
             ),
             "use_expected_outcome": use_expected_outcome,
+            "skip_on_fail": False,
+            "continue_only_on_fail": False,
             **(
                 {"elapsed_since_previous_seconds": elapsed_since_previous}
                 if elapsed_since_previous is not None

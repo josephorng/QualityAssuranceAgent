@@ -14,6 +14,7 @@ from src.common.runs_report_server import (
     apply_recording_event_expected_outcome,
     apply_recording_event_instruction,
     apply_recording_event_landmarks,
+    apply_recording_event_step_fail_policy,
     apply_recording_event_text,
     apply_recording_event_verify_conditions,
     apply_recording_verifications,
@@ -1696,6 +1697,54 @@ def test_runs_report_server_text_endpoint_with_source(tmp_path: Path) -> None:
         server.stop()
 
 
+def test_apply_recording_event_step_fail_policy_persists_and_rejects_both(
+    tmp_path: Path,
+) -> None:
+    runs_root = tmp_path / "runs"
+    run_root = _make_recording_landmark_run(runs_root, "recording_fail_policy")
+
+    skip = apply_recording_event_step_fail_policy(
+        runs_root,
+        "recording_fail_policy",
+        1,
+        skip_on_fail=True,
+        continue_only_on_fail=False,
+    )
+    assert skip == {"skip_on_fail": True, "continue_only_on_fail": False}
+    analysis = json.loads(
+        (run_root / "analysis" / "event_001.json").read_text(encoding="utf-8")
+    )
+    assert analysis["skip_on_fail"] is True
+    assert analysis["continue_only_on_fail"] is False
+    html = (run_root / "recording_steps.html").read_text(encoding="utf-8")
+    assert 'class="skip-on-fail"' in html
+    assert "失敗可跳過" in html
+    assert "失敗才繼續" in html
+
+    cont = apply_recording_event_step_fail_policy(
+        runs_root,
+        "recording_fail_policy",
+        1,
+        skip_on_fail=False,
+        continue_only_on_fail=True,
+    )
+    assert cont == {"skip_on_fail": False, "continue_only_on_fail": True}
+    analysis = json.loads(
+        (run_root / "analysis" / "event_001.json").read_text(encoding="utf-8")
+    )
+    assert analysis["skip_on_fail"] is False
+    assert analysis["continue_only_on_fail"] is True
+
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        apply_recording_event_step_fail_policy(
+            runs_root,
+            "recording_fail_policy",
+            1,
+            skip_on_fail=True,
+            continue_only_on_fail=True,
+        )
+
+
 def test_apply_recording_event_expected_outcome_persists_and_rebuilds(
     tmp_path: Path,
 ) -> None:
@@ -2621,11 +2670,27 @@ def test_replay_overlay_save_persists_instruction_and_verify_checks(tmp_path: Pa
         1,
         instruction="點擊「新目標」",
         disabled=["disappeared:0"],
+        skip_on_fail=True,
+        continue_only_on_fail=False,
     )
 
     saved = json.loads(analysis_path.read_text(encoding="utf-8"))
     assert saved["instruction"] == "點擊「新目標」"
     assert saved["window_verify_disabled"] == ["disappeared:0"]
+    assert saved["skip_on_fail"] is True
+    assert saved["continue_only_on_fail"] is False
+
+    hub._persist_replay_step_edit(
+        run_root,
+        1,
+        instruction="點擊「新目標」",
+        disabled=["disappeared:0"],
+        skip_on_fail=False,
+        continue_only_on_fail=True,
+    )
+    saved = json.loads(analysis_path.read_text(encoding="utf-8"))
+    assert saved["skip_on_fail"] is False
+    assert saved["continue_only_on_fail"] is True
 
     with pytest.raises(ValueError, match="empty"):
         hub._persist_replay_step_edit(
@@ -2636,6 +2701,16 @@ def test_replay_overlay_save_persists_instruction_and_verify_checks(tmp_path: Pa
         )
     saved = json.loads(analysis_path.read_text(encoding="utf-8"))
     assert saved["instruction"] == "點擊「新目標」"
+
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        hub._persist_replay_step_edit(
+            run_root,
+            1,
+            instruction="點擊「新目標」",
+            disabled=["disappeared:0"],
+            skip_on_fail=True,
+            continue_only_on_fail=True,
+        )
 
 
 def test_replay_overlay_delete_drops_unstarted_step_and_keeps_finished(

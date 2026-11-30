@@ -648,12 +648,21 @@ async def reanalyze_recording_event(
         run_dir=run_dir,
     )
 
-    disabled = previous_analysis.get("window_verify_disabled")
-    if isinstance(disabled, list) and disabled:
-        analysis = read_json(analysis_path, {})
-        if isinstance(analysis, dict):
+    analysis = read_json(analysis_path, {})
+    if isinstance(analysis, dict):
+        disabled = previous_analysis.get("window_verify_disabled")
+        if isinstance(disabled, list) and disabled:
             analysis["window_verify_disabled"] = list(disabled)
-            write_json(analysis_path, analysis)
+        if "skip_on_fail" in previous_analysis:
+            analysis["skip_on_fail"] = bool(previous_analysis.get("skip_on_fail"))
+        if "continue_only_on_fail" in previous_analysis:
+            analysis["continue_only_on_fail"] = bool(
+                previous_analysis.get("continue_only_on_fail")
+            )
+        # Mutually exclusive: continue_only_on_fail wins if both were set.
+        if analysis.get("continue_only_on_fail"):
+            analysis["skip_on_fail"] = False
+        write_json(analysis_path, analysis)
 
     if rebuild_caches:
         rebuild_recording_instruction_tool_cache(run_dir)

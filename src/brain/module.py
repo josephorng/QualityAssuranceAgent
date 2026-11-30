@@ -768,6 +768,220 @@ class BrainModule:
             return value
         return {}
 
+    def _current_step_analysis(self) -> dict[str, Any] | None:
+        """Load ``analysis/event_NNN.json`` for the current script step, if any."""
+        script_path_raw = (os.environ.get(SCRIPT_PATH_ENV) or "").strip()
+        if not script_path_raw:
+            return None
+        try:
+            from src.common.script_helper import recording_run_dir
+
+            recording_dir = recording_run_dir(Path(script_path_raw))
+            event_ids = self._script_event_indices
+            step_index = self._script_step_index
+            event_index = (
+                event_ids[step_index]
+                if 0 <= step_index < len(event_ids)
+                and isinstance(event_ids[step_index], int)
+                else None
+            )
+            if recording_dir is None or event_index is None:
+                return None
+            analysis = read_json(
+                Path(recording_dir) / "analysis" / f"event_{int(event_index):03d}.json",
+                None,
+            )
+            return analysis if isinstance(analysis, dict) else None
+        except Exception:
+            return None
+
+    def _current_step_fail_policy(self) -> tuple[bool, bool]:
+        """Return ``(skip_on_fail, continue_only_on_fail)`` for the current step.
+
+        Flags are mutually exclusive; ``continue_only_on_fail`` wins when both are set.
+        """
+        from src.recorder.analyze import (
+            continue_only_on_fail_enabled,
+            skip_on_fail_enabled,
+        )
+
+        analysis = self._current_step_analysis()
+        continue_only = continue_only_on_fail_enabled(analysis)
+        skip = skip_on_fail_enabled(analysis) and not continue_only
+        return skip, continue_only
+
+    def _brain_result_after_skip_on_fail(
+        self,
+        *,
+        transcript_counter: int,
+        script_step_index: int,
+        started_iso: str,
+        started_at: float,
+        reason: str,
+    ) -> BrainStepResult:
+        """Advance past a failed step when ``skip_on_fail`` is set."""
+        finished_iso = datetime.now(timezone.utc).isoformat()
+        duration_seconds = round(perf_counter() - started_at, 3)
+        verify_result = ScriptStepVerifyResult(
+            accomplished=False,
+            branch="skip",
+            target_step=None,
+            clearly_unmet=False,
+            reason=f"skip_on_fail: {reason}",
+        )
+        run_complete = self._apply_verify_branch(verify_result)
+        step_goal = self._current_goal()
+        step_expected_outcome = self._current_expected_outcome() or None
+        attempt_number = self._script_step_attempt_number(
+            script_step_index, exclude_transcript=transcript_counter
+        )
+        max_attempts = int(self.settings.script_max_step_attempts)
+        self.manager.log_info(
+            f"Script step {script_step_index + 1} skip_on_fail; advancing after failure: "
+            f"{reason}"
+        )
+        self._update_step_metadata(
+            transcript_counter,
+            script_step_index,
+            {
+                "started_at_utc": started_iso,
+                "finished_at_utc": finished_iso,
+                "duration_seconds": duration_seconds,
+                "status": "skipped",
+                "step_index": script_step_index,
+                "goal": step_goal,
+                "expected_outcome": step_expected_outcome,
+                "attempt_number": attempt_number,
+                "max_attempts": max_attempts,
+                "verify": self._verify_result_metadata(verify_result),
+                "skip_on_fail": True,
+            },
+        )
+        return BrainStepResult(
+            reason=verify_result.reason,
+            step_finished=True,
+            run_complete=run_complete,
+            step_index=script_step_index,
+        )
+
+    async def _process_continue_only_on_fail_step(
+        self,
+        *,
+        transcript_counter: int,
+        script_step_index: int,
+        started_iso: str,
+        started_at: float,
+    ) -> BrainStepResult:
+        """Retry the actor while it succeeds; advance when it fails (wait-until-gone)."""
+        timeout_s = max(
+            0.0, float(self.settings.script_continue_only_on_fail_timeout_seconds)
+        )
+        deadline = perf_counter() + timeout_s
+        gap_s = max(float(_FIXED_STEP_GAP_SECONDS), 1.0)
+        attempt = 0
+        last_reason = "continue_only_on_fail: target still present"
+        notify_step_progress("等待消失")
+        self.manager.log_info(
+            f"Script step {script_step_index + 1} continue_only_on_fail; "
+            f"retrying until actor fails (timeout={timeout_s:.0f}s)"
+        )
+        while True:
+            if timeout_s > 0 and perf_counter() >= deadline:
+                finished_iso = datetime.now(timezone.utc).isoformat()
+                duration_seconds = round(perf_counter() - started_at, 3)
+                reason = (
+                    f"Script step {script_step_index + 1} continue_only_on_fail "
+                    f"timed out after {timeout_s:.0f}s"
+                )
+                self.manager.log_info(reason)
+                self._update_step_metadata(
+                    transcript_counter,
+                    script_step_index,
+                    {
+                        "started_at_utc": started_iso,
+                        "finished_at_utc": finished_iso,
+                        "duration_seconds": duration_seconds,
+                        "status": "failed",
+                        "step_index": script_step_index,
+                        "goal": self._current_goal(),
+                        "expected_outcome": self._current_expected_outcome() or None,
+                        "attempt_number": attempt,
+                        "max_attempts": 0,
+                        "verify": None,
+                        "continue_only_on_fail": True,
+                        "continue_only_on_fail_timeout_seconds": timeout_s,
+                    },
+                )
+                return BrainStepResult(
+                    reason=reason,
+                    step_finished=False,
+                    step_index=script_step_index,
+                )
+
+            attempt += 1
+            notify_step_progress("等待消失")
+            self._hold_step_retry_reason = None
+            step_succeeded = await self.loop()
+            # Hold-retry means find/click failed; that is the desired exit.
+            hold_retry = self._consume_hold_step_retry()
+            if hold_retry is not None:
+                step_succeeded = False
+                last_reason = hold_retry.reason or last_reason
+
+            if not step_succeeded:
+                finished_iso = datetime.now(timezone.utc).isoformat()
+                duration_seconds = round(perf_counter() - started_at, 3)
+                verify_result = ScriptStepVerifyResult(
+                    accomplished=True,
+                    branch="advance",
+                    target_step=None,
+                    clearly_unmet=False,
+                    reason=(
+                        "continue_only_on_fail: actor failed "
+                        f"(target gone) after {attempt} attempt(s)"
+                    ),
+                )
+                run_complete = self._apply_verify_branch(verify_result)
+                self.manager.log_info(
+                    f"Script step {script_step_index + 1} continue_only_on_fail; "
+                    f"advancing after actor failure ({attempt} attempt(s))"
+                )
+                self._update_step_metadata(
+                    transcript_counter,
+                    script_step_index,
+                    {
+                        "started_at_utc": started_iso,
+                        "finished_at_utc": finished_iso,
+                        "duration_seconds": duration_seconds,
+                        "status": "completed",
+                        "step_index": script_step_index,
+                        "goal": self._current_goal(),
+                        "expected_outcome": self._current_expected_outcome() or None,
+                        "attempt_number": attempt,
+                        "max_attempts": 0,
+                        "verify": self._verify_result_metadata(verify_result),
+                        "continue_only_on_fail": True,
+                    },
+                )
+                return BrainStepResult(
+                    reason=verify_result.reason,
+                    step_finished=True,
+                    run_complete=run_complete,
+                    step_index=script_step_index,
+                )
+
+            remaining = deadline - perf_counter() if timeout_s > 0 else None
+            self.manager.log_info(
+                f"Script step {script_step_index + 1} continue_only_on_fail; "
+                f"target still present (attempt {attempt}); waiting {gap_s:.1f}s"
+                + (
+                    f" ({remaining:.0f}s left)"
+                    if remaining is not None
+                    else ""
+                )
+            )
+            await asyncio.sleep(gap_s)
+
     async def _flush_pending_after_capture(self) -> None:
         """Capture a dedicated after-screenshot when no next-step before will seal it."""
         if not getattr(self, "_pending_after_capture", False):
@@ -2276,6 +2490,7 @@ class BrainModule:
         # When True, leave last-tool after pending for the next step's before shot.
         # Otherwise finally captures a dedicated after (last step / failure).
         defer_after_capture = False
+        skip_on_fail = False
         try:
             deferred_result = await self._try_deferred_window_verify_after_countdown(
                 transcript_counter=transcript_counter,
@@ -2286,6 +2501,20 @@ class BrainModule:
             if deferred_result is not None:
                 defer_after_capture = not deferred_result.run_complete
                 return deferred_result
+
+            skip_on_fail, continue_only_on_fail = self._current_step_fail_policy()
+            if continue_only_on_fail:
+                result = await self._process_continue_only_on_fail_step(
+                    transcript_counter=transcript_counter,
+                    script_step_index=script_step_index,
+                    started_iso=started_iso,
+                    started_at=started_at,
+                )
+                self._step_transcript_counter += 1
+                defer_after_capture = bool(
+                    result.step_finished and not result.run_complete
+                )
+                return result
 
             self._replay_press_point_window = None
             self._step_close_windows_ok = False
@@ -2390,14 +2619,19 @@ class BrainModule:
                     # Actor failure (including move_mouse hold-retry): full retry only.
                     self._clear_deferred_window_verify()
                     hold_retry = self._consume_hold_step_retry()
-                    if hold_retry is not None:
+                    if hold_retry is not None and not skip_on_fail:
                         self.manager.log_info(
                             f"Script step {script_step_index + 1} move_mouse failed; "
                             "holding step for overlay retry"
                         )
                         verify_result = hold_retry
                     else:
-                        if skip_verification:
+                        if hold_retry is not None and skip_on_fail:
+                            self.manager.log_info(
+                                f"Script step {script_step_index + 1} move_mouse failed; "
+                                "skip_on_fail advances without overlay retry"
+                            )
+                        elif skip_verification:
                             self.manager.log_info(
                                 f"Script step {script_step_index + 1} skipping "
                                 "verification; actor failed"
@@ -2413,6 +2647,16 @@ class BrainModule:
             self._step_transcript_counter += 1
             step_baseline_after = self._current_baseline_after_path()
             if verify_result is None:
+                fail_reason = f"Script step {script_step_index + 1} failed"
+                if skip_on_fail:
+                    defer_after_capture = False
+                    return self._brain_result_after_skip_on_fail(
+                        transcript_counter=transcript_counter,
+                        script_step_index=script_step_index,
+                        started_iso=started_iso,
+                        started_at=started_at,
+                        reason=fail_reason,
+                    )
                 self._update_step_metadata(
                     transcript_counter,
                     script_step_index,
@@ -2427,7 +2671,7 @@ class BrainModule:
                     },
                 )
                 return BrainStepResult(
-                    reason=f"Script step {script_step_index + 1} failed",
+                    reason=fail_reason,
                     step_finished=False,
                     step_index=script_step_index,
                 )
@@ -2442,6 +2686,23 @@ class BrainModule:
                 verify_result,
                 baseline_after_path=step_baseline_after,
             )
+            if (
+                skip_on_fail
+                and not verify_result.accomplished
+                and verify_result.branch == "retry"
+            ):
+                self._clear_deferred_window_verify()
+                defer_after_capture = False
+                return self._brain_result_after_skip_on_fail(
+                    transcript_counter=transcript_counter,
+                    script_step_index=script_step_index,
+                    started_iso=started_iso,
+                    started_at=started_at,
+                    reason=(
+                        f"Script step {script_step_index + 1} failed: "
+                        f"{verify_result.reason}"
+                    ),
+                )
             if verify_result.branch == "smart":
                 prior_smart = self._script_step_smart_recovery_count(script_step_index)
                 max_smart = max(0, int(self.settings.script_smart_recovery_max_per_step))
@@ -2451,6 +2712,15 @@ class BrainModule:
                         f"({prior_smart}/{max_smart}): {verify_result.reason}"
                     )
                     self.manager.log_info(reason)
+                    if skip_on_fail:
+                        defer_after_capture = False
+                        return self._brain_result_after_skip_on_fail(
+                            transcript_counter=transcript_counter,
+                            script_step_index=script_step_index,
+                            started_iso=started_iso,
+                            started_at=started_at,
+                            reason=reason,
+                        )
                     self._update_step_metadata(
                         transcript_counter,
                         script_step_index,
@@ -2529,6 +2799,15 @@ class BrainModule:
                     f"{recovery.reason}"
                 )
                 self.manager.log_info(reason)
+                if skip_on_fail:
+                    defer_after_capture = False
+                    return self._brain_result_after_skip_on_fail(
+                        transcript_counter=transcript_counter,
+                        script_step_index=script_step_index,
+                        started_iso=started_iso,
+                        started_at=started_at,
+                        reason=reason,
+                    )
                 self._update_step_metadata(
                     transcript_counter,
                     script_step_index,
@@ -2594,6 +2873,15 @@ class BrainModule:
                 self.manager.log_info(
                     f"Script step retry limit reached ({attempt_number}/{max_attempts}); stopping run"
                 )
+                if skip_on_fail:
+                    defer_after_capture = False
+                    return self._brain_result_after_skip_on_fail(
+                        transcript_counter=transcript_counter,
+                        script_step_index=script_step_index,
+                        started_iso=started_iso,
+                        started_at=started_at,
+                        reason=reason,
+                    )
                 self._update_step_metadata(
                     transcript_counter,
                     script_step_index,
@@ -2663,8 +2951,19 @@ class BrainModule:
             )
             raise
         except Exception as exc:
-            defer_after_capture = False
             reason = f"Script step {script_step_index + 1} failed: {exc}"
+            if skip_on_fail:
+                if self._step_transcript_counter == transcript_counter:
+                    self._step_transcript_counter += 1
+                defer_after_capture = False
+                return self._brain_result_after_skip_on_fail(
+                    transcript_counter=transcript_counter,
+                    script_step_index=script_step_index,
+                    started_iso=started_iso,
+                    started_at=started_at,
+                    reason=reason,
+                )
+            defer_after_capture = False
             self._save_interrupted_step_record(
                 transcript_counter,
                 script_step_index,

@@ -16,6 +16,7 @@ Recording bulk event deletes POST to ``/api/runs/<id>/events/delete`` with
 Recording event inserts POST to ``/api/runs/<id>/events/add``.
 Recording instruction edits POST to ``/api/runs/<id>/events/<n>/instruction``.
 Recording character-target edits POST to ``/api/runs/<id>/events/<n>/char_target``.
+Recording step fail-policy edits POST to ``/api/runs/<id>/events/<n>/step_fail_policy``.
 Recording YOLO/OCR retry POST to ``/api/runs/<id>/events/<n>/yolo_ocr``.
 Recording click-target pick POST to ``/api/runs/<id>/events/<n>/pick_target``.
 Recording folder rename POST to ``/api/runs/<id>/rename``.
@@ -162,6 +163,9 @@ _EVENT_INSTRUCTION_PATH_RE = re.compile(
 )
 _EVENT_CHAR_TARGET_PATH_RE = re.compile(
     r"^/api/runs/([^/]+)/events/(\d+)/char_target/?$"
+)
+_EVENT_STEP_FAIL_POLICY_PATH_RE = re.compile(
+    r"^/api/runs/([^/]+)/events/(\d+)/step_fail_policy/?$"
 )
 _EVENT_YOLO_OCR_PATH_RE = re.compile(
     r"^/api/runs/([^/]+)/events/(\d+)/yolo_ocr/?$"
@@ -733,6 +737,11 @@ def _copy_verification_between_analyses(
         recipient["use_expected_outcome"] = bool(donor.get("use_expected_outcome"))
     else:
         recipient["use_expected_outcome"] = use_expected_outcome_enabled(donor)
+
+    recipient["skip_on_fail"] = bool(donor.get("skip_on_fail"))
+    recipient["continue_only_on_fail"] = bool(donor.get("continue_only_on_fail"))
+    if recipient["continue_only_on_fail"]:
+        recipient["skip_on_fail"] = False
 
     session_order = ordered if ordered is not None else _session_ordered_event_indices(run_dir)
     deleted = delete_set if delete_set is not None else {donor_index}
@@ -1661,6 +1670,51 @@ def apply_recording_event_text(
     }
 
 
+def apply_recording_event_step_fail_policy(
+    runs_root: Path,
+    run_id: str,
+    event_index: int,
+    *,
+    skip_on_fail: Any,
+    continue_only_on_fail: Any,
+) -> dict[str, Any]:
+    """Persist mutually exclusive fail-policy flags for one recorded event.
+
+    Returns ``{"skip_on_fail": bool, "continue_only_on_fail": bool}``.
+    Raises ``ValueError`` when both flags are true or inputs are not booleans.
+    """
+    run_dir = resolve_deletable_run_folder(runs_root, run_id)
+    if not isinstance(event_index, int) or event_index < 1:
+        raise ValueError("invalid event index")
+    if not isinstance(skip_on_fail, bool):
+        raise ValueError("skip_on_fail must be a boolean")
+    if not isinstance(continue_only_on_fail, bool):
+        raise ValueError("continue_only_on_fail must be a boolean")
+    if skip_on_fail and continue_only_on_fail:
+        raise ValueError("skip_on_fail and continue_only_on_fail are mutually exclusive")
+
+    event_path = event_json_path(run_dir, event_index)
+    event_payload = read_json(event_path, None)
+    if not isinstance(event_payload, dict):
+        raise ValueError("event not found")
+
+    analysis_path = run_dir / "analysis" / f"event_{event_index:03d}.json"
+    analysis = read_json(analysis_path, None)
+    if not isinstance(analysis, dict):
+        raise ValueError("analysis not found")
+
+    analysis["skip_on_fail"] = skip_on_fail
+    analysis["continue_only_on_fail"] = continue_only_on_fail
+    write_json(analysis_path, analysis)
+    mark_recording_replay_dirty()
+    invalidate_recording_replay_cache(run_dir)
+    write_recording_html_from_run(run_dir, update_index=False)
+    return {
+        "skip_on_fail": skip_on_fail,
+        "continue_only_on_fail": continue_only_on_fail,
+    }
+
+
 def apply_recording_event_expected_outcome(
     runs_root: Path,
     run_id: str,
@@ -2289,6 +2343,7 @@ def _make_handler(runs_root: Path) -> type[SimpleHTTPRequestHandler]:
             recording_verifications_match = _RECORDING_VERIFICATIONS_PATH_RE.fullmatch(path)
             event_instruction_match = _EVENT_INSTRUCTION_PATH_RE.fullmatch(path)
             event_char_target_match = _EVENT_CHAR_TARGET_PATH_RE.fullmatch(path)
+            event_step_fail_policy_match = _EVENT_STEP_FAIL_POLICY_PATH_RE.fullmatch(path)
             event_yolo_ocr_match = _EVENT_YOLO_OCR_PATH_RE.fullmatch(path)
             event_pick_target_match = _EVENT_PICK_TARGET_PATH_RE.fullmatch(path)
             event_delete_match = _EVENT_DELETE_PATH_RE.fullmatch(path)
@@ -2481,6 +2536,28 @@ def _make_handler(runs_root: Path) -> type[SimpleHTTPRequestHandler]:
                         run_id,
                         event_index,
                         use_char_target=body.get("use_char_target"),
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                    return
+                except OSError as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
+                    return
+                self._send_json(200, {"ok": True, **result})
+                return
+
+            if event_step_fail_policy_match is not None:
+                run_id = event_step_fail_policy_match.group(1)
+                event_index_raw = event_step_fail_policy_match.group(2)
+                try:
+                    event_index = int(event_index_raw)
+                    body = self._read_json_body()
+                    result = apply_recording_event_step_fail_policy(
+                        root,
+                        run_id,
+                        event_index,
+                        skip_on_fail=body.get("skip_on_fail"),
+                        continue_only_on_fail=body.get("continue_only_on_fail"),
                     )
                 except ValueError as exc:
                     self._send_json(400, {"ok": False, "error": str(exc)})

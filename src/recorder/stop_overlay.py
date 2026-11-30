@@ -1641,7 +1641,7 @@ class ReplayControlOverlay(_EdgeRevealOverlay):
         on_cancel_rerecord: Callable[[], None] | None = None,
         on_finish_rerecord: Callable[[], None] | None = None,
         on_hold_pause: Callable[[], None] | None = None,
-        on_save_edit: Callable[[str, list[str]], bool] | None = None,
+        on_save_edit: Callable[[str, list[str], bool, bool], bool] | None = None,
         on_open_report: Callable[[], None] | None = None,
         edit_enabled: bool = False,
     ) -> None:
@@ -1688,6 +1688,9 @@ class ReplayControlOverlay(_EdgeRevealOverlay):
         self._checks_empty: ctk.CTkLabel | None = None
         self._checks_scroll: ctk.CTkScrollableFrame | None = None
         self._check_vars: list[tuple[tk.BooleanVar, str]] = []
+        self._skip_on_fail_var: tk.BooleanVar | None = None
+        self._continue_only_on_fail_var: tk.BooleanVar | None = None
+        self._fail_policy_frame: ctk.CTkFrame | None = None
         self._edit_message: ctk.CTkLabel | None = None
         self._rerecord_status: ctk.CTkLabel | None = None
         super().__init__(master)
@@ -1772,6 +1775,26 @@ class ReplayControlOverlay(_EdgeRevealOverlay):
         ctk.CTkLabel(edit, text="指令", anchor="w").pack(anchor="w")
         self._instruction_box = ctk.CTkTextbox(edit, width=312, height=52)
         self._instruction_box.pack(fill="x", pady=(0, 6))
+        policy = ctk.CTkFrame(edit, fg_color="transparent")
+        self._fail_policy_frame = policy
+        policy.pack(anchor="w", fill="x", pady=(0, 6))
+        ctk.CTkLabel(policy, text="步驟選項", anchor="w").pack(anchor="w")
+        self._skip_on_fail_var = tk.BooleanVar(master=win, value=False)
+        self._continue_only_on_fail_var = tk.BooleanVar(master=win, value=False)
+        ctk.CTkCheckBox(
+            policy,
+            text="失敗可跳過",
+            variable=self._skip_on_fail_var,
+            command=self._on_skip_on_fail_toggled,
+            font=ctk.CTkFont(size=11),
+        ).pack(anchor="w", pady=(2, 0))
+        ctk.CTkCheckBox(
+            policy,
+            text="失敗才繼續",
+            variable=self._continue_only_on_fail_var,
+            command=self._on_continue_only_on_fail_toggled,
+            font=ctk.CTkFont(size=11),
+        ).pack(anchor="w", pady=(2, 0))
         ctk.CTkLabel(edit, text="驗證檢查", anchor="w").pack(anchor="w")
         self._checks_empty = ctk.CTkLabel(
             edit,
@@ -2220,6 +2243,9 @@ class ReplayControlOverlay(_EdgeRevealOverlay):
         self,
         instruction: str,
         checks: list[tuple[str, int | None, str, str, bool]],
+        *,
+        skip_on_fail: bool = False,
+        continue_only_on_fail: bool = False,
     ) -> None:
         """Pin the overlay and show the instruction and verification checks."""
         if self._destroyed or self._edit_frame is None:
@@ -2230,6 +2256,12 @@ class ReplayControlOverlay(_EdgeRevealOverlay):
         self._pinned = True
         self._cancel_error_show()
         self._set_textbox(self._instruction_box, instruction)
+        if continue_only_on_fail:
+            skip_on_fail = False
+        self._set_fail_policy_vars(
+            skip_on_fail=bool(skip_on_fail),
+            continue_only_on_fail=bool(continue_only_on_fail),
+        )
         self._fill_verify_checks(checks)
         self.set_edit_message("")
         try:
@@ -2403,7 +2435,45 @@ class ReplayControlOverlay(_EdgeRevealOverlay):
                 pass
             self._check_vars.append((var, selector))
 
-    def _edit_values(self) -> tuple[str, list[str]]:
+    def _set_fail_policy_vars(
+        self,
+        *,
+        skip_on_fail: bool,
+        continue_only_on_fail: bool,
+    ) -> None:
+        skip_var = self._skip_on_fail_var
+        cont_var = self._continue_only_on_fail_var
+        if skip_var is None or cont_var is None:
+            return
+        try:
+            skip_var.set(bool(skip_on_fail) and not continue_only_on_fail)
+            cont_var.set(bool(continue_only_on_fail))
+        except Exception:
+            pass
+
+    def _on_skip_on_fail_toggled(self) -> None:
+        skip_var = self._skip_on_fail_var
+        cont_var = self._continue_only_on_fail_var
+        if skip_var is None or cont_var is None:
+            return
+        try:
+            if bool(skip_var.get()):
+                cont_var.set(False)
+        except Exception:
+            pass
+
+    def _on_continue_only_on_fail_toggled(self) -> None:
+        skip_var = self._skip_on_fail_var
+        cont_var = self._continue_only_on_fail_var
+        if skip_var is None or cont_var is None:
+            return
+        try:
+            if bool(cont_var.get()):
+                skip_var.set(False)
+        except Exception:
+            pass
+
+    def _edit_values(self) -> tuple[str, list[str], bool, bool]:
         instruction = ""
         if self._instruction_box is not None:
             instruction = self._instruction_box.get("1.0", "end").strip()
@@ -2415,7 +2485,23 @@ class ReplayControlOverlay(_EdgeRevealOverlay):
                 continue
             if not checked:
                 disabled.append(selector)
-        return instruction, disabled
+        skip_on_fail = False
+        continue_only_on_fail = False
+        skip_var = self._skip_on_fail_var
+        cont_var = self._continue_only_on_fail_var
+        if skip_var is not None:
+            try:
+                skip_on_fail = bool(skip_var.get())
+            except Exception:
+                skip_on_fail = False
+        if cont_var is not None:
+            try:
+                continue_only_on_fail = bool(cont_var.get())
+            except Exception:
+                continue_only_on_fail = False
+        if continue_only_on_fail:
+            skip_on_fail = False
+        return instruction, disabled, skip_on_fail, continue_only_on_fail
 
     def _sync_nav_buttons(self) -> None:
         editing = self.is_editing() or self.is_rerecording()
@@ -2533,12 +2619,19 @@ class ReplayControlOverlay(_EdgeRevealOverlay):
             pass
 
     def _handle_save_edit(self) -> None:
-        instruction, disabled = self._edit_values()
+        instruction, disabled, skip_on_fail, continue_only_on_fail = self._edit_values()
         try:
             if self._on_save_edit is None:
                 saved = True
             else:
-                saved = bool(self._on_save_edit(instruction, disabled))
+                saved = bool(
+                    self._on_save_edit(
+                        instruction,
+                        disabled,
+                        skip_on_fail,
+                        continue_only_on_fail,
+                    )
+                )
         except Exception:
             return
         if saved:

@@ -3359,6 +3359,19 @@ def test_use_expected_outcome_enabled_defaults_false_without_text() -> None:
     assert use_expected_outcome_enabled({"expected_outcome": "done"}) is True
 
 
+def test_skip_on_fail_and_continue_only_on_fail_helpers() -> None:
+    from src.recorder.analyze import (
+        continue_only_on_fail_enabled,
+        skip_on_fail_enabled,
+    )
+
+    assert skip_on_fail_enabled(None) is False
+    assert continue_only_on_fail_enabled(None) is False
+    assert skip_on_fail_enabled({"skip_on_fail": True}) is True
+    assert continue_only_on_fail_enabled({"continue_only_on_fail": True}) is True
+    assert skip_on_fail_enabled({"skip_on_fail": False}) is False
+
+
 def test_use_char_target_enabled_defaults_false_without_phrase() -> None:
     assert use_char_target_enabled(None) is False
     assert use_char_target_enabled({"instruction": "將滑鼠移到「搜尋」文字"}) is False

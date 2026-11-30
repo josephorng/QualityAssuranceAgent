@@ -7,7 +7,10 @@ from pathlib import Path
 from typing import Any
 
 from cua_mcp import hand_tools
-from cua_mcp.instruction_offset import extract_track_percent
+from cua_mcp.instruction_offset import (
+    extract_scrollbar_drag_scroll_percents,
+    extract_track_percent,
+)
 from cua_mcp.scrollbar_arrows import (
     estimate_scrollbar_thumb_center_from_bgr,
     point_from_scrollbar_percent,
@@ -232,6 +235,14 @@ def _drag_at_points(
     return hand_tools.drag(x1, y1, x2, y2, duration=duration, button=button)
 
 
+def _scrollbar_track_pin_xy(
+    bbox: tuple[int, int, int, int],
+) -> tuple[int, int]:
+    """Stable ElementFromPoint on the track (avoid arrow caps at the ends)."""
+    bx, by, bw, bh = bbox
+    return bx + max(0, bw // 2), by + max(0, bh // 2)
+
+
 def _bbox_tuple_from_meta(meta: dict[str, Any]) -> tuple[int, int, int, int] | None:
     bbox = meta.get("target_bbox")
     if not isinstance(bbox, dict):
@@ -242,11 +253,37 @@ def _bbox_tuple_from_meta(meta: dict[str, Any]) -> tuple[int, int, int, int] | N
         return None
 
 
+def _scroll_percent_goals_for_drag(
+    start_instruction: str,
+    destination_instruction: str,
+    start_meta: dict[str, Any],
+) -> tuple[float, float] | None:
+    """UIA ScrollPercent (start, end) when this drag should use closed-loop."""
+    if start_meta.get("class_name") != "scrollbar":
+        return None
+    if _bbox_tuple_from_meta(start_meta) is None:
+        return None
+    combined = extract_scrollbar_drag_scroll_percents(start_instruction)
+    if combined is not None:
+        return combined
+    # Tool cache splits ``從滾動條的A%處`` / ``B%處`` into start/dest args.
+    start_pct = extract_track_percent(start_instruction)
+    end_pct = extract_track_percent(destination_instruction)
+    if start_pct is None or end_pct is None:
+        return None
+    return float(start_pct), float(end_pct)
+
+
 def _destination_track_percent_on_pinned_scrollbar(
     start_instruction: str,
     destination_instruction: str,
     start_meta: dict[str, Any],
-) -> int | None:
+) -> float | None:
+    """Geometry-only destination pin. ``None`` when ScrollPercent closed-loop applies."""
+    if _scroll_percent_goals_for_drag(
+        start_instruction, destination_instruction, start_meta
+    ) is not None:
+        return None
     if extract_track_percent(start_instruction) is None:
         return None
     dest_percent = extract_track_percent(destination_instruction)
@@ -264,7 +301,7 @@ def _pinned_scrollbar_destination_meta(
     *,
     destination_instruction: str,
     destination_nearby_objects: list[str] | None,
-    track_percent: int,
+    track_percent: float,
     x: int,
     y: int,
 ) -> dict[str, Any]:
@@ -279,7 +316,7 @@ def _pinned_scrollbar_destination_meta(
 def _consume_pinned_scrollbar_end_repair(
     start_meta: dict[str, Any],
     pinned_bbox: tuple[int, int, int, int],
-    track_percent: int,
+    track_percent: float,
 ) -> None:
     """Pop the unused end repair slot after pin; persist UIA end without YOLO/OCR."""
     try:
@@ -299,7 +336,7 @@ def _consume_pinned_scrollbar_end_repair(
         persist_pinned_scrollbar_end_repair(
             end_request,
             bbox=pinned_bbox,
-            track_percent=int(track_percent),
+            track_percent=int(round(float(track_percent))),
             others=landmarks_to_labeled_boxes(start_meta.get("landmarks")),
         )
     except Exception as exc:
@@ -465,27 +502,6 @@ async def _drag(
     if is_smart_mode():
         # Smart mode: one-pass multimodal selection (same path as move_mouse_visual).
         x1, y1, start_meta = await resolve_visual_mouse_point(start_instruction)
-        dest_track_percent = _destination_track_percent_on_pinned_scrollbar(
-            start_instruction,
-            destination_instruction,
-            start_meta,
-        )
-        pinned_bbox = _bbox_tuple_from_meta(start_meta)
-        if dest_track_percent is not None and pinned_bbox is not None:
-            x2, y2 = point_from_scrollbar_percent(pinned_bbox, dest_track_percent)
-            end_meta = _pinned_scrollbar_destination_meta(
-                start_meta,
-                destination_instruction=destination_instruction,
-                destination_nearby_objects=destination_nearby_objects,
-                track_percent=dest_track_percent,
-                x=x2,
-                y=y2,
-            )
-            _consume_pinned_scrollbar_end_repair(
-                start_meta, pinned_bbox, dest_track_percent
-            )
-        else:
-            x2, y2, end_meta = await resolve_visual_mouse_point(destination_instruction)
         x1, y1, start_meta = _override_scrollbar_drag_start_to_live_thumb(
             x1,
             y1,
@@ -494,18 +510,69 @@ async def _drag(
             start_click_window=start_click_window,
         )
         default_kind = "visual_mouse_target"
+        resolve_dest = resolve_visual_mouse_point
+        resolve_dest_kwargs: dict[str, Any] = {}
     else:
         x1, y1, start_meta = await resolve_mouse_point(
             start_instruction,
             nearby_objects=start_nearby_objects,
             click_window=start_click_window,
         )
+        x1, y1, start_meta = _override_scrollbar_drag_start_to_live_thumb(
+            x1,
+            y1,
+            start_meta,
+            start_instruction=start_instruction,
+            start_click_window=start_click_window,
+        )
+        default_kind = "mouse_target"
+        resolve_dest = resolve_mouse_point
+        resolve_dest_kwargs = {
+            "nearby_objects": destination_nearby_objects,
+            "click_window": destination_click_window,
+        }
+
+    scroll_goals = _scroll_percent_goals_for_drag(
+        start_instruction,
+        destination_instruction,
+        start_meta,
+    )
+    pinned_bbox = _bbox_tuple_from_meta(start_meta)
+    x2 = x1
+    y2 = y1
+    end_meta = dict(start_meta)
+    if scroll_goals is not None and pinned_bbox is not None:
+        start_pct, end_pct = scroll_goals
+        pin_xy = _scrollbar_track_pin_xy(pinned_bbox)
+        result = hand_tools.drag_scrollbar_to_scroll_percent(
+            x1,
+            y1,
+            track_bbox=pinned_bbox,
+            start_percent=start_pct,
+            end_percent=end_pct,
+            pin_xy=pin_xy,
+            duration=duration,
+            button=button,
+        )
+        x2 = int(result.get("x2", x1))
+        y2 = int(result.get("y2", y1))
+        end_meta = _pinned_scrollbar_destination_meta(
+            start_meta,
+            destination_instruction=destination_instruction,
+            destination_nearby_objects=destination_nearby_objects,
+            track_percent=end_pct,
+            x=x2,
+            y=y2,
+        )
+        end_meta["scroll_percent_drag"] = True
+        end_meta["scroll_percent_target"] = end_pct
+        _consume_pinned_scrollbar_end_repair(start_meta, pinned_bbox, end_pct)
+    else:
         dest_track_percent = _destination_track_percent_on_pinned_scrollbar(
             start_instruction,
             destination_instruction,
             start_meta,
         )
-        pinned_bbox = _bbox_tuple_from_meta(start_meta)
         if dest_track_percent is not None and pinned_bbox is not None:
             x2, y2 = point_from_scrollbar_percent(pinned_bbox, dest_track_percent)
             end_meta = _pinned_scrollbar_destination_meta(
@@ -520,20 +587,12 @@ async def _drag(
                 start_meta, pinned_bbox, dest_track_percent
             )
         else:
-            x2, y2, end_meta = await resolve_mouse_point(
+            x2, y2, end_meta = await resolve_dest(
                 destination_instruction,
-                nearby_objects=destination_nearby_objects,
-                click_window=destination_click_window,
+                **resolve_dest_kwargs,
             )
-        x1, y1, start_meta = _override_scrollbar_drag_start_to_live_thumb(
-            x1,
-            y1,
-            start_meta,
-            start_instruction=start_instruction,
-            start_click_window=start_click_window,
-        )
-        default_kind = "mouse_target"
-    result = _drag_at_points(x1, y1, x2, y2, duration=duration, button=button)
+        result = _drag_at_points(x1, y1, x2, y2, duration=duration, button=button)
+
     merged: dict[str, Any] = dict(result)
     merged["start_instruction"] = start_instruction
     merged["destination_instruction"] = destination_instruction

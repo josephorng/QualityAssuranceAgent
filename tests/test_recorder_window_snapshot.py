@@ -3609,9 +3609,9 @@ def test_window_verify_uia_signals_only_when_the_step_changed_them(monkeypatch) 
     assert scrolled == {"scroll": 40.0}
     assert "scroll" not in signal_verify_fields({"scroll": 10.0}, {"scroll": 10.2}, kind="scroll")
     assert "scroll" not in signal_verify_fields({"scroll": 10.0}, {"scroll": 40.0}, kind="click")
-    ok, _reason = window_verify_satisfied(scrolled, {}, live_after={"scroll": 43.0})
+    ok, _reason = window_verify_satisfied(scrolled, {}, live_after={"scroll": 40.0})
     assert ok is True
-    ok, reason = window_verify_satisfied(scrolled, {}, live_after={"scroll": 50.0})
+    ok, reason = window_verify_satisfied(scrolled, {}, live_after={"scroll": 40.1})
     assert ok is False
     assert "scroll" in reason
 
@@ -3630,13 +3630,13 @@ def test_window_verify_uia_signals_only_when_the_step_changed_them(monkeypatch) 
     ok, _reason = window_verify_satisfied(
         both_changed,
         {},
-        live_after={"scroll": {"vertical": 42.0, "horizontal": 27.0}},
+        live_after={"scroll": {"vertical": 40.0, "horizontal": 25.0}},
     )
     assert ok is True
     ok, reason = window_verify_satisfied(
         both_changed,
         {},
-        live_after={"scroll": {"vertical": 40.0, "horizontal": 50.0}},
+        live_after={"scroll": {"vertical": 40.0, "horizontal": 25.1}},
     )
     assert ok is False
     assert "scroll" in reason

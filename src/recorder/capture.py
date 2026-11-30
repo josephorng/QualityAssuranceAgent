@@ -42,10 +42,13 @@ from src.recorder.models import (
     write_event_json,
 )
 from src.recorder.verify_signals import (
+    SCROLL_POSITION_KINDS,
+    canonicalize_scroll_percents,
     capture_fast_signals,
     capture_slow_signals,
     capture_step_signals,
     identity_from_click_window,
+    read_scroll_percents,
     read_uia_for_kind,
 )
 from src.recorder.window_snapshot import (
@@ -1026,6 +1029,8 @@ def _apply_next_before_to_debug(
 
     ``point_window`` stays from this gesture's own after sample so
     ``click_window`` still names the window that received this click.
+    ``scroll`` is kept from the settled after when the seal sample has none
+    (stop uses ``capture_fast_signals``, which never reads UIA scroll).
     """
     if windows is not None:
         debug["windows_after"] = _windows_debug_list(list(windows))
@@ -1035,9 +1040,58 @@ def _apply_next_before_to_debug(
     merged = dict(signals)
     merged.pop("point_window", None)
     existing = debug.get("signals_after")
-    if isinstance(existing, dict) and "point_window" in existing:
-        merged["point_window"] = existing["point_window"]
+    if isinstance(existing, dict):
+        if "point_window" in existing:
+            merged["point_window"] = existing["point_window"]
+        if "scroll" not in merged and "scroll" in existing:
+            merged["scroll"] = existing["scroll"]
     debug["signals_after"] = merged
+
+
+def _scroll_pin_xy_for_event(event: RecordedEvent) -> tuple[int, int] | None:
+    """Press point for the same scrollbar (not release; thumb may leave the track)."""
+    if event.kind not in SCROLL_POSITION_KINDS:
+        return None
+    cursor = event.cursor_xy
+    if (
+        isinstance(cursor, (list, tuple))
+        and len(cursor) >= 2
+        and cursor[0] is not None
+        and cursor[1] is not None
+    ):
+        return int(cursor[0]), int(cursor[1])
+    return None
+
+
+def _merge_scroll_into_signals(
+    signals: dict[str, Any] | None,
+    scroll: dict[str, float],
+) -> dict[str, Any] | None:
+    """Attach non-empty axis percents onto a fast/seal signal sample."""
+    if not scroll:
+        return signals
+    out = dict(signals) if isinstance(signals, dict) else {}
+    out["scroll"] = {axis: float(value) for axis, value in scroll.items()}
+    return out
+
+
+def _canonicalize_signals_scroll(
+    signals: dict[str, Any] | None,
+    *,
+    cursor_xy: tuple[int, int] | None,
+) -> dict[str, Any] | None:
+    """Replace scroll with the discrete SetScrollPercent readback when present."""
+    if not isinstance(signals, dict) or "scroll" not in signals:
+        return signals
+    landed = canonicalize_scroll_percents(
+        cursor_xy=cursor_xy,
+        scroll=signals.get("scroll") if isinstance(signals.get("scroll"), dict) else None,
+    )
+    if not landed:
+        return signals
+    out = dict(signals)
+    out["scroll"] = landed
+    return out
 
 
 class RecordingSession:
@@ -2652,10 +2706,14 @@ class RecordingSession:
         The final gesture has no next press, so closes that finish after 0.25s
         would otherwise leave ``windows_after`` still listing the dialog and
         ``window_verify`` empty. Sample before the hub restores.
+
+        For drag/scroll, also re-read UIA ScrollPercent at the press pin so
+        stop's fast FG/windows seal does not drop the scrollbar after-sample.
         """
         with self._lock:
             owner = self._after_owner_index
             run_dir = self._run_dir
+            events = list(self._events)
         if owner is None or run_dir is None:
             return
         windows: tuple[WindowInfo, ...] | None = None
@@ -2668,6 +2726,17 @@ class RecordingSession:
             signals = capture_fast_signals()
         except Exception:
             signals = None
+        owner_event = next((ev for ev in events if ev.index == owner), None)
+        pin_xy = (
+            _scroll_pin_xy_for_event(owner_event) if owner_event is not None else None
+        )
+        if pin_xy is not None:
+            try:
+                scroll = read_scroll_percents(cursor_xy=pin_xy)
+            except Exception:
+                scroll = {}
+            signals = _merge_scroll_into_signals(signals, scroll)
+            signals = _canonicalize_signals_scroll(signals, cursor_xy=pin_xy)
         if not windows and not signals:
             return
         seal = (
@@ -2693,13 +2762,34 @@ class RecordingSession:
         """Write this gesture's before-cache as the previous event's after-cache."""
         if not windows and not signals:
             return
-        seal = (
-            tuple(windows) if windows else None,
-            dict(signals) if signals else None,
-        )
         with self._lock:
             owner = self._after_owner_index
-            if owner is None:
+            events = list(self._events)
+        seal_signals = dict(signals) if signals else None
+        if owner is not None:
+            owner_event = next((ev for ev in events if ev.index == owner), None)
+            pin_xy = (
+                _scroll_pin_xy_for_event(owner_event)
+                if owner_event is not None
+                else None
+            )
+            if pin_xy is not None:
+                try:
+                    scroll = read_scroll_percents(cursor_xy=pin_xy)
+                except Exception:
+                    scroll = {}
+                seal_signals = _merge_scroll_into_signals(seal_signals, scroll)
+                seal_signals = _canonicalize_signals_scroll(
+                    seal_signals, cursor_xy=pin_xy
+                )
+        if not windows and not seal_signals:
+            return
+        seal = (
+            tuple(windows) if windows else None,
+            dict(seal_signals) if seal_signals else None,
+        )
+        with self._lock:
+            if self._after_owner_index != owner or owner is None:
                 return
             self._after_owner_index = None
             self._after_seals[owner] = seal
@@ -6065,18 +6155,19 @@ class RecordingSession:
                     )
             uia_reader, uia_timed_out = self._uia_reader_or_timeout()
             try:
-                # Drag: read scroll percents under the release point so after
-                # signals reflect the thumb/track position after the gesture.
-                signal_xy = (
-                    item.end_xy
-                    if item.kind == "drag" and item.end_xy is not None
-                    else item.cursor_xy
-                )
+                # Drag/scroll: pin the press point so after ScrollPercent is the
+                # same scrollbar as before. Release may leave the track (arrow /
+                # content) and ElementFromPoint would miss or hit another bar.
+                signal_xy = item.cursor_xy
                 signals_after = capture_step_signals(
                     cursor_xy=signal_xy,
                     kind=item.kind,
                     uia_reader=uia_reader,
                 )
+                if item.kind in SCROLL_POSITION_KINDS:
+                    signals_after = _canonicalize_signals_scroll(
+                        signals_after, cursor_xy=signal_xy
+                    ) or signals_after
             except Exception:
                 signals_after = {}
             # Keep the window enum + fast signals even when UIA stalls; only

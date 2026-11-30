@@ -2289,14 +2289,23 @@ class BrainModule:
         self._record_disappeared_close_retry(rows)
 
     async def _retry_set_recorded_scroll(self, recorded: dict[str, Any]) -> bool:
-        """Set UIA scroll percents to the recorded after-values under the cursor."""
+        """Set UIA scroll percents to the recorded after-values.
+
+        Prefers the last scrollbar-drag pin (track center) so settle/repair
+        hits the same scrollable the closed-loop drag used, not a post-release
+        arrow/point under the cursor.
+        """
         targets = recorded_scroll_axis_targets(recorded.get("scroll"))
         if not targets:
             return False
         try:
+            from src.recorder.verify_signals import last_scroll_pin_xy
+
+            pin = last_scroll_pin_xy()
             return bool(
                 await asyncio.to_thread(
                     set_scroll_percents,
+                    cursor_xy=pin,
                     vertical=targets.get("vertical"),
                     horizontal=targets.get("horizontal"),
                 )

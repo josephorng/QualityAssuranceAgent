@@ -249,6 +249,7 @@ def build_yolo_ocr_fallback_from_vision(
         twin_vision,
         twin_destination,
         include_nearby=True,
+        run_dir=Path(run_dir) if run_dir is not None else None,
     )
     if not isinstance(instruction, str) or not instruction.strip():
         return None
@@ -1332,19 +1333,33 @@ def _instruction_from_hit(
             other = _vision([_candidate(other_text, (0, 0, 8, 8))], (4, 4))
             other_side = "start" if request.side == "end" else "end"
             _copy_stored_vision_mode(request, other, other_side)
+        repair_run_dir = Path(request.recording_dir)
         if request.side == "end":
             rebuilt = rebuild_pointer_instruction(
-                event, other, repaired, promote_primary=False
+                event,
+                other,
+                repaired,
+                promote_primary=False,
+                run_dir=repair_run_dir,
             )
         else:
             rebuilt = rebuild_pointer_instruction(
-                event, repaired, other, promote_primary=False
+                event,
+                repaired,
+                other,
+                promote_primary=False,
+                run_dir=repair_run_dir,
             )
         if rebuilt:
             return rebuilt
         return _replace_anchor(str(analysis.get("instruction") or ""), request, label)
 
-    rebuilt = rebuild_pointer_instruction(event, repaired, promote_primary=False)
+    rebuilt = rebuild_pointer_instruction(
+        event,
+        repaired,
+        promote_primary=False,
+        run_dir=Path(request.recording_dir),
+    )
     if rebuilt:
         return rebuilt
     return _replace_anchor(str(analysis.get("instruction") or ""), request, label)

@@ -130,28 +130,51 @@ def hub_match_fields(
 
 
 _OFFSET_TOKEN_RE = re.compile(r"(右方|左方|上方|下方)(\d+)個像素")
-# ``的N%處`` (start) and bare ``N%處`` (drag destination shorthand).
-_TRACK_PERCENT_RE = re.compile(r"(?:的)?(\d+)%處")
+# ``的N%處`` / ``的N.N%處`` (start) and bare ``N%處`` (drag destination shorthand).
+# Decimals are UIA ScrollPercent tokens in scrollbar-drag instructions.
+_TRACK_PERCENT_RE = re.compile(r"(?:的)?(\d+(?:\.\d+)?)%處")
 _TRAILING_CONTEXT_COMMENT_RE = re.compile(r"(?:（[^）]*）)+$")
 _INLINE_START_CONTEXT_COMMENT_RE = re.compile(r"（起點(?:附近|在)[^）]*）")
 
 
-def _extract_track_percent_regex(text: str) -> tuple[str, int | None]:
+def _clamp_percent_token(raw: str) -> float:
+    return max(0.0, min(100.0, float(raw)))
+
+
+def _extract_track_percent_regex(text: str) -> tuple[str, float | None]:
     """Pull ``的N%處`` from text; prefer the percent after ``拖到`` when present."""
     if "拖到" in text:
         drag_at = text.index("拖到")
         dest_part = text[drag_at:]
         dest_matches = list(_TRACK_PERCENT_RE.finditer(dest_part))
         if dest_matches:
-            percent = int(dest_matches[-1].group(1))
+            percent = _clamp_percent_token(dest_matches[-1].group(1))
             cleaned = _TRACK_PERCENT_RE.sub("", text)
-            return cleaned, max(0, min(100, percent))
+            return cleaned, percent
     matches = list(_TRACK_PERCENT_RE.finditer(text))
     if not matches:
         return text, None
-    percent = int(matches[-1].group(1))
+    percent = _clamp_percent_token(matches[-1].group(1))
     cleaned = _TRACK_PERCENT_RE.sub("", text)
-    return cleaned, max(0, min(100, percent))
+    return cleaned, percent
+
+
+def extract_scrollbar_drag_scroll_percents(
+    instruction: str,
+) -> tuple[float, float] | None:
+    """Return ``(start_pct, end_pct)`` from ``從滾動條的A%處拖到B%處``, if both present."""
+    text = (instruction or "").strip()
+    if "拖到" not in text or "滾動條" not in text:
+        return None
+    drag_at = text.index("拖到")
+    start_matches = list(_TRACK_PERCENT_RE.finditer(text[:drag_at]))
+    end_matches = list(_TRACK_PERCENT_RE.finditer(text[drag_at:]))
+    if not start_matches or not end_matches:
+        return None
+    return (
+        _clamp_percent_token(start_matches[-1].group(1)),
+        _clamp_percent_token(end_matches[-1].group(1)),
+    )
 
 
 def _strip_trailing_context_comment(text: str) -> str:
@@ -227,7 +250,7 @@ def _parse_relative_pixel_offset_regex(instruction: str) -> tuple[str, int, int]
 
 def _parse_mouse_target_regex(
     instruction: str,
-) -> tuple[str, int, int, str | None, int, int | None]:
+) -> tuple[str, int, int, str | None, int, float | None]:
     """Regex-only parse including char-target phrases and scrollbar track %."""
     _mode, text = split_vision_mode((instruction or "").strip())
     text = _strip_context_comments(text.strip())
@@ -255,15 +278,15 @@ def _parse_mouse_target_regex(
 
 def parse_mouse_target_instruction(
     instruction: str,
-) -> tuple[str, int, int, list[NearbyHint], str | None, int, int | None]:
+) -> tuple[str, int, int, list[NearbyHint], str | None, int, float | None]:
     """
     Split an instruction into anchor text, relative pixel offset, nearby hints,
-    optional char target metadata, and optional scrollbar track percent.
+    optional char target metadata, and optional scrollbar percent.
 
     Uses deterministic regex / string extractors only. Positive dx is right;
-    positive dy is down. ``track_percent`` is 0–100 along a scrollbar main axis
-    when the instruction contains ``的N%處``. Drag sentences keep only the
-    destination after the last ``拖到``.
+    positive dy is down. ``track_percent`` is 0–100 (geometry or UIA
+    ScrollPercent) when the instruction contains ``的N%處``. Drag sentences
+    keep only the destination after the last ``拖到``.
     """
     text = (instruction or "").strip()
     if not text:
@@ -287,7 +310,7 @@ def parse_mouse_target_instruction(
     return anchor, dx, dy, nearby, char, char_occurrence, track_percent
 
 
-def extract_track_percent(instruction: str) -> int | None:
+def extract_track_percent(instruction: str) -> float | None:
     """Return 0–100 when ``instruction`` contains ``的N%處`` or bare ``N%處``."""
     _, track_percent = _extract_track_percent_regex((instruction or "").strip())
     return track_percent

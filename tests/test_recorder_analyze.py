@@ -3716,6 +3716,53 @@ def test_instruction_for_drag_scrollbar_track_percent() -> None:
     )
 
 
+def test_instruction_for_drag_scrollbar_uses_scroll_percent_signals() -> None:
+    """UIA ScrollPercent rewrites Chinese % when before/after signals changed."""
+    vision = {
+        "local_cursor": (100, 20),
+        "scrollbar_track": {
+            "bbox": [90, 0, 20, 100],
+            "axis": "vertical",
+            "percent": 57,
+            "anchor_class": "scrollbar",
+        },
+        "candidates": [
+            {
+                "bbox": [90, 0, 20, 100],
+                "center": [100, 50],
+                "class_name": "scrollbar",
+                "text": None,
+            },
+        ],
+    }
+    destination = {
+        "local_cursor": (100, 5),
+        "scrollbar_track": {
+            "bbox": [90, 0, 20, 100],
+            "axis": "vertical",
+            "percent": 0,
+            "anchor_class": "scrollbar",
+        },
+        "candidates": [
+            {
+                "bbox": [90, 0, 20, 100],
+                "center": [100, 50],
+                "class_name": "scrollbar",
+                "text": None,
+            },
+        ],
+    }
+    assert (
+        instruction_for_drag(
+            vision,
+            destination,
+            signals_before={"scroll": {"vertical": 77.8, "horizontal": 0.0}},
+            signals_after={"scroll": {"vertical": 22.2, "horizontal": 0.0}},
+        )
+        == "從滾動條的77.8%處拖到22.2%處"
+    )
+
+
 def test_append_drag_nearby_scrollbar_track_percent_merges_trailing() -> None:
     vision = {
         "used_vision": True,

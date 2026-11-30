@@ -15,6 +15,7 @@ from src.recorder.capture import (
     _IME_COMMIT_SETTLE_S,
     _LL_HOOKPROC,
     _WH_MOUSE_LL,
+    _apply_next_before_to_debug,
     _finalize_drag_end_screenshot,
     _probe_low_level_hook,
 )
@@ -2803,6 +2804,125 @@ def test_click_after_cache_comes_from_next_gesture_before_cache(tmp_path) -> Non
     assert "ApplicationManager_DesktopShellWindow" not in verify_text
     assert second_debug["windows_after"][0]["title"] == "Final Live"
     assert second_debug["signals_after"]["foreground"]["title"] == "Transient Shell"
+
+
+def test_apply_next_before_preserves_scroll_when_seal_lacks_it() -> None:
+    """Stop/next seal must not wipe UIA scroll when the seal sample is fast-only."""
+    debug = {
+        "signals_after": {
+            "scroll": {"vertical": 95.0},
+            "point_window": {"title": "Explorer"},
+            "foreground": {"title": "old"},
+        }
+    }
+    _apply_next_before_to_debug(
+        debug,
+        None,
+        {"foreground": {"title": "new"}},
+    )
+    assert debug["signals_after"]["scroll"] == {"vertical": 95.0}
+    assert debug["signals_after"]["point_window"]["title"] == "Explorer"
+    assert debug["signals_after"]["foreground"]["title"] == "new"
+
+
+def test_stop_seals_last_drag_rereads_scroll_at_press_pin(tmp_path) -> None:
+    """Last drag stop seal re-reads ScrollPercent at press xy, not release xy."""
+    session = RecordingSession(runs_root=tmp_path)
+    main = WindowInfo(
+        hwnd=1,
+        title="Folder",
+        pid=10,
+        left=0,
+        top=0,
+        width=800,
+        height=600,
+        is_minimized=False,
+        is_maximized=False,
+        class_name="CabinetWClass",
+        process_name="explorer.exe",
+    )
+    read_points: list[tuple[int, int]] = []
+
+    def _snapshot() -> list[WindowInfo]:
+        return [main]
+
+    def _fast_signals(*_args, **_kwargs) -> dict:
+        return {
+            "foreground": {
+                "class_name": main.class_name,
+                "title": main.title,
+                "process_name": main.process_name,
+            }
+        }
+
+    def _click_window(_x: int, _y: int) -> ClickWindowInfo:
+        return ClickWindowInfo(
+            hwnd=main.hwnd,
+            title=main.title,
+            process_name=main.process_name,
+            left=main.left,
+            top=main.top,
+            width=main.width,
+            height=main.height,
+            is_maximized=False,
+            class_name=main.class_name,
+        )
+
+    def _read_scroll(*, cursor_xy=None):
+        assert cursor_xy is not None
+        read_points.append((int(cursor_xy[0]), int(cursor_xy[1])))
+        return {"vertical": 95.0}
+
+    with _default_capture_window_patches(), patch(
+        "src.recorder.capture._capture_screenshot_at_point",
+        side_effect=_mock_screenshot,
+    ), patch(
+        "src.recorder.capture.snapshot_top_level_windows",
+        side_effect=_snapshot,
+    ), patch(
+        "src.recorder.capture.capture_fast_signals",
+        side_effect=_fast_signals,
+    ), patch(
+        "src.recorder.capture.capture_step_signals",
+        side_effect=_fast_signals,
+    ), patch(
+        "src.recorder.capture.resolve_click_window",
+        side_effect=_click_window,
+    ), patch(
+        "src.recorder.capture.capture_final_after_screenshot",
+        return_value=None,
+    ), patch(
+        "src.recorder.capture.read_scroll_percents",
+        side_effect=_read_scroll,
+    ), patch(
+        "src.recorder.capture.canonicalize_scroll_percents",
+        side_effect=lambda **kwargs: dict(kwargs.get("scroll") or {}),
+    ):
+        run_dir = session.start()
+        try:
+            from pynput.mouse import Button
+
+            assert session._settle_windows_ready.wait(2.0)
+            session._last_settle_windows = (main,)
+            session._last_settle_signals = _fast_signals()
+            session._on_mouse_click(100, 100, Button.left, True)
+            session._on_mouse_move(150, 150)
+            session._on_mouse_click(200, 719, Button.left, False)
+            deadline = time.monotonic() + 3.0
+            event_path = run_dir / "events" / "event_001.json"
+            while time.monotonic() < deadline:
+                if event_path.is_file():
+                    break
+                time.sleep(0.02)
+            else:
+                raise AssertionError("drag event was not written")
+        finally:
+            session.stop()
+
+    _raw, debug = _hydrated_event_debug(run_dir, 1)
+    assert debug["signals_after"]["scroll"] == {"vertical": 95.0}
+    assert (100, 100) in read_points
+    assert (200, 719) not in read_points
 
 
 def test_stop_seals_last_event_windows_after(tmp_path) -> None:

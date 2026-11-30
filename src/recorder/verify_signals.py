@@ -44,7 +44,7 @@ from src.recorder.window_snapshot import (
 
 _AGENT_APP_WINDOW_TITLE = "電腦使用代理"
 _CLIPBOARD_MAX_CHARS = 4000
-_SCROLL_TOLERANCE_PERCENT = 5.0
+_SCROLL_TOLERANCE_PERCENT = 0.0
 _SCROLL_CHANGE_PERCENT = 0.5
 _UIA_PARENT_WALK_CONTROL = 4
 _UIA_PARENT_WALK_SCROLL = 8
@@ -748,6 +748,70 @@ def recorded_scroll_axis_targets(value: Any) -> dict[str, float]:
     return out
 
 
+def format_scroll_percent_instruction_token(value: float) -> str:
+    """Format a ScrollPercent for Chinese instructions (``77.8`` or ``22``)."""
+    rounded = round(float(value), 1)
+    if abs(rounded - round(rounded)) < 1e-9:
+        return str(int(round(rounded)))
+    return f"{rounded:.1f}"
+
+
+def scroll_percent_drag_endpoints(
+    before: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+) -> tuple[float, float] | None:
+    """Return ``(before_pct, after_pct)`` for the axis that changed the most.
+
+    Used to rewrite scrollbar-drag instructions to UIA ScrollPercent instead of
+    track-geometry percents. ``None`` when no axis changed enough.
+    """
+    before_axes = _scroll_axis_percents(before)
+    after_axes = _scroll_axis_percents(after)
+    best: tuple[float, float] | None = None
+    best_delta = 0.0
+    for axis in ("vertical", "horizontal"):
+        if axis not in before_axes or axis not in after_axes:
+            continue
+        start = float(before_axes[axis])
+        end = float(after_axes[axis])
+        delta = abs(start - end)
+        if delta > _SCROLL_CHANGE_PERCENT and delta >= best_delta:
+            best = (round(start, 1), round(end, 1))
+            best_delta = delta
+    return best
+
+
+def scrollbar_drag_scroll_percent_instruction(
+    before: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+) -> str | None:
+    """``從滾動條的{before}%處拖到{after}%處`` from UIA signals, or ``None``."""
+    ends = scroll_percent_drag_endpoints(before, after)
+    if ends is None:
+        return None
+    start_tok = format_scroll_percent_instruction_token(ends[0])
+    end_tok = format_scroll_percent_instruction_token(ends[1])
+    return f"從滾動條的{start_tok}%處拖到{end_tok}%處"
+
+
+# Last drag pin (track center) for settle/repair — same ElementFromPoint as act.
+_last_scroll_pin_xy: tuple[int, int] | None = None
+
+
+def remember_scroll_pin(cursor_xy: tuple[int, int] | None) -> None:
+    """Store the screen point used to find the scrollable for this drag."""
+    global _last_scroll_pin_xy
+    if cursor_xy is None:
+        _last_scroll_pin_xy = None
+        return
+    _last_scroll_pin_xy = (int(cursor_xy[0]), int(cursor_xy[1]))
+
+
+def last_scroll_pin_xy() -> tuple[int, int] | None:
+    """Return the pin from the most recent scrollbar ScrollPercent drag, if any."""
+    return _last_scroll_pin_xy
+
+
 def _range_value_absolute_from_percent(
     percent: float,
     minimum: float,
@@ -949,36 +1013,116 @@ def signal_assertions_satisfied(
     return True, ""
 
 
+def _scroll_expected_axes(recorded_scroll: Any) -> dict[str, float]:
+    """Axis → percent from a float or ``{vertical,horizontal}`` assertion."""
+    if _is_scroll_percent_number(recorded_scroll):
+        return {"vertical": float(recorded_scroll)}
+    if not isinstance(recorded_scroll, dict):
+        return {}
+    out: dict[str, float] = {}
+    for axis in ("vertical", "horizontal"):
+        value = recorded_scroll.get(axis)
+        if _is_scroll_percent_number(value):
+            out[axis] = float(value)
+    return out
+
+
+def _scroll_axes_match(
+    expected: dict[str, float],
+    live_axes: dict[str, float],
+) -> bool:
+    if not expected:
+        return False
+    for axis, want in expected.items():
+        live_value = live_axes.get(axis)
+        if live_value is None:
+            return False
+        if abs(float(live_value) - float(want)) > _SCROLL_TOLERANCE_PERCENT:
+            return False
+    return True
+
+
 def _scroll_assertion_satisfied(
     recorded_scroll: Any,
     live_after: dict[str, Any] | None,
 ) -> bool:
-    """True when live scroll percents match the recorded assertion within tolerance."""
-    if _is_scroll_percent_number(recorded_scroll):
-        live_scroll = _scroll_percent(live_after)
-        if live_scroll is None:
-            # Dict live samples still satisfy a legacy float via vertical.
-            live_axes = _scroll_axis_percents(live_after)
-            live_scroll = live_axes.get("vertical")
-        return (
-            live_scroll is not None
-            and abs(live_scroll - float(recorded_scroll)) <= _SCROLL_TOLERANCE_PERCENT
-        )
-    if not isinstance(recorded_scroll, dict):
+    """True when live scroll matches recorded, or the discrete snap of recorded.
+
+    Explorer/Win32 often cannot rest on the exact SetScrollPercent request
+    (e.g. ask 16.8 → readback 16.0). Tol stays 0 against the resting value:
+    if live already equals what Set(recorded) lands on, the assertion holds.
+    """
+    expected = _scroll_expected_axes(recorded_scroll)
+    if not expected:
         return False
     live_axes = _scroll_axis_percents(live_after)
-    matched_any = False
-    for axis in ("vertical", "horizontal"):
-        expected = recorded_scroll.get(axis)
-        if not _is_scroll_percent_number(expected):
-            continue
-        live_value = live_axes.get(axis)
-        if live_value is None:
-            return False
-        if abs(live_value - float(expected)) > _SCROLL_TOLERANCE_PERCENT:
-            return False
-        matched_any = True
-    return matched_any
+    if _is_scroll_percent_number(recorded_scroll) and "vertical" not in live_axes:
+        # Legacy float live sample.
+        legacy = _scroll_percent(live_after)
+        if legacy is not None:
+            live_axes = {**live_axes, "vertical": float(legacy)}
+    if _scroll_axes_match(expected, live_axes):
+        return True
+
+    pin = last_scroll_pin_xy()
+    if pin is None:
+        return False
+    if not set_scroll_percents(
+        cursor_xy=pin,
+        vertical=expected.get("vertical"),
+        horizontal=expected.get("horizontal"),
+    ):
+        return False
+    snapped = read_scroll_percents(cursor_xy=pin)
+    # Pass when live already sits on the discrete resting point of recorded.
+    if isinstance(snapped, dict) and _scroll_axes_match(
+        {axis: float(live_axes[axis]) for axis in expected if axis in live_axes},
+        snapped,
+    ):
+        return True
+    # Restore pre-probe position best-effort so a miss does not leave the pane moved.
+    set_scroll_percents(
+        cursor_xy=pin,
+        vertical=live_axes.get("vertical"),
+        horizontal=live_axes.get("horizontal"),
+    )
+    return False
+
+
+def canonicalize_scroll_percents(
+    *,
+    cursor_xy: tuple[int, int] | None,
+    scroll: dict[str, Any] | None,
+) -> dict[str, float]:
+    """Set ``scroll`` then return the stable UIA readback (discrete resting %).
+
+    Used while recording after-samples so window_verify stores a percent the
+    control can actually hold under SetScrollPercent.
+    """
+    if not isinstance(scroll, dict) or not scroll:
+        return {}
+    expected = _scroll_expected_axes(scroll)
+    if not expected:
+        return {}
+    point = cursor_xy if cursor_xy is not None else last_scroll_pin_xy()
+    if point is None:
+        return {axis: float(value) for axis, value in expected.items()}
+    set_scroll_percents(
+        cursor_xy=point,
+        vertical=expected.get("vertical"),
+        horizontal=expected.get("horizontal"),
+    )
+    landed = read_scroll_percents(cursor_xy=point)
+    if not landed:
+        return {axis: float(value) for axis, value in expected.items()}
+    # Keep only axes we asked for (read may add the other axis).
+    out: dict[str, float] = {}
+    for axis in expected:
+        if axis in landed:
+            out[axis] = float(landed[axis])
+        else:
+            out[axis] = float(expected[axis])
+    return out
 
 
 def _uia_get_pattern(element: ctypes.c_void_p, pattern_id: int) -> ctypes.c_void_p | None:
@@ -1627,12 +1771,17 @@ def set_scroll_percents(
 ) -> bool:
     """Set V/H scroll percents on the scrollable under the cursor (same find as read).
 
-    ``cursor_xy`` defaults to the current pointer. Returns True only when every
-    requested axis was set via ScrollPattern or RangeValue.
+    ``cursor_xy`` defaults to the last scrollbar drag pin, then the current
+    pointer. Returns True only when every requested axis was set via
+    ScrollPattern or RangeValue.
     """
     if vertical is None and horizontal is None:
         return False
-    point = cursor_xy if cursor_xy is not None else _cursor_xy()
+    point = (
+        cursor_xy
+        if cursor_xy is not None
+        else (last_scroll_pin_xy() or _cursor_xy())
+    )
     if point is None:
         return False
     from src.recorder.uia_thread import uia_call
@@ -1648,3 +1797,39 @@ def set_scroll_percents(
     except Exception:
         return False
     return bool(result)
+
+
+def _read_scroll_percents_impl(*, cursor_xy: tuple[int, int]) -> dict[str, float]:
+    """ElementFromPoint + parent walk; return axis percents (empty on failure)."""
+    fields = _read_uia_fields_impl(
+        cursor_xy=cursor_xy,
+        want_control=False,
+        want_focused=False,
+        want_scroll=True,
+    )
+    return _scroll_axis_percents(fields if isinstance(fields, dict) else None)
+
+
+def read_scroll_percents(
+    *,
+    cursor_xy: tuple[int, int] | None = None,
+) -> dict[str, float]:
+    """Read V/H ScrollPercent under ``cursor_xy`` (pin / pointer). Empty on failure."""
+    point = (
+        cursor_xy
+        if cursor_xy is not None
+        else (last_scroll_pin_xy() or _cursor_xy())
+    )
+    if point is None:
+        return {}
+    from src.recorder.uia_thread import uia_call
+
+    try:
+        result = uia_call(
+            _read_scroll_percents_impl,
+            cursor_xy=point,
+            timeout_s=2.5,
+        )
+    except Exception:
+        return {}
+    return result if isinstance(result, dict) else {}

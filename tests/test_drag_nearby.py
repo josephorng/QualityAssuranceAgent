@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -119,7 +120,6 @@ async def test_drag_pins_scrollbar_track_percent_to_start_scrollbar(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from cua_mcp import tool_module
-    from cua_mcp.scrollbar_arrows import point_from_scrollbar_percent
 
     monkeypatch.delenv(SMART_MODE_ENV, raising=False)
     scrollbar_bbox = {"x": 1886, "y": 268, "w": 15, "h": 231}
@@ -127,6 +127,7 @@ async def test_drag_pins_scrollbar_track_percent_to_start_scrollbar(
     # Live thumb sits mid-track, away from recorded 11% press point.
     live_thumb = (1893, 380)
     calls: list[tuple[str, list[str] | None]] = []
+    closed_loop: list[dict[str, Any]] = []
 
     async def fake_resolve(instruction: str, nearby_objects: list[str] | None = None, **_kwargs):
         calls.append((instruction, None if nearby_objects is None else list(nearby_objects)))
@@ -140,8 +141,22 @@ async def test_drag_pins_scrollbar_track_percent_to_start_scrollbar(
                 "track_percent": 11,
             }
         raise AssertionError(
-            "destination must not be independently resolved for track-percent drags"
+            "destination must not be independently resolved for ScrollPercent drags"
         )
+
+    def fake_closed_loop(x1, y1, **kwargs):
+        closed_loop.append({"x1": x1, "y1": y1, **kwargs})
+        return {
+            "x1": x1,
+            "y1": y1,
+            "x2": 1893,
+            "y2": 400,
+            "duration": kwargs.get("duration", 0.5),
+            "button": kwargs.get("button", "left"),
+            "scroll_percent_drag": True,
+            "end_percent": 100.0,
+            "settle_ok": True,
+        }
 
     monkeypatch.setattr(tool_module, "resolve_mouse_point", fake_resolve)
     monkeypatch.setattr(
@@ -161,13 +176,16 @@ async def test_drag_pins_scrollbar_track_percent_to_start_scrollbar(
         ),
     )
     monkeypatch.setattr(
+        tool_module.hand_tools,
+        "drag_scrollbar_to_scroll_percent",
+        fake_closed_loop,
+    )
+    monkeypatch.setattr(
         tool_module,
         "_drag_at_points",
-        lambda x1, y1, x2, y2, duration=0.5, button="left": {
-            "ok": True,
-            "action": "drag",
-            "args": {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "duration": duration, "button": button},
-        },
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError("geometry dragTo must not run for ScrollPercent scrollbar drag")
+        ),
     )
 
     result = await tool_module._drag(
@@ -178,18 +196,18 @@ async def test_drag_pins_scrollbar_track_percent_to_start_scrollbar(
         start_click_window={"hwnd": 42, "title": "t", "process_name": "p.exe"},
     )
 
-    expected_x2, expected_y2 = point_from_scrollbar_percent(bbox_tuple, 100)
     assert len(calls) == 1
-    assert result["args"]["x1"] == live_thumb[0]
-    assert result["args"]["y1"] == live_thumb[1]
-    assert result["args"]["x2"] == expected_x2
-    assert result["args"]["y2"] == expected_y2
+    assert len(closed_loop) == 1
+    assert closed_loop[0]["x1"] == live_thumb[0]
+    assert closed_loop[0]["y1"] == live_thumb[1]
+    assert closed_loop[0]["track_bbox"] == bbox_tuple
+    assert closed_loop[0]["start_percent"] == 11.0
+    assert closed_loop[0]["end_percent"] == 100.0
+    assert result["x1"] == live_thumb[0]
+    assert result["y1"] == live_thumb[1]
     assert result["start_target"]["start_point_source"] == "uia_thumb"
-    assert result["start_target"]["resolved_center"] == {
-        "x": live_thumb[0],
-        "y": live_thumb[1],
-    }
-    assert result["destination_target"]["track_percent"] == 100
+    assert result["destination_target"]["track_percent"] == 100.0
+    assert result["destination_target"]["scroll_percent_drag"] is True
     assert result["destination_target"]["target_bbox"] == scrollbar_bbox
 
 
@@ -198,11 +216,11 @@ async def test_drag_scrollbar_start_falls_back_to_track_percent_without_thumb(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from cua_mcp import tool_module
-    from cua_mcp.scrollbar_arrows import point_from_scrollbar_percent
 
     monkeypatch.delenv(SMART_MODE_ENV, raising=False)
     scrollbar_bbox = {"x": 100, "y": 100, "w": 16, "h": 400}
     bbox_tuple = (100, 100, 16, 400)
+    closed_loop: list[dict[str, Any]] = []
 
     async def fake_resolve(instruction: str, nearby_objects: list[str] | None = None, **_kwargs):
         if "12%" in instruction:
@@ -214,7 +232,21 @@ async def test_drag_scrollbar_start_falls_back_to_track_percent_without_thumb(
                 "target_bbox": dict(scrollbar_bbox),
                 "track_percent": 12,
             }
-        raise AssertionError("destination must be pinned")
+        raise AssertionError("destination must not resolve for ScrollPercent drag")
+
+    def fake_closed_loop(x1, y1, **kwargs):
+        closed_loop.append({"x1": x1, "y1": y1, **kwargs})
+        return {
+            "x1": x1,
+            "y1": y1,
+            "x2": 108,
+            "y2": 200,
+            "duration": 0.5,
+            "button": "left",
+            "scroll_percent_drag": True,
+            "end_percent": 47.0,
+            "settle_ok": True,
+        }
 
     monkeypatch.setattr(tool_module, "resolve_mouse_point", fake_resolve)
     monkeypatch.setattr(
@@ -232,13 +264,9 @@ async def test_drag_scrollbar_start_falls_back_to_track_percent_without_thumb(
         lambda *_a, **_k: None,
     )
     monkeypatch.setattr(
-        tool_module,
-        "_drag_at_points",
-        lambda x1, y1, x2, y2, duration=0.5, button="left": {
-            "ok": True,
-            "action": "drag",
-            "args": {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "duration": duration, "button": button},
-        },
+        tool_module.hand_tools,
+        "drag_scrollbar_to_scroll_percent",
+        fake_closed_loop,
     )
 
     result = await tool_module._drag(
@@ -246,12 +274,14 @@ async def test_drag_scrollbar_start_falls_back_to_track_percent_without_thumb(
         destination_instruction="47%處",
     )
 
-    expected_x2, expected_y2 = point_from_scrollbar_percent(bbox_tuple, 47)
-    assert result["args"]["x1"] == 108
-    assert result["args"]["y1"] == 148
-    assert result["args"]["x2"] == expected_x2
-    assert result["args"]["y2"] == expected_y2
+    assert len(closed_loop) == 1
+    assert closed_loop[0]["track_bbox"] == bbox_tuple
+    assert closed_loop[0]["start_percent"] == 12.0
+    assert closed_loop[0]["end_percent"] == 47.0
+    assert result["x1"] == 108
+    assert result["y1"] == 148
     assert result["start_target"]["start_point_source"] == "track_percent"
+    assert result["destination_target"]["scroll_percent_drag"] is True
 
 
 @pytest.mark.asyncio
@@ -373,19 +403,18 @@ async def test_drag_pin_consumes_end_repair_slot(
         lambda *_a, **_k: None,
     )
     monkeypatch.setattr(
-        tool_module,
-        "_drag_at_points",
-        lambda x1, y1, x2, y2, duration=0.5, button="left": {
-            "ok": True,
-            "action": "drag",
-            "args": {
-                "x1": x1,
-                "y1": y1,
-                "x2": x2,
-                "y2": y2,
-                "duration": duration,
-                "button": button,
-            },
+        tool_module.hand_tools,
+        "drag_scrollbar_to_scroll_percent",
+        lambda x1, y1, **kwargs: {
+            "x1": x1,
+            "y1": y1,
+            "x2": 1431,
+            "y2": 500,
+            "duration": 0.5,
+            "button": "left",
+            "scroll_percent_drag": True,
+            "end_percent": 44.0,
+            "settle_ok": True,
         },
     )
 
@@ -539,12 +568,12 @@ async def test_drag_scrollbar_start_uses_pixel_thumb_when_uia_misses(
     import numpy as np
 
     from cua_mcp import tool_module
-    from cua_mcp.scrollbar_arrows import point_from_scrollbar_percent
 
     monkeypatch.delenv(SMART_MODE_ENV, raising=False)
     scrollbar_bbox = {"x": 50, "y": 50, "w": 16, "h": 200}
     bbox_tuple = (50, 50, 16, 200)
     pixel_thumb = (58, 150)
+    closed_loop: list[dict[str, Any]] = []
 
     async def fake_resolve(instruction: str, nearby_objects: list[str] | None = None, **_kwargs):
         if "10%" in instruction:
@@ -556,7 +585,21 @@ async def test_drag_scrollbar_start_uses_pixel_thumb_when_uia_misses(
                 "target_bbox": dict(scrollbar_bbox),
                 "track_percent": 10,
             }
-        raise AssertionError("destination must be pinned")
+        raise AssertionError("destination must not resolve for ScrollPercent drag")
+
+    def fake_closed_loop(x1, y1, **kwargs):
+        closed_loop.append({"x1": x1, "y1": y1, **kwargs})
+        return {
+            "x1": x1,
+            "y1": y1,
+            "x2": 58,
+            "y2": 120,
+            "duration": 0.5,
+            "button": "left",
+            "scroll_percent_drag": True,
+            "end_percent": 60.0,
+            "settle_ok": True,
+        }
 
     monkeypatch.setattr(tool_module, "resolve_mouse_point", fake_resolve)
     monkeypatch.setattr(
@@ -579,13 +622,9 @@ async def test_drag_scrollbar_start_uses_pixel_thumb_when_uia_misses(
         lambda *_a, **_k: pixel_thumb,
     )
     monkeypatch.setattr(
-        tool_module,
-        "_drag_at_points",
-        lambda x1, y1, x2, y2, duration=0.5, button="left": {
-            "ok": True,
-            "action": "drag",
-            "args": {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "duration": duration, "button": button},
-        },
+        tool_module.hand_tools,
+        "drag_scrollbar_to_scroll_percent",
+        fake_closed_loop,
     )
 
     result = await tool_module._drag(
@@ -593,9 +632,12 @@ async def test_drag_scrollbar_start_uses_pixel_thumb_when_uia_misses(
         destination_instruction="60%處",
     )
 
-    expected_x2, expected_y2 = point_from_scrollbar_percent(bbox_tuple, 60)
-    assert result["args"]["x1"] == pixel_thumb[0]
-    assert result["args"]["y1"] == pixel_thumb[1]
-    assert result["args"]["x2"] == expected_x2
-    assert result["args"]["y2"] == expected_y2
+    assert len(closed_loop) == 1
+    assert closed_loop[0]["x1"] == pixel_thumb[0]
+    assert closed_loop[0]["y1"] == pixel_thumb[1]
+    assert closed_loop[0]["track_bbox"] == bbox_tuple
+    assert closed_loop[0]["end_percent"] == 60.0
+    assert result["x1"] == pixel_thumb[0]
+    assert result["y1"] == pixel_thumb[1]
     assert result["start_target"]["start_point_source"] == "pixel_thumb"
+    assert result["destination_target"]["scroll_percent_drag"] is True

@@ -361,6 +361,133 @@ def drag(
     }
 
 
+def _round_scroll_percent(value: float) -> float:
+    return round(float(value), 1)
+
+
+def _primary_scroll_axis(
+    live: dict[str, float],
+    *,
+    prefer_vertical: bool,
+) -> tuple[str, float] | None:
+    if prefer_vertical and "vertical" in live:
+        return "vertical", float(live["vertical"])
+    if "horizontal" in live:
+        return "horizontal", float(live["horizontal"])
+    if "vertical" in live:
+        return "vertical", float(live["vertical"])
+    return None
+
+
+def drag_scrollbar_to_scroll_percent(
+    x1: int,
+    y1: int,
+    *,
+    track_bbox: tuple[int, int, int, int],
+    start_percent: float,
+    end_percent: float,
+    pin_xy: tuple[int, int],
+    duration: float = 0.5,
+    button: str = "left",
+    max_steps: int = 24,
+) -> dict[str, Any]:
+    """Closed-loop thumb drag until live UIA ScrollPercent hits ``end_percent``.
+
+    Presses at ``(x1, y1)`` (live thumb), steps along the track toward the end
+    implied by start→end ScrollPercent, samples the pinned scrollable each
+    step, stops on hit/cross, then settles with ``SetScrollPercent``.
+    """
+    from cua_mcp.scrollbar_arrows import (
+        scrollbar_orientation,
+        scrollbar_track_end_point,
+    )
+    from src.recorder.verify_signals import (
+        read_scroll_percents,
+        remember_scroll_pin,
+        set_scroll_percents,
+    )
+
+    _notify_click_phase()
+    button = _normalize_button(button)
+    remember_scroll_pin(pin_xy)
+    target = _round_scroll_percent(end_percent)
+    start_goal = _round_scroll_percent(start_percent)
+    toward_lower = target < start_goal or (
+        target == start_goal and target <= 50.0
+    )
+    end_xy = scrollbar_track_end_point(
+        track_bbox,
+        toward_lower_percent=toward_lower,
+    )
+    prefer_vertical = scrollbar_orientation(track_bbox) == "vertical"
+
+    pyautogui.moveTo(int(x1), int(y1))
+    pyautogui.mouseDown(button=button)
+    samples: list[float] = []
+    stopped_x, stopped_y = int(x1), int(y1)
+    crossed = False
+    try:
+        live0 = read_scroll_percents(cursor_xy=pin_xy)
+        axis_live = _primary_scroll_axis(live0, prefer_vertical=prefer_vertical)
+        prev = _round_scroll_percent(axis_live[1]) if axis_live else None
+        if prev is not None:
+            samples.append(prev)
+            if prev == target:
+                crossed = True
+        steps = max(1, int(max_steps))
+        step_duration = max(0.0, float(duration)) / float(steps)
+        for step_i in range(1, steps + 1):
+            if crossed:
+                break
+            t = step_i / float(steps)
+            nx = int(round(x1 + (end_xy[0] - x1) * t))
+            ny = int(round(y1 + (end_xy[1] - y1) * t))
+            pyautogui.moveTo(nx, ny, duration=step_duration)
+            stopped_x, stopped_y = nx, ny
+            live = read_scroll_percents(cursor_xy=pin_xy)
+            axis_live = _primary_scroll_axis(live, prefer_vertical=prefer_vertical)
+            if axis_live is None:
+                continue
+            cur = _round_scroll_percent(axis_live[1])
+            samples.append(cur)
+            if cur == target:
+                crossed = True
+                break
+            if prev is not None:
+                # Crossed the target between samples.
+                if (prev < target <= cur) or (prev > target >= cur):
+                    crossed = True
+                    break
+            prev = cur
+    finally:
+        pyautogui.mouseUp(button=button)
+
+    settle_ok = bool(
+        set_scroll_percents(
+            cursor_xy=pin_xy,
+            vertical=target if prefer_vertical else None,
+            horizontal=None if prefer_vertical else target,
+        )
+    )
+    live_after = read_scroll_percents(cursor_xy=pin_xy)
+    return {
+        "x1": int(x1),
+        "y1": int(y1),
+        "x2": stopped_x,
+        "y2": stopped_y,
+        "duration": float(duration),
+        "button": button,
+        "scroll_percent_drag": True,
+        "start_percent": start_goal,
+        "end_percent": target,
+        "samples": samples,
+        "crossed": crossed,
+        "settle_ok": settle_ok,
+        "live_after": live_after,
+        "pin_xy": {"x": int(pin_xy[0]), "y": int(pin_xy[1])},
+    }
+
+
 def screenshot_to_file(path: str | None = None) -> dict[str, Any]:
     """Capture the active Eye monitor; saves PNG to path or a temp file."""
     if not path:

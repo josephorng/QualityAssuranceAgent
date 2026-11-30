@@ -300,3 +300,19 @@ def test_parse_mouse_target_instruction_track_percent() -> None:
     assert dx == 0
     assert dy == 0
     assert track_percent == 60
+
+
+def test_parse_mouse_target_scroll_percent_decimal() -> None:
+    from cua_mcp.instruction_offset import (
+        extract_scrollbar_drag_scroll_percents,
+        extract_track_percent,
+    )
+
+    assert extract_track_percent("滾動條的22.2%處") == 22.2
+    assert extract_scrollbar_drag_scroll_percents(
+        "（UIA）從滾動條的77.8%處拖到22.2%處"
+    ) == (77.8, 22.2)
+    _, _, _, _, _, track_percent = _parse_mouse_target_regex(
+        "從滾動條的77.8%處拖到22.2%處"
+    )
+    assert track_percent == 22.2

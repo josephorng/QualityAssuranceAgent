@@ -1076,17 +1076,32 @@ def scrollbar_axis_percent(
 
 def point_from_scrollbar_percent(
     bbox: tuple[int, int, int, int] | list[int],
-    percent: int,
+    percent: float | int,
 ) -> tuple[int, int]:
     """Map a 0–100 track percent to a pixel on the scrollbar (cross-axis center)."""
     bx, by, bw, bh = (int(v) for v in bbox[:4])
-    pct = max(0, min(100, int(percent)))
+    pct = max(0.0, min(100.0, float(percent)))
     if scrollbar_orientation((bx, by, bw, bh)) == "vertical":
         # Use inclusive end so 100% lands on the last pixel of the track.
-        y = by + int(round(pct / 100 * max(0, bh - 1)))
+        y = by + int(round(pct / 100.0 * max(0, bh - 1)))
         return bx + bw // 2, y
-    x = bx + int(round(pct / 100 * max(0, bw - 1)))
+    x = bx + int(round(pct / 100.0 * max(0, bw - 1)))
     return x, by + bh // 2
+
+
+def scrollbar_track_end_point(
+    bbox: tuple[int, int, int, int] | list[int],
+    *,
+    toward_lower_percent: bool,
+) -> tuple[int, int]:
+    """Pixel at the track end used when searching toward lower/higher ScrollPercent.
+
+    For a vertical bar, lower ScrollPercent is toward the top of the track.
+    """
+    return point_from_scrollbar_percent(
+        bbox,
+        0 if toward_lower_percent else 100,
+    )
 
 
 # Pixel-thumb: inset ends by ~cross thickness (arrow caps) and trim cross borders.

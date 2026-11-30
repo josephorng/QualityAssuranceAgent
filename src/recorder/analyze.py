@@ -670,11 +670,29 @@ def instruction_for_scroll(
 def instruction_for_drag(
     vision: dict[str, Any],
     destination: dict[str, Any],
+    *,
+    signals_before: dict[str, Any] | None = None,
+    signals_after: dict[str, Any] | None = None,
 ) -> str | None:
-    """Build a hub-script drag line from nearest OCR/YOLO candidates."""
+    """Build a hub-script drag line from nearest OCR/YOLO candidates.
+
+    When both ends are scrollbar track hits and UIA before/after scroll
+    signals changed, the Chinese ``%`` tokens are UIA ScrollPercent (same
+    metric as ``window_verify``), not track-geometry percents.
+    """
     start_track = scrollbar_track_percent_phrase(vision)
     end_track = scrollbar_track_percent_phrase(destination)
     if start_track and end_track:
+        from src.recorder.verify_signals import (
+            scrollbar_drag_scroll_percent_instruction,
+        )
+
+        scroll_phrase = scrollbar_drag_scroll_percent_instruction(
+            signals_before,
+            signals_after,
+        )
+        if scroll_phrase:
+            return scroll_phrase
         # Bare 滾動條 + 的N%處 → M%處; content labels go in nearby (...).
         end_percent = end_track[1:] if end_track.startswith("的") else end_track
         return f"從滾動條{start_track}拖到{end_percent}"
@@ -713,6 +731,37 @@ def instruction_for_drag(
         f"從{_anchor_with_drag_offset(source_anchor, source_offset)}"
         f"拖到{_anchor_with_drag_offset(dest_anchor, dest_offset)}"
     )
+
+
+def _event_signal_samples(
+    run_dir: Path | None,
+    event: RecordedEvent,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Load before/after signal dicts from the event or ``signals/`` sidecars."""
+    before: dict[str, Any] | None = None
+    after: dict[str, Any] | None = None
+    debug = event.window_snapshot_debug
+    if isinstance(debug, dict):
+        raw_b = debug.get("signals_before")
+        raw_a = debug.get("signals_after")
+        if isinstance(raw_b, dict):
+            before = raw_b
+        if isinstance(raw_a, dict):
+            after = raw_a
+    if run_dir is not None and (before is None or after is None):
+        from src.recorder.models import hydrate_window_snapshot_debug
+
+        hydrated = hydrate_window_snapshot_debug(
+            Path(run_dir),
+            int(event.index),
+            debug if isinstance(debug, dict) else {},
+        )
+        if isinstance(hydrated, dict):
+            if before is None and isinstance(hydrated.get("signals_before"), dict):
+                before = hydrated["signals_before"]
+            if after is None and isinstance(hydrated.get("signals_after"), dict):
+                after = hydrated["signals_after"]
+    return before, after
 
 
 def _format_hold_duration_label(duration_seconds: float | None) -> str:
@@ -864,6 +913,9 @@ def rebuild_pointer_instruction(
     include_nearby: bool = True,
     use_char_target: bool = False,
     promote_primary: bool = True,
+    run_dir: Path | None = None,
+    signals_before: dict[str, Any] | None = None,
+    signals_after: dict[str, Any] | None = None,
 ) -> str | None:
     """Rebuild a hub-script pointer instruction from ranked vision candidates.
 
@@ -878,7 +930,16 @@ def rebuild_pointer_instruction(
     dest = destination if isinstance(destination, dict) else {}
 
     if event.kind == "drag":
-        base = instruction_for_drag(vision, dest)
+        before = signals_before
+        after = signals_after
+        if before is None and after is None:
+            before, after = _event_signal_samples(run_dir, event)
+        base = instruction_for_drag(
+            vision,
+            dest,
+            signals_before=before,
+            signals_after=after,
+        )
         if base is None:
             return None
         if include_nearby:
@@ -999,7 +1060,13 @@ async def analyze_event_to_cache(
 
     destination = vision.get("destination") if isinstance(vision.get("destination"), dict) else {}
     if event.kind == "drag":
-        drag_instruction = instruction_for_drag(vision, destination)
+        signals_before, signals_after = _event_signal_samples(run_dir, event)
+        drag_instruction = instruction_for_drag(
+            vision,
+            destination,
+            signals_before=signals_before,
+            signals_after=signals_after,
+        )
         if drag_instruction is not None:
             return _instruction_result(drag_instruction, event, vision, destination)
 
@@ -1035,6 +1102,7 @@ async def analyze_event_to_cache(
         vision,
         destination if destination else None,
         include_nearby=True,
+        run_dir=run_dir,
     )
     if isinstance(rebuilt, str) and rebuilt.strip():
         if log_info is not None:

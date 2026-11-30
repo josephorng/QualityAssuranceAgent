@@ -284,4 +284,4 @@ async def test_retry_set_recorded_scroll_passes_axes(monkeypatch) -> None:
     )
 
     assert ok is True
-    assert calls == [{"vertical": 0.0, "horizontal": 12.5}]
+    assert calls == [{"cursor_xy": None, "vertical": 0.0, "horizontal": 12.5}]

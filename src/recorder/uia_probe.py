@@ -799,6 +799,42 @@ def efp_payload_screen_bbox_xywh(
     return (sx, sy, sw, sh)
 
 
+# Explorer folder Items View list host Names (localized + English).
+# Kept out of usable labeled leaves so icon clicks still force point-child
+# drill onto list_items; empty-background clicks reopen the hub after drill
+# via :func:`efp_payload_opens_uia_hub` when ``efp_host`` is stamped.
+_EXPLORER_ITEMS_VIEW_LIST_LABELS = frozenset(
+    {
+        "項目檢視",
+        "items view",
+    }
+)
+
+
+def efp_payload_is_explorer_items_view_list(
+    payload: dict[str, Any] | None,
+) -> bool:
+    """True when EFP names Explorer's Items View ``list`` host.
+
+    Raw ``control_type=list`` must not open the hub before point-child drill
+    (icon clicks need the ``list_item``). Empty-background clicks keep this
+    leaf after a failed promote and stamp ``efp_host`` so analysis can reopen.
+    """
+    if not isinstance(payload, dict):
+        return False
+    if str(payload.get("control_type") or "").strip() != "list":
+        return False
+    label = resolve_usable_uia_probe_label(
+        name=str(payload.get("name") or "").strip(),
+        value=str(payload.get("value") or "").strip(),
+    )
+    if not label or is_uia_desktop_root_name(label):
+        return False
+    return canonicalize_uia_shell_status_label(label).casefold() in (
+        _EXPLORER_ITEMS_VIEW_LIST_LABELS
+    )
+
+
 def efp_payload_is_usable_labeled_leaf(payload: dict[str, Any] | None) -> bool:
     """True when idle/press EFP alone is a usable labeled UIA leaf.
 
@@ -806,8 +842,9 @@ def efp_payload_is_usable_labeled_leaf(payload: dict[str, Any] | None) -> bool:
     untyped Name|Value leaves (some UltraTree peers omit ControlType) that
     analysis injects as ``uia_efp`` peers. Rejects weak hubs, shell Desktop
     root names (``桌面`` / ``Desktop`` — forces point-child drill onto icon
-    list_items), and WinForms ``Position`` thumbs (those open the UIA hub as
-    scrollbars via :func:`efp_payload_opens_uia_hub`).
+    list_items), Explorer Items View ``list`` hosts (same drill force), and
+    WinForms ``Position`` thumbs (those open the UIA hub as scrollbars via
+    :func:`efp_payload_opens_uia_hub`).
     """
     if not isinstance(payload, dict):
         return False
@@ -841,6 +878,10 @@ def efp_payload_opens_uia_hub(payload: dict[str, Any] | None) -> bool:
     structural scrollbar part (leaf ``thumb``/``scrollbar`` or ScrollBar
     parent) with a screen bbox. Legacy WinForms Name ``Position`` without
     typed leaf/parents still opens when bbox is present.
+
+    Explorer Items View ``list`` alone stays closed (forces icon child drill).
+    After a failed promote, recording stamps ``efp_host`` on that list leaf so
+    empty-background clicks can open the hub without re-recording as untyped.
     """
     if efp_payload_is_usable_labeled_leaf(payload):
         return True
@@ -851,8 +892,15 @@ def efp_payload_opens_uia_hub(payload: dict[str, Any] | None) -> bool:
     if efp_payload_is_scrollbar_part(payload):
         return True
     # Legacy WinForms: Name=Position, often no control_type / parents.
-    return is_winforms_scrollbar_thumb_efp_name(
+    if is_winforms_scrollbar_thumb_efp_name(
         str(payload.get("name") or "").strip()
+    ):
+        return True
+    # Empty-background Items View: drill already ran (``efp_host`` present).
+    return (
+        isinstance(payload.get("efp_host"), dict)
+        and bool(payload.get("efp_host"))
+        and efp_payload_is_explorer_items_view_list(payload)
     )
 
 
@@ -2330,6 +2378,10 @@ def _element_from_point_name_value_impl(x: int, y: int) -> dict[str, Any]:
                 _com_release(element)
                 element = promoted
                 _apply_efp_leaf_fields(out, element, automation)
+            elif host and efp_payload_is_explorer_items_view_list(out):
+                # No list_item under the point (empty folder background).
+                # Keep ``efp_host`` so opens_uia_hub can reopen this list leaf.
+                out["efp_host"] = host
         return out
     except Exception:
         return out

@@ -4267,6 +4267,13 @@ class RecordingSession:
         tuple[tuple[str, int, tuple[int, int]] | None, tuple[WindowInfo, ...] | None] | None,
         tuple[str, int, tuple[int, int]] | None,
     ]:
+        """Clear pending right-button gesture state.
+
+        ``discard_capture=False`` (flush → emit) only drops mouse-down coords so
+        a second mouse-up cannot flush again. Keep ``press_seq`` and the per-press
+        maps (captures / EFP / click_window / signals) plus pending screenshot
+        fallbacks for ``emit_right_gesture`` — same contract as left-click emit.
+        """
         seq = self._right_press_seq
         stale = self._right_press_captures.pop(seq, None) if discard_capture else None
         if discard_capture:
@@ -4275,6 +4282,9 @@ class RecordingSession:
         self._pending_right_down_at = None
         self._pending_right_timestamp_utc = None
         self._pending_right_modifiers = None
+        if not discard_capture:
+            # Emit worker still owns press maps + pending fallbacks.
+            return None, None
         pending_shot = self._pending_right_screenshot
         self._pending_right_screenshot = None
         self._pending_right_windows_before = None
@@ -4499,7 +4509,7 @@ class RecordingSession:
             action_monotonic = self._pending_right_down_at or time.monotonic()
             press_windows = self._pending_right_windows_before
             press_signals = self._pending_right_signals_before
-            # Keep press_seq + capture dict entry for the emit worker.
+            # Keep press_seq + capture/EFP maps for the emit worker (mirrors left).
             self._clear_pending_right_gesture_locked(discard_capture=False)
         self._claim_after_owner(right_index)
         shared_mon, shared_off = self._monitor_fields_at_point(x, y)

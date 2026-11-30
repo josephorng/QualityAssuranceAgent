@@ -1509,20 +1509,25 @@ def test_efp_payload_opens_uia_hub() -> None:
         {"name": "CoreInput", "control_type": "button", "bbox": [1, 1, 10, 10]}
     )
     # Explorer Items View List host must not open hub (forces child drill).
-    assert not efp_payload_opens_uia_hub(
+    items_view_list = {
+        "name": "項目檢視",
+        "value": "",
+        "control_type": "list",
+        "bbox": [339, 128, 1101, 876],
+    }
+    assert not efp_payload_opens_uia_hub(items_view_list)
+    assert not efp_payload_is_usable_labeled_leaf(items_view_list)
+    # After failed point-child promote, recording stamps efp_host so empty
+    # background clicks can reopen the Items View list as the UIA hub.
+    assert efp_payload_opens_uia_hub(
         {
-            "name": "項目檢視",
-            "value": "",
-            "control_type": "list",
-            "bbox": [339, 128, 1101, 876],
-        }
-    )
-    assert not efp_payload_is_usable_labeled_leaf(
-        {
-            "name": "項目檢視",
-            "value": "",
-            "control_type": "list",
-            "bbox": [339, 128, 1101, 876],
+            **items_view_list,
+            "efp_host": {
+                "name": "項目檢視",
+                "value": "",
+                "control_type": "list",
+                "bbox": [339, 128, 1101, 876],
+            },
         }
     )
     # Shell Desktop root (event_001 shape: empty control_type + full desktop

@@ -357,3 +357,62 @@ def test_worker_pending_right_press_idle_fallback(tmp_path: Path) -> None:
     recorded = session._right_press_efp[1]
     assert recorded is not None
     assert recorded["name"] == "貼上"
+
+
+def test_flush_pending_right_preserves_efp_for_emit(tmp_path: Path) -> None:
+    """Right-click flush must not wipe press EFP before emit attaches it."""
+    session = RecordingSession(runs_root=tmp_path)
+    session._run_dir = tmp_path
+    efp = {
+        "name": "項目檢視",
+        "value": "",
+        "bbox": [339, 128, 1101, 876],
+        "parents": [{"control_type": "input", "name": "Shell 資料夾檢視"}],
+        "element_from_point_s": 0.03,
+    }
+    session._right_press_seq = 2
+    session._pending_right_coords = (673, 248)
+    session._pending_right_down_at = 0.0
+    session._pending_right_timestamp_utc = "2026-11-27T09:01:02+00:00"
+    session._right_press_captures[2] = (
+        ("_pending_right_capture_2.jpeg", 2, (0, 0)),
+        None,
+    )
+    session._right_press_efp[2] = dict(efp)
+    session._right_press_efp_idle[2] = dict(efp)
+    session._right_press_signals[2] = {"focused": {"name": "項目檢視"}}
+
+    with (
+        patch.object(session, "_recover_missed_text_before_flush"),
+        patch.object(session, "_flush_pending_text_input"),
+        patch.object(session, "_claim_after_owner"),
+        patch.object(session, "_monitor_fields_at_point", return_value=(2, (0, 0))),
+        patch.object(session, "_remember_pointer_cursor"),
+        patch.object(session, "_enqueue") as enqueue,
+    ):
+        session._flush_pending_right(673, 248, kind="right_click")
+
+    assert session._right_press_efp.get(2) is not None
+    assert session._right_press_efp[2]["name"] == "項目檢視"
+    assert session._right_press_efp_idle.get(2) is not None
+    assert session._right_press_signals.get(2) is not None
+    assert session._pending_right_coords is None
+    enqueue.assert_called_once()
+    job = enqueue.call_args.args[0]
+    assert isinstance(job, _DeferredCaptureJob)
+    assert job.action == "emit_right_gesture"
+    assert job.press_seq == 2
+    assert job.event_index == 1
+
+    with patch(
+        "src.recorder.capture._finalize_screenshot",
+        return_value=("screenshots/event_001.jpeg", 2, (0, 0)),
+    ):
+        session._worker_emit_right_gesture(job)
+
+    assert session._right_press_efp.get(2) is None
+    assert len(session._events) == 1
+    recorded = session._events[0].element_from_point
+    assert isinstance(recorded, dict)
+    assert recorded["name"] == "項目檢視"
+    assert recorded.get("parents")

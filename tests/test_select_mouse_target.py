@@ -8332,10 +8332,12 @@ async def test_uia_hit_with_fallback_ambiguous_keeps_uia_center(
         frame = np.zeros((80, 160, 3), dtype=np.uint8)
         return [1], ["shot.png"], [(1, frame)], [], timing
 
-    def fake_finish_deferred(pendings, *, timing_base):
+    def fake_finish_deferred(pendings, *, timing_base, vision_path=None):
         deferred_calls.append("finish_deferred")
         timing = dict(timing_base)
         timing["ocr_s"] = 0.02
+        if vision_path is not None:
+            timing["vision_path"] = vision_path
         return [icon_a, icon_b], timing
 
     monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
@@ -9447,10 +9449,12 @@ async def test_uia_hit_with_fallback_multiple_texts_finishes_ocr(
         frame = np.zeros((80, 200, 3), dtype=np.uint8)
         return [1], ["shot.png"], [(1, frame)], [], timing
 
-    def fake_finish_deferred(pendings, *, timing_base):
+    def fake_finish_deferred(pendings, *, timing_base, vision_path=None):
         deferred_calls.append("finish_deferred")
         timing = dict(timing_base)
         timing["ocr_s"] = 0.02
+        if vision_path is not None:
+            timing["vision_path"] = vision_path
         return [cancel_text, other_text], timing
 
     monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)

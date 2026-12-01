@@ -4547,14 +4547,19 @@ def _finish_deferred_ocr_pendings(
     pendings: list[_MouseOcrPending],
     *,
     timing_base: dict[str, Any],
+    vision_path: str | None = None,
 ) -> tuple[list[UiDetection], dict[str, Any]]:
     """Complete deferred leftover OCR for each monitor and merge timing.
 
     Finish-pass timings replace the deferred pre-OCR vision phase values
     (they already include YOLO/UIA from the pending snapshot).
+
+    ``vision_path`` keeps the amber badge honest during OCR: pass a ``uia_*``
+    token for UIA-internal deferred OCR (subtarget), or ``yolo_ocr`` when this
+    finish is the committed YOLO+OCR fallback.
     """
     if pendings:
-        _notify_replay_phase("選取 · OCR")
+        _notify_replay_phase("選取 · OCR", vision_path=vision_path)
     all_detections: list[UiDetection] = []
     merged_vision: dict[str, Any] = {
         "yolo_s": 0.0,
@@ -8429,6 +8434,7 @@ async def _find_mouse_point_attempt(
                             _finish_deferred_ocr_pendings,
                             deferred_pendings,
                             timing_base=vision_timing,
+                            vision_path="uia_yolo_subtarget",
                         )
                         capture_s = float(vision_timing.get("capture_s", 0.0))
                         vision_timing["vision_path"] = "uia_yolo_subtarget"
@@ -8591,10 +8597,13 @@ async def _find_mouse_point_attempt(
         # Defer leftover OCR only when a UIA soft-select might skip it.
         # （YOLO+OCR）never commits via UIA, so OCR must run during capture
         # (and overlaps the parallel UIA replay-repair walk when present).
+        # While deferring for a possible UIA hit, keep the amber path on UIA —
+        # only paint YOLO+OCR once this branch is the committed fallback.
         defer_ocr = bool(allow_uia_select)
+        live_vision_path = "uia" if defer_ocr else "yolo_ocr"
         _notify_replay_phase(
             "選取 · YOLO" if defer_ocr else "選取 · OCR",
-            vision_path="yolo_ocr",
+            vision_path=live_vision_path,
         )
         if grabbed_frames:
             vision = await asyncio.to_thread(
@@ -8626,12 +8635,12 @@ async def _find_mouse_point_attempt(
         _note_capture(captured)
         capture_s = float(vision_timing.get("capture_s", 0.0))
         if grabbed_frames:
-            vision_timing["vision_path"] = "yolo_ocr"
-            _notify_replay_vision_path("yolo_ocr")
+            vision_timing["vision_path"] = live_vision_path
+            _notify_replay_vision_path(live_vision_path)
             ocr_pendings = []
         else:
-            vision_timing["vision_path"] = "yolo_ocr"
-            _notify_replay_vision_path("yolo_ocr")
+            vision_timing["vision_path"] = live_vision_path
+            _notify_replay_vision_path(live_vision_path)
             ocr_pending_raw = vision_timing.pop("_ocr_pending", None)
             ocr_pendings = (
                 list(ocr_pending_raw)
@@ -8689,8 +8698,11 @@ async def _find_mouse_point_attempt(
                 _finish_deferred_ocr_pendings,
                 ocr_pendings,
                 timing_base=vision_timing,
+                vision_path="yolo_ocr",
             )
             capture_s = float(vision_timing.get("capture_s", 0.0))
+            vision_timing["vision_path"] = "yolo_ocr"
+            _notify_replay_vision_path("yolo_ocr")
             _write_yolo_ocr_sidecars(
                 captured, image_paths, detections, vision_timing
             )
@@ -8700,8 +8712,8 @@ async def _find_mouse_point_attempt(
                     + _format_ui_candidates_text(detections, include_geometry=True)
                 )
         else:
-            # Soft-select recovered UIA after the YOLO/OCR capture branch had
-            # already painted YOLO+OCR on the amber badge — flip back.
+            # Soft-select recovered UIA; leftover OCR is skipped. Path stayed UIA
+            # during the deferred YOLO capture — keep / reaffirm it here.
             vision_timing["uia_first_hit"] = True
             vision_timing["vision_path"] = "uia"
             vision_timing.pop("uia_first_pending", None)
@@ -8710,12 +8722,15 @@ async def _find_mouse_point_attempt(
             _log_info("move_mouse uia_first=hit; skipping leftover OCR")
     elif ocr_pendings and not detections:
         # Should not happen (pending implies partial candidates), but finish anyway.
+        pending_path = "uia" if allow_uia_select else "yolo_ocr"
         detections, vision_timing = await asyncio.to_thread(
             _finish_deferred_ocr_pendings,
             ocr_pendings,
             timing_base=vision_timing,
+            vision_path=pending_path,
         )
         capture_s = float(vision_timing.get("capture_s", 0.0))
+        vision_timing["vision_path"] = pending_path
         ocr_pendings = []
     elif ocr_pendings and not allow_uia_select:
         # Safety net: （YOLO+OCR）normally runs OCR during capture (defer_ocr=
@@ -8724,8 +8739,10 @@ async def _find_mouse_point_attempt(
             _finish_deferred_ocr_pendings,
             ocr_pendings,
             timing_base=vision_timing,
+            vision_path="yolo_ocr",
         )
         capture_s = float(vision_timing.get("capture_s", 0.0))
+        vision_timing["vision_path"] = "yolo_ocr"
         ocr_pendings = []
         _write_yolo_ocr_sidecars(
             captured, image_paths, detections, vision_timing
@@ -8744,8 +8761,10 @@ async def _find_mouse_point_attempt(
                 _finish_deferred_ocr_pendings,
                 ocr_pendings,
                 timing_base=vision_timing,
+                vision_path="yolo_ocr",
             )
             capture_s = float(vision_timing.get("capture_s", 0.0))
+            vision_timing["vision_path"] = "yolo_ocr"
             ocr_pendings = []
         assert repair_request is not None
         # Empty labeled pools: repair chooses via ElementFromPoint + OCR confirm.

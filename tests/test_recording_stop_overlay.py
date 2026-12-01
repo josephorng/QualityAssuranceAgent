@@ -54,6 +54,46 @@ def test_notify_replay_phase_publishes_vision_path(monkeypatch) -> None:
     assert paths == ["UIA", "YOLO+OCR"]
 
 
+def test_finish_deferred_ocr_keeps_uia_path_on_amber_badge(monkeypatch) -> None:
+    """UIA-internal deferred OCR must keep the amber path on UIA, not YOLO+OCR."""
+    from cua_mcp.select_mouse_target import _finish_deferred_ocr_pendings
+
+    phases: list[str] = []
+    paths: list[str] = []
+    monkeypatch.setattr(
+        "cua_mcp.select_mouse_target.notify_step_progress",
+        phases.append,
+    )
+    monkeypatch.setattr(
+        "cua_mcp.select_mouse_target.notify_step_vision_path",
+        paths.append,
+    )
+    monkeypatch.setattr(
+        "cua_mcp.select_mouse_target._finish_mouse_ocr_pending",
+        lambda *_a, **_k: [],
+    )
+
+    class _Pending:
+        coord_offset = (0, 0)
+        ocr_cache_key = 1
+
+    _finish_deferred_ocr_pendings(
+        [_Pending()],  # type: ignore[list-item]
+        timing_base={"capture_s": 0.1},
+        vision_path="uia_yolo_subtarget",
+    )
+    assert phases == ["選取 · OCR"]
+    assert paths == ["UIA"]
+
+    _finish_deferred_ocr_pendings(
+        [_Pending()],  # type: ignore[list-item]
+        timing_base={"capture_s": 0.1},
+        vision_path="yolo_ocr",
+    )
+    assert phases[-1] == "選取 · OCR"
+    assert paths[-1] == "YOLO+OCR"
+
+
 
 def test_replay_overlay_uses_the_same_top_edge(monkeypatch) -> None:
     monitors = [

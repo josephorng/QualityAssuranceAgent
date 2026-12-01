@@ -2144,6 +2144,12 @@ def test_write_recording_html_renders_events_and_instructions(tmp_path: Path) ->
     assert html.index('class="instruction-badges"') < html.index(
         'class="instruction-title"'
     )
+    assert html.index('class="instruction-summary-text"') < html.index(
+        'class="instruction-number"'
+    )
+    assert html.index('class="instruction-number"') < html.index(
+        'class="instruction-title"'
+    )
     assert "游標" in html
 
 

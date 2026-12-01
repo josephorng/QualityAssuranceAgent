@@ -126,11 +126,15 @@ h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
 .instruction-group > summary .instruction-summary-top {
   display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .55rem;
 }
+.instruction-group > summary .instruction-summary-line {
+  display: flex; align-items: flex-start; gap: .45rem; min-width: 0;
+}
 .instruction-group > summary .instruction-number {
   flex: 0 0 auto; color: #57606a; font-variant-numeric: tabular-nums;
+  line-height: 1.4;
 }
 .instruction-group > summary .instruction-title {
-  display: block; min-width: 0; line-height: 1.4; word-break: break-word;
+  flex: 1 1 auto; min-width: 0; line-height: 1.4; word-break: break-word;
 }
 .instruction-group > summary .instruction-summary-text {
   display: flex; flex-direction: column; gap: .2rem; min-width: 0;
@@ -5212,12 +5216,14 @@ def _render_instruction_summary_html(
         '<div class="instruction-summary-main">'
         '<div class="instruction-summary-top">'
         f"{controls}"
-        f'<span class="instruction-number">{step_label}</span>'
         f"{badges_html}"
         f"{actions_html}"
         "</div>"
         '<span class="instruction-summary-text">'
+        '<span class="instruction-summary-line">'
+        f'<span class="instruction-number">{step_label}</span>'
         f'<span class="instruction-title">{title}</span>'
+        "</span>"
         f"{text_extra}"
         "</span>"
         "</div>"

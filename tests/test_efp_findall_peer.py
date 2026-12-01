@@ -429,6 +429,93 @@ def test_efp_position_parent_bbox_wins_over_covering_yolo() -> None:
     assert timing.get("efp_peer_bbox_source") == "scrollbar_parent"
 
 
+def test_efp_scrollbar_off_track_release_uses_forced_press_bar() -> None:
+    """Drag-release past the track still injects the press bar when forced."""
+    parent = (1734, 455, 17, 384)
+    # 28px right of the vertical bar (same shape as recording event_002 end).
+    release_x, release_y = 1779, 620
+    payload = {
+        "name": "Page up",
+        "value": "",
+        "control_type": "button",
+        "bbox": [1735, 473, 15, 142],
+        "parents": [
+            {
+                "control_type": "scrollbar",
+                "name": "Vertical scrollbar",
+                "bbox": list(parent),
+            }
+        ],
+    }
+    assert (
+        _efp_peer_detection_from_payload(
+            payload,
+            monitor_offset=(0, 0),
+            local_x=release_x,
+            local_y=release_y,
+            existing=[],
+        )
+        is None
+    )
+    timing: dict = {}
+    peer = _efp_peer_detection_from_payload(
+        payload,
+        monitor_offset=(0, 0),
+        local_x=release_x,
+        local_y=release_y,
+        existing=[],
+        timing_out=timing,
+        forced_scrollbar_bbox=parent,
+    )
+    assert peer is not None
+    assert peer.bbox == parent
+    assert peer.source == "uia_efp"
+    assert timing.get("efp_peer_bbox_source") == "forced_press_scrollbar"
+
+
+def test_efp_scrollbar_off_track_horizontal_release_uses_forced_press_bar() -> None:
+    """Horizontal drag release slightly above the track snaps via forced bar."""
+    parent = (222, 839, 1512, 17)
+    release_x, release_y = 1108, 827
+    payload = {
+        "name": "Position",
+        "value": "",
+        "control_type": "thumb",
+        "bbox": [240, 840, 785, 15],
+        "parents": [
+            {
+                "control_type": "scrollbar",
+                "name": "Horizontal scrollbar",
+                "bbox": list(parent),
+            }
+        ],
+    }
+    assert (
+        _efp_peer_detection_from_payload(
+            payload,
+            monitor_offset=(0, 0),
+            local_x=release_x,
+            local_y=release_y,
+            existing=[],
+        )
+        is None
+    )
+    timing: dict = {}
+    peer = _efp_peer_detection_from_payload(
+        payload,
+        monitor_offset=(0, 0),
+        local_x=release_x,
+        local_y=release_y,
+        existing=[],
+        timing_out=timing,
+        forced_scrollbar_bbox=parent,
+    )
+    assert peer is not None
+    assert peer.bbox == parent
+    assert peer.source == "uia_efp"
+    assert timing.get("efp_peer_bbox_source") == "forced_press_scrollbar"
+
+
 def test_efp_peer_dedupes_matching_findall_label() -> None:
     existing = [
         _detection_from_bbox(

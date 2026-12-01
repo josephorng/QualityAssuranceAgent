@@ -4523,7 +4523,6 @@ def _detect_recording_mouse_targets(
         live_input_hwnd,
         live_input_monitor_offset,
         live_input_window_screen_xywh,
-        forced_scrollbar_bbox,
     )
     vision_timing: dict[str, Any] = timing_out if timing_out is not None else {}
     ocr_timing: dict[str, Any] = {}
@@ -4580,6 +4579,9 @@ def _detect_recording_mouse_targets(
             existing=list(detections) if scrollbar_leaf else [],
             focused_element=focused_element,
             timing_out=vision_timing,
+            # Drag-release analysis passes the press bar so slight off-track
+            # drops stay UIA (click/start leaves this None → strict inside).
+            forced_scrollbar_bbox=forced_scrollbar_bbox,
         )
 
     if efp_peer is not None:
@@ -4932,6 +4934,7 @@ def _efp_peer_detection_from_payload(
     existing: list[UiDetection],
     focused_element: dict[str, Any] | None = None,
     timing_out: dict[str, Any] | None = None,
+    forced_scrollbar_bbox: tuple[int, int, int, int] | None = None,
 ) -> UiDetection | None:
     """Build a FindAll-shaped UIA peer from stored press-time EFP.
 
@@ -4943,7 +4946,10 @@ def _efp_peer_detection_from_payload(
     - structural scrollbar part (leaf ``thumb``/``scrollbar`` or ScrollBar
       parent) or legacy WinForms Name ``Position`` → scrollbar peer using the
       parent ScrollBar ``bbox`` when recorded (skipped when a covering
-      scrollbar is already in ``existing``; never injects a lone thumb leaf)
+      scrollbar is already in ``existing``; never injects a lone thumb leaf).
+      Drag-release analysis may pass ``forced_scrollbar_bbox`` (press bar) so
+      a cross-axis-snapped off-track drop still injects that bar; click/start
+      leaves it ``None`` and keeps a strict inside-track gate.
     - tokens in ``UIA_CONTROL_TYPE_SUFFIX`` → labeled text peer
     - empty / legacy → text peer (contained/coextensive promotion may name Edit)
 
@@ -4993,14 +4999,15 @@ def _efp_peer_detection_from_payload(
     if is_scrollbar_peer:
         origin_x, origin_y = int(monitor_offset[0]), int(monitor_offset[1])
         parent_box = efp_scrollbar_parent_bbox_xywh(element_from_point)
+        local_parent: tuple[int, int, int, int] | None = None
         if parent_box is not None:
             sx, sy, sw, sh = parent_box
-            local_bbox = (sx - origin_x, sy - origin_y, sw, sh)
-            if point_in_rect_xywh(int(local_x), int(local_y), local_bbox):
+            local_parent = (sx - origin_x, sy - origin_y, sw, sh)
+            if point_in_rect_xywh(int(local_x), int(local_y), local_parent):
                 if isinstance(timing_out, dict):
                     timing_out["efp_peer_bbox_source"] = "scrollbar_parent"
                 return _detection_from_bbox(
-                    local_bbox,
+                    local_parent,
                     YOLO_CLASS_SCROLLBAR,
                     text=None,
                     source="uia_efp",
@@ -5029,6 +5036,37 @@ def _efp_peer_detection_from_payload(
                 source="uia_efp",
                 uia_control_type=covering.uia_control_type,
             )
+        # Drag release: press bar may still own a cross-axis-snapped drop.
+        if forced_scrollbar_bbox is not None:
+            forced = tuple(int(v) for v in forced_scrollbar_bbox[:4])
+            if (
+                len(forced) == 4
+                and _forced_scrollbar_covers_release(
+                    int(local_x), int(local_y), forced
+                )
+            ):
+                inject = forced
+                if local_parent is not None:
+                    parent_det = _detection_from_bbox(
+                        local_parent,
+                        YOLO_CLASS_SCROLLBAR,
+                        source="uia_efp",
+                    )
+                    forced_det = _detection_from_bbox(
+                        forced,
+                        YOLO_CLASS_SCROLLBAR,
+                        source="uia_efp",
+                    )
+                    if _detections_same_place(parent_det, forced_det):
+                        inject = local_parent
+                if isinstance(timing_out, dict):
+                    timing_out["efp_peer_bbox_source"] = "forced_press_scrollbar"
+                return _detection_from_bbox(
+                    inject,
+                    YOLO_CLASS_SCROLLBAR,
+                    text=None,
+                    source="uia_efp",
+                )
         # No parent track bbox and no covering scrollbar in ``existing``: do not
         # inject the thumb leaf as a track (wrong % / orientation).
         return None

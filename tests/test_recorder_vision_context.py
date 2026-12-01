@@ -17,6 +17,7 @@ from cua_mcp.yolo_onnx import (
 from src.recorder.models import RecordedEvent
 from src.recorder.vision_context import (
     VISION_PATH_EFP_MISS_REASON,
+    VISION_PATH_SCROLLBAR_EFP_NO_TRACK_REASON,
     VISION_PATH_UIA_NOT_UNIQUE_REASON,
     _BBOX_HIT_TOLERANCE_PX,
     _MIN_NEARBY_TEXT_CANDIDATES,
@@ -1911,6 +1912,70 @@ def test_detect_recording_mouse_targets_efp_hub_keeps_yolo_nearby(
     assert all(d.source != "uia" for d in detections)
     twin = timing.get("yolo_ocr_fallback_detections")
     assert isinstance(twin, list) and [d.text for d in twin] == ["附近OCR"]
+
+
+def test_detect_recording_mouse_targets_off_track_scrollbar_release_stays_uia(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Press scrollbar + forced bar keeps UIA when the release misses the track."""
+    bgr = np.zeros((920, 1918, 3), dtype=np.uint8)
+    bar = (1734, 455, 17, 384)
+    ocr = _detection_from_bbox(
+        (1661, 619, 49, 13), YOLO_CLASS_TEXT, text="系統服務", source="ocr"
+    )
+
+    def fake_detect(*_a, **_k):
+        return [ocr]
+
+    monkeypatch.setattr(
+        "src.recorder.vision_context._detect_mouse_targets_from_bgr",
+        fake_detect,
+    )
+    efp = {
+        "name": "Page up",
+        "value": "",
+        "control_type": "button",
+        "bbox": [1735, 473, 15, 142],
+        "parents": [
+            {
+                "control_type": "scrollbar",
+                "name": "Vertical scrollbar",
+                "bbox": list(bar),
+            }
+        ],
+    }
+    miss_timing: dict = {}
+    _detections, miss_timing = _detect_recording_mouse_targets(
+        bgr,
+        timing_out=miss_timing,
+        local_x=1779,
+        local_y=620,
+        element_from_point=efp,
+        efp_monitor_offset=(0, 0),
+    )
+    assert miss_timing.get("vision_path") == "yolo_ocr"
+    assert (
+        miss_timing.get("vision_path_reason")
+        == VISION_PATH_SCROLLBAR_EFP_NO_TRACK_REASON
+    )
+
+    timing: dict = {}
+    detections, timing = _detect_recording_mouse_targets(
+        bgr,
+        timing_out=timing,
+        local_x=1779,
+        local_y=620,
+        element_from_point=efp,
+        efp_monitor_offset=(0, 0),
+        forced_scrollbar_bbox=bar,
+    )
+    assert timing.get("vision_path") == "uia"
+    assert "vision_path_reason" not in timing
+    assert timing.get("efp_peer_injected") is True
+    assert timing.get("efp_peer_bbox_source") == "forced_press_scrollbar"
+    assert detections[0].class_name == "scrollbar"
+    assert detections[0].bbox == bar
+    assert detections[0].source == "uia_efp"
 
 
 def test_detect_recording_mouse_targets_finishes_ocr_when_uia_thin(

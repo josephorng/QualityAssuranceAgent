@@ -9,6 +9,8 @@ from typing import Any
 from cua_mcp import hand_tools
 from cua_mcp.instruction_offset import (
     extract_scrollbar_drag_scroll_percents,
+    extract_scrollbar_drag_scroll_values,
+    extract_scroll_value,
     extract_track_percent,
 )
 from cua_mcp.scrollbar_arrows import (
@@ -253,6 +255,21 @@ def _bbox_tuple_from_meta(meta: dict[str, Any]) -> tuple[int, int, int, int] | N
         return None
 
 
+def _scroll_value_goals_for_drag(
+    start_instruction: str,
+    destination_instruction: str,
+) -> tuple[float, float] | None:
+    """RangeValue raw (start, end) from value drag instructions."""
+    combined = extract_scrollbar_drag_scroll_values(start_instruction)
+    if combined is not None:
+        return combined
+    start_v = extract_scroll_value(start_instruction)
+    end_v = extract_scroll_value(destination_instruction)
+    if start_v is None or end_v is None:
+        return None
+    return float(start_v), float(end_v)
+
+
 def _scroll_percent_goals_for_drag(
     start_instruction: str,
     destination_instruction: str,
@@ -262,6 +279,10 @@ def _scroll_percent_goals_for_drag(
     if start_meta.get("class_name") != "scrollbar":
         return None
     if _bbox_tuple_from_meta(start_meta) is None:
+        return None
+    if _scroll_value_goals_for_drag(
+        start_instruction, destination_instruction
+    ) is not None:
         return None
     combined = extract_scrollbar_drag_scroll_percents(start_instruction)
     if combined is not None:
@@ -274,12 +295,36 @@ def _scroll_percent_goals_for_drag(
     return float(start_pct), float(end_pct)
 
 
+def _scrollbar_metric_drag_requested(
+    start_instruction: str,
+    destination_instruction: str,
+) -> bool:
+    """True when instructions ask for a scrollbar percent or raw-Value drag."""
+    if _scroll_value_goals_for_drag(
+        start_instruction, destination_instruction
+    ) is not None:
+        return True
+    if extract_scrollbar_drag_scroll_percents(start_instruction) is not None:
+        return True
+    start_pct = extract_track_percent(start_instruction)
+    end_pct = extract_track_percent(destination_instruction)
+    return start_pct is not None and end_pct is not None
+
+
 def _destination_track_percent_on_pinned_scrollbar(
     start_instruction: str,
     destination_instruction: str,
     start_meta: dict[str, Any],
 ) -> float | None:
-    """Geometry-only destination pin. ``None`` when ScrollPercent closed-loop applies."""
+    """Geometry-only destination pin. ``None`` when closed-loop scroll drag applies."""
+    if start_meta.get("class_name") != "scrollbar":
+        return None
+    if _bbox_tuple_from_meta(start_meta) is None:
+        return None
+    if _scroll_value_goals_for_drag(
+        start_instruction, destination_instruction
+    ) is not None:
+        return None
     if _scroll_percent_goals_for_drag(
         start_instruction, destination_instruction, start_meta
     ) is not None:
@@ -288,10 +333,6 @@ def _destination_track_percent_on_pinned_scrollbar(
         return None
     dest_percent = extract_track_percent(destination_instruction)
     if dest_percent is None:
-        return None
-    if start_meta.get("class_name") != "scrollbar":
-        return None
-    if _bbox_tuple_from_meta(start_meta) is None:
         return None
     return dest_percent
 
@@ -437,7 +478,10 @@ def _override_scrollbar_drag_start_to_live_thumb(
     meta = dict(start_meta)
     if meta.get("class_name") != "scrollbar":
         return x1, y1, meta
-    if extract_track_percent(start_instruction) is None:
+    if (
+        extract_track_percent(start_instruction) is None
+        and extract_scroll_value(start_instruction) is None
+    ):
         return x1, y1, meta
     pinned_bbox = _bbox_tuple_from_meta(meta)
     if pinned_bbox is None:
@@ -532,6 +576,21 @@ async def _drag(
             "click_window": destination_click_window,
         }
 
+    if _scrollbar_metric_drag_requested(
+        start_instruction, destination_instruction
+    ) and start_meta.get("class_name") != "scrollbar":
+        raise ValueError(
+            "Scrollbar percent/value drag start did not resolve to a scrollbar "
+            f"(got class_name={start_meta.get('class_name')!r})."
+        )
+
+    value_goals = None
+    if start_meta.get("class_name") == "scrollbar" and _bbox_tuple_from_meta(
+        start_meta
+    ) is not None:
+        value_goals = _scroll_value_goals_for_drag(
+            start_instruction, destination_instruction
+        )
     scroll_goals = _scroll_percent_goals_for_drag(
         start_instruction,
         destination_instruction,
@@ -541,7 +600,35 @@ async def _drag(
     x2 = x1
     y2 = y1
     end_meta = dict(start_meta)
-    if scroll_goals is not None and pinned_bbox is not None:
+    if value_goals is not None and pinned_bbox is not None:
+        start_pct, end_pct = value_goals
+        pin_xy = _scrollbar_track_pin_xy(pinned_bbox)
+        result = hand_tools.drag_scrollbar_to_scroll_percent(
+            x1,
+            y1,
+            track_bbox=pinned_bbox,
+            start_percent=start_pct,
+            end_percent=end_pct,
+            pin_xy=pin_xy,
+            duration=duration,
+            button=button,
+            absolute_range_value=True,
+        )
+        x2 = int(result.get("x2", x1))
+        y2 = int(result.get("y2", y1))
+        end_meta = _pinned_scrollbar_destination_meta(
+            start_meta,
+            destination_instruction=destination_instruction,
+            destination_nearby_objects=destination_nearby_objects,
+            track_percent=end_pct,
+            x=x2,
+            y=y2,
+        )
+        end_meta["scroll_percent_drag"] = True
+        end_meta["scroll_value_drag"] = True
+        end_meta["scroll_percent_target"] = end_pct
+        _consume_pinned_scrollbar_end_repair(start_meta, pinned_bbox, end_pct)
+    elif scroll_goals is not None and pinned_bbox is not None:
         start_pct, end_pct = scroll_goals
         pin_xy = _scrollbar_track_pin_xy(pinned_bbox)
         result = hand_tools.drag_scrollbar_to_scroll_percent(

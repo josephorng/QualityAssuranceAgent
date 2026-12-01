@@ -49,6 +49,7 @@ from src.recorder.verify_signals import (
     capture_step_signals,
     identity_from_click_window,
     read_scroll_percents,
+    read_scroll_sample,
     read_uia_for_kind,
 )
 from src.recorder.window_snapshot import (
@@ -1066,12 +1067,16 @@ def _scroll_pin_xy_for_event(event: RecordedEvent) -> tuple[int, int] | None:
 def _merge_scroll_into_signals(
     signals: dict[str, Any] | None,
     scroll: dict[str, float],
+    *,
+    scroll_source: str | None = None,
 ) -> dict[str, Any] | None:
-    """Attach non-empty axis percents onto a fast/seal signal sample."""
+    """Attach non-empty axis values onto a fast/seal signal sample."""
     if not scroll:
         return signals
     out = dict(signals) if isinstance(signals, dict) else {}
     out["scroll"] = {axis: float(value) for axis, value in scroll.items()}
+    if isinstance(scroll_source, str) and scroll_source.strip():
+        out["scroll_source"] = scroll_source.strip()
     return out
 
 
@@ -1080,12 +1085,18 @@ def _canonicalize_signals_scroll(
     *,
     cursor_xy: tuple[int, int] | None,
 ) -> dict[str, Any] | None:
-    """Replace scroll with the discrete SetScrollPercent readback when present."""
+    """Replace scroll with the discrete SetScrollPercent readback when present.
+
+    RangeValue-sourced raw Values are left unchanged (no percent canonicalize).
+    """
     if not isinstance(signals, dict) or "scroll" not in signals:
         return signals
+    source = signals.get("scroll_source")
+    source_s = str(source).strip() if isinstance(source, str) else None
     landed = canonicalize_scroll_percents(
         cursor_xy=cursor_xy,
         scroll=signals.get("scroll") if isinstance(signals.get("scroll"), dict) else None,
+        scroll_source=source_s,
     )
     if not landed:
         return signals
@@ -2515,11 +2526,17 @@ class RecordingSession:
                 self._emit_uia_status(bg_remove="EFP")
                 return
             if isinstance(fields, dict):
-                scroll_label = format_scroll_percent_label(fields.get("scroll"))
+                source = fields.get("scroll_source")
+                scroll_label = format_scroll_percent_label(
+                    fields.get("scroll"),
+                    source=str(source) if isinstance(source, str) else None,
+                )
                 if scroll_label and isinstance(stored, dict):
                     stored = dict(stored)
                     stored["scroll"] = fields.get("scroll")
                     stored["scroll_label"] = scroll_label
+                    if isinstance(source, str) and source.strip():
+                        stored["scroll_source"] = source.strip()
         with self._lock:
             self._idle_efp_cursor_xy = (int(cursor[0]), int(cursor[1]))
             self._idle_efp_probed_name = name
@@ -2732,10 +2749,19 @@ class RecordingSession:
         )
         if pin_xy is not None:
             try:
-                scroll = read_scroll_percents(cursor_xy=pin_xy)
+                sample = read_scroll_sample(cursor_xy=pin_xy)
             except Exception:
-                scroll = {}
-            signals = _merge_scroll_into_signals(signals, scroll)
+                sample = {}
+            scroll = sample.get("scroll") if isinstance(sample, dict) else None
+            source = (
+                sample.get("scroll_source") if isinstance(sample, dict) else None
+            )
+            if isinstance(scroll, dict):
+                signals = _merge_scroll_into_signals(
+                    signals,
+                    scroll,
+                    scroll_source=str(source) if isinstance(source, str) else None,
+                )
             signals = _canonicalize_signals_scroll(signals, cursor_xy=pin_xy)
         if not windows and not signals:
             return
@@ -2775,10 +2801,21 @@ class RecordingSession:
             )
             if pin_xy is not None:
                 try:
-                    scroll = read_scroll_percents(cursor_xy=pin_xy)
+                    sample = read_scroll_sample(cursor_xy=pin_xy)
                 except Exception:
-                    scroll = {}
-                seal_signals = _merge_scroll_into_signals(seal_signals, scroll)
+                    sample = {}
+                scroll = sample.get("scroll") if isinstance(sample, dict) else None
+                source = (
+                    sample.get("scroll_source") if isinstance(sample, dict) else None
+                )
+                if isinstance(scroll, dict):
+                    seal_signals = _merge_scroll_into_signals(
+                        seal_signals,
+                        scroll,
+                        scroll_source=(
+                            str(source) if isinstance(source, str) else None
+                        ),
+                    )
                 seal_signals = _canonicalize_signals_scroll(
                     seal_signals, cursor_xy=pin_xy
                 )

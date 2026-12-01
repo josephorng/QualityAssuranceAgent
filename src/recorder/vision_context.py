@@ -5466,6 +5466,59 @@ def _demote_covering_scrollbars_owned_by_leaf(
     return kept if removed and kept else candidates
 
 
+def _promote_scrollbar_track_candidate(
+    candidates: list[dict[str, Any]],
+    track: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Move a scrollbar matching ``track`` bbox to index 0 when present."""
+    if not candidates or not isinstance(track, dict):
+        return candidates
+    track_bbox = track.get("bbox")
+    if not (
+        isinstance(track_bbox, (list, tuple)) and len(track_bbox) >= 4
+    ):
+        # Fall back: any scrollbar candidate as primary.
+        for index, cand in enumerate(candidates):
+            if not isinstance(cand, dict):
+                continue
+            if str(cand.get("class_name") or "").strip() != "scrollbar":
+                continue
+            if index == 0:
+                return candidates
+            out = list(candidates)
+            out.insert(0, out.pop(index))
+            return out
+        return candidates
+    want = tuple(int(v) for v in track_bbox[:4])
+    for index, cand in enumerate(candidates):
+        if not isinstance(cand, dict):
+            continue
+        if str(cand.get("class_name") or "").strip() != "scrollbar":
+            continue
+        bbox = _candidate_bbox_tuple(cand)
+        if bbox is None:
+            continue
+        if tuple(int(v) for v in bbox[:4]) != want:
+            continue
+        if index == 0:
+            return candidates
+        out = list(candidates)
+        out.insert(0, out.pop(index))
+        return out
+    # Track bbox may be the thumb; promote any scrollbar candidate.
+    for index, cand in enumerate(candidates):
+        if not isinstance(cand, dict):
+            continue
+        if str(cand.get("class_name") or "").strip() != "scrollbar":
+            continue
+        if index == 0:
+            return candidates
+        out = list(candidates)
+        out.insert(0, out.pop(index))
+        return out
+    return candidates
+
+
 def _yolo_ocr_fallback_vision_from_detections(
     bgr: np.ndarray,
     detections: list[UiDetection],
@@ -5480,7 +5533,8 @@ def _yolo_ocr_fallback_vision_from_detections(
     leaves participate in ``annotate_scrollbar_track``'s leaf-owns-point guard
     so Excel ``data_item`` cells do not become ``滾動條的N%處``. Covering
     scrollbars owned by such a leaf are then demoted so twin primary becomes a
-    nearby YOLO/OCR landmark instead of bare ``滾動條``.
+    nearby YOLO/OCR landmark instead of bare ``滾動條``. When a track is kept,
+    a scrollbar candidate is forced primary so the twin stays a bar hub.
     """
     if not detections:
         return None
@@ -5518,8 +5572,19 @@ def _yolo_ocr_fallback_vision_from_detections(
     )
     if track is not None:
         twin["scrollbar_track"] = track
-        twin["candidates"] = candidate_dicts
-        twin["candidate_text"] = candidate_text
+        # Prefer a scrollbar candidate as primary so YOLO twin instructions stay
+        # ``滾動條的N%處`` even when an overlapping element/icon ranks nearer.
+        promoted = _promote_scrollbar_track_candidate(
+            candidate_dicts, track
+        )
+        twin["candidates"] = promoted
+        twin["candidate_text"] = _candidate_text_from_dicts(promoted)
+        twin["field_context"] = format_field_context_hint(
+            {
+                "candidates": promoted,
+                "local_cursor": (local_x, local_y),
+            }
+        )
         return twin
     if content_leaf_detections:
         demoted = _demote_covering_scrollbars_owned_by_leaf(

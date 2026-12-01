@@ -446,6 +446,7 @@ async def test_drag_pin_consumes_end_repair_slot(
 async def test_drag_falls_back_when_start_is_not_scrollbar(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Percent scrollbar drag must fail closed when start is not a scrollbar."""
     from cua_mcp import tool_module
 
     monkeypatch.delenv(SMART_MODE_ENV, raising=False)
@@ -453,39 +454,30 @@ async def test_drag_falls_back_when_start_is_not_scrollbar(
 
     async def fake_resolve(instruction: str, nearby_objects: list[str] | None = None, **_kwargs):
         calls.append(instruction)
-        if "11%" in instruction:
-            return 10, 20, {
-                "class_name": "text",
-                "target_kind": "text",
-                "target_text": "foo",
-                "target_icons": [],
-                "target_bbox": {"x": 0, "y": 0, "w": 1, "h": 1},
-            }
-        return 30, 40, {
+        return 10, 20, {
             "class_name": "text",
             "target_kind": "text",
-            "target_text": "bar",
+            "target_text": "foo",
             "target_icons": [],
-            "target_bbox": {"x": 2, "y": 2, "w": 1, "h": 1},
+            "target_bbox": {"x": 0, "y": 0, "w": 1, "h": 1},
         }
 
     monkeypatch.setattr(tool_module, "resolve_mouse_point", fake_resolve)
     monkeypatch.setattr(
         tool_module,
         "_drag_at_points",
-        lambda x1, y1, x2, y2, duration=0.5, button="left": {
-            "ok": True,
-            "action": "drag",
-            "args": {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "duration": duration, "button": button},
-        },
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError("plain drag must not run for failed scrollbar resolve")
+        ),
     )
 
-    await tool_module._drag(
-        start_instruction="滾動條的11%處",
-        destination_instruction="滾動條的100%處",
-    )
+    with pytest.raises(ValueError, match="did not resolve to a scrollbar"):
+        await tool_module._drag(
+            start_instruction="滾動條的11%處",
+            destination_instruction="滾動條的100%處",
+        )
 
-    assert len(calls) == 2
+    assert calls == ["滾動條的11%處"]
 
 
 @pytest.mark.asyncio
@@ -641,3 +633,94 @@ async def test_drag_scrollbar_start_uses_pixel_thumb_when_uia_misses(
     assert result["y1"] == pixel_thumb[1]
     assert result["start_target"]["start_point_source"] == "pixel_thumb"
     assert result["destination_target"]["scroll_percent_drag"] is True
+
+
+@pytest.mark.asyncio
+async def test_drag_fails_closed_when_percent_start_not_scrollbar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cua_mcp import tool_module
+
+    monkeypatch.delenv(SMART_MODE_ENV, raising=False)
+
+    async def fake_resolve(instruction: str, nearby_objects: list[str] | None = None, **_kwargs):
+        return 1169, 640, {
+            "class_name": "element",
+            "target_kind": "element",
+            "target_text": "",
+            "target_icons": [],
+            "target_bbox": {"x": 1167, "y": 635, "w": 5, "h": 11},
+        }
+
+    monkeypatch.setattr(tool_module, "resolve_mouse_point", fake_resolve)
+    monkeypatch.setattr(
+        tool_module,
+        "_drag_at_points",
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError("plain drag must not run for failed scrollbar resolve")
+        ),
+    )
+
+    with pytest.raises(ValueError, match="did not resolve to a scrollbar"):
+        await tool_module._drag(
+            start_instruction="滾動條的47%處",
+            destination_instruction="67%處",
+        )
+
+
+@pytest.mark.asyncio
+async def test_drag_value_goals_use_absolute_range_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cua_mcp import tool_module
+
+    monkeypatch.delenv(SMART_MODE_ENV, raising=False)
+    scrollbar_bbox = {"x": 100, "y": 100, "w": 16, "h": 400}
+    closed_loop: list[dict[str, Any]] = []
+
+    async def fake_resolve(instruction: str, nearby_objects: list[str] | None = None, **_kwargs):
+        return 108, 200, {
+            "class_name": "scrollbar",
+            "target_kind": "scrollbar",
+            "target_text": "",
+            "target_icons": [],
+            "target_bbox": dict(scrollbar_bbox),
+        }
+
+    def fake_closed_loop(x1, y1, **kwargs):
+        closed_loop.append({"x1": x1, "y1": y1, **kwargs})
+        return {
+            "x1": x1,
+            "y1": y1,
+            "x2": 108,
+            "y2": 300,
+            "duration": 0.5,
+            "button": "left",
+            "scroll_percent_drag": True,
+            "scroll_value_drag": True,
+            "end_percent": 890.0,
+            "settle_ok": True,
+        }
+
+    monkeypatch.setattr(tool_module, "resolve_mouse_point", fake_resolve)
+    monkeypatch.setattr(
+        tool_module,
+        "_override_scrollbar_drag_start_to_live_thumb",
+        lambda x1, y1, meta, **_k: (x1, y1, meta),
+    )
+    monkeypatch.setattr(
+        tool_module.hand_tools,
+        "drag_scrollbar_to_scroll_percent",
+        fake_closed_loop,
+    )
+
+    result = await tool_module._drag(
+        start_instruction="滾動條的值470處",
+        destination_instruction="值890處",
+    )
+
+    assert len(closed_loop) == 1
+    assert closed_loop[0]["absolute_range_value"] is True
+    assert closed_loop[0]["start_percent"] == 470.0
+    assert closed_loop[0]["end_percent"] == 890.0
+    assert result["destination_target"]["scroll_value_drag"] is True

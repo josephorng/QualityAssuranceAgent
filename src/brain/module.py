@@ -2299,15 +2299,24 @@ class BrainModule:
         if not targets:
             return False
         try:
-            from src.recorder.verify_signals import last_scroll_pin_xy
+            from src.recorder.verify_signals import (
+                SCROLL_SOURCE_RANGE_VALUE,
+                last_scroll_pin_xy,
+            )
 
             pin = last_scroll_pin_xy()
+            source = recorded.get("scroll_source")
+            absolute = (
+                isinstance(source, str)
+                and source.strip() == SCROLL_SOURCE_RANGE_VALUE
+            )
             return bool(
                 await asyncio.to_thread(
                     set_scroll_percents,
                     cursor_xy=pin,
                     vertical=targets.get("vertical"),
                     horizontal=targets.get("horizontal"),
+                    absolute_range_value=absolute,
                 )
             )
         except Exception as exc:

@@ -677,8 +677,9 @@ def instruction_for_drag(
     """Build a hub-script drag line from nearest OCR/YOLO candidates.
 
     When both ends are scrollbar track hits and UIA before/after scroll
-    signals changed, the Chinese ``%`` tokens are UIA ScrollPercent (same
-    metric as ``window_verify``), not track-geometry percents.
+    signals changed, the Chinese tokens are RangeValue raw ``值N`` or
+    ScrollPattern ``%`` (same metric as ``window_verify``), not track-geometry
+    percents.
     """
     start_track = scrollbar_track_percent_phrase(vision)
     end_track = scrollbar_track_percent_phrase(destination)

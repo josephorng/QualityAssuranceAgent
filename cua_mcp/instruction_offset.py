@@ -133,6 +133,8 @@ _OFFSET_TOKEN_RE = re.compile(r"(右方|左方|上方|下方)(\d+)個像素")
 # ``的N%處`` / ``的N.N%處`` (start) and bare ``N%處`` (drag destination shorthand).
 # Decimals are UIA ScrollPercent tokens in scrollbar-drag instructions.
 _TRACK_PERCENT_RE = re.compile(r"(?:的)?(\d+(?:\.\d+)?)%處")
+# RangeValue raw Value tokens: ``的值N處`` / ``值N處``.
+_TRACK_VALUE_RE = re.compile(r"(?:的)?值(\d+(?:\.\d+)?)處")
 _TRAILING_CONTEXT_COMMENT_RE = re.compile(r"(?:（[^）]*）)+$")
 _INLINE_START_CONTEXT_COMMENT_RE = re.compile(r"（起點(?:附近|在)[^）]*）")
 
@@ -141,8 +143,32 @@ def _clamp_percent_token(raw: str) -> float:
     return max(0.0, min(100.0, float(raw)))
 
 
+def _parse_value_token(raw: str) -> float:
+    return float(raw)
+
+
+def _extract_track_value_regex(text: str) -> tuple[str, float | None]:
+    """Pull ``的值N處`` from text; prefer the value after ``拖到`` when present."""
+    if "拖到" in text:
+        drag_at = text.index("拖到")
+        dest_part = text[drag_at:]
+        dest_matches = list(_TRACK_VALUE_RE.finditer(dest_part))
+        if dest_matches:
+            value = _parse_value_token(dest_matches[-1].group(1))
+            cleaned = _TRACK_VALUE_RE.sub("", text)
+            return cleaned, value
+    matches = list(_TRACK_VALUE_RE.finditer(text))
+    if not matches:
+        return text, None
+    value = _parse_value_token(matches[-1].group(1))
+    cleaned = _TRACK_VALUE_RE.sub("", text)
+    return cleaned, value
+
+
 def _extract_track_percent_regex(text: str) -> tuple[str, float | None]:
     """Pull ``的N%處`` from text; prefer the percent after ``拖到`` when present."""
+    # Strip value tokens first so ``值`` phrases are not confused with percents.
+    text, _value = _extract_track_value_regex(text)
     if "拖到" in text:
         drag_at = text.index("拖到")
         dest_part = text[drag_at:]
@@ -159,12 +185,32 @@ def _extract_track_percent_regex(text: str) -> tuple[str, float | None]:
     return cleaned, percent
 
 
+def extract_scrollbar_drag_scroll_values(
+    instruction: str,
+) -> tuple[float, float] | None:
+    """Return ``(start, end)`` from ``從滾動條的值A處拖到值B處``, if both present."""
+    text = (instruction or "").strip()
+    if "拖到" not in text or "滾動條" not in text:
+        return None
+    drag_at = text.index("拖到")
+    start_matches = list(_TRACK_VALUE_RE.finditer(text[:drag_at]))
+    end_matches = list(_TRACK_VALUE_RE.finditer(text[drag_at:]))
+    if not start_matches or not end_matches:
+        return None
+    return (
+        _parse_value_token(start_matches[-1].group(1)),
+        _parse_value_token(end_matches[-1].group(1)),
+    )
+
+
 def extract_scrollbar_drag_scroll_percents(
     instruction: str,
 ) -> tuple[float, float] | None:
     """Return ``(start_pct, end_pct)`` from ``從滾動條的A%處拖到B%處``, if both present."""
     text = (instruction or "").strip()
     if "拖到" not in text or "滾動條" not in text:
+        return None
+    if extract_scrollbar_drag_scroll_values(text) is not None:
         return None
     drag_at = text.index("拖到")
     start_matches = list(_TRACK_PERCENT_RE.finditer(text[:drag_at]))
@@ -175,7 +221,6 @@ def extract_scrollbar_drag_scroll_percents(
         _clamp_percent_token(start_matches[-1].group(1)),
         _clamp_percent_token(end_matches[-1].group(1)),
     )
-
 
 def _strip_trailing_context_comment(text: str) -> str:
     """Remove trailing full-width parenthetical nearby-context comments."""
@@ -314,3 +359,9 @@ def extract_track_percent(instruction: str) -> float | None:
     """Return 0–100 when ``instruction`` contains ``的N%處`` or bare ``N%處``."""
     _, track_percent = _extract_track_percent_regex((instruction or "").strip())
     return track_percent
+
+
+def extract_scroll_value(instruction: str) -> float | None:
+    """Return raw RangeValue when ``instruction`` contains ``的值N處`` / ``值N處``."""
+    _, value = _extract_track_value_regex((instruction or "").strip())
+    return value

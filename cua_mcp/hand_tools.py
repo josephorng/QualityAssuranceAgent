@@ -390,12 +390,13 @@ def drag_scrollbar_to_scroll_percent(
     duration: float = 0.5,
     button: str = "left",
     max_steps: int = 24,
+    absolute_range_value: bool = False,
 ) -> dict[str, Any]:
-    """Closed-loop thumb drag until live UIA ScrollPercent hits ``end_percent``.
+    """Closed-loop thumb drag until live UIA scroll hits ``end_percent``.
 
     Presses at ``(x1, y1)`` (live thumb), steps along the track toward the end
-    implied by start→end ScrollPercent, samples the pinned scrollable each
-    step, stops on hit/cross, then settles with ``SetScrollPercent``.
+    implied by start→end, samples the pinned scrollable each step, stops on
+    hit/cross, then settles with SetScrollPercent or absolute RangeValue.SetValue.
     """
     from cua_mcp.scrollbar_arrows import (
         scrollbar_orientation,
@@ -467,6 +468,7 @@ def drag_scrollbar_to_scroll_percent(
             cursor_xy=pin_xy,
             vertical=target if prefer_vertical else None,
             horizontal=None if prefer_vertical else target,
+            absolute_range_value=absolute_range_value,
         )
     )
     live_after = read_scroll_percents(cursor_xy=pin_xy)
@@ -478,6 +480,7 @@ def drag_scrollbar_to_scroll_percent(
         "duration": float(duration),
         "button": button,
         "scroll_percent_drag": True,
+        "scroll_value_drag": bool(absolute_range_value),
         "start_percent": start_goal,
         "end_percent": target,
         "samples": samples,

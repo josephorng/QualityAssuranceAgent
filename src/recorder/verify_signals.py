@@ -5,9 +5,10 @@ the window snapshot, off the mouse hook. UI Automation runs only for the click,
 type, scroll, or drag step that needs it, and again on replay only when the
 recorded predicate contains that field.
 
-Scroll position prefers UIA ScrollPattern ``vertical`` / ``horizontal``
-percents (stored under ``scroll`` as a dict). RangeValue on a single bar
-remains a legacy float fallback.
+Scroll position prefers RangeValue raw ``Value`` on a ScrollBar host (stored
+under ``scroll`` with ``scroll_source=range_value``, Min/Max ignored). When no
+RangeValue is present, ScrollPattern ``vertical`` / ``horizontal`` percents are
+used (``scroll_source=scroll_pattern``).
 """
 
 from __future__ import annotations
@@ -63,6 +64,9 @@ _UIA_EXPAND_COLLAPSE_PATTERN = 10005
 _UIA_VALUE_PATTERN = 10002
 _UIA_RANGE_VALUE_PATTERN = 10003
 _UIA_SCROLL_PATTERN = 10004
+# Official UIA id (Inspect 0xC35E): ScrollBar control type.
+_UIA_SCROLLBAR_CONTROL_TYPE_ID = 50014
+_UIA_GET_CURRENT_CONTROL_TYPE = 21
 
 # Pattern getters sit after the mutating methods on each interface.
 _UIA_TOGGLE_GET_STATE = 4
@@ -79,6 +83,9 @@ _UIA_SCROLL_GET_HORIZONTAL_PERCENT = 5
 _UIA_SCROLL_GET_VERTICAL_PERCENT = 6
 # UIA_ScrollPatternNoScroll — axis is not scrollable.
 _UIA_SCROLL_NO_SCROLL = -1.0
+
+SCROLL_SOURCE_RANGE_VALUE = "range_value"
+SCROLL_SOURCE_SCROLL_PATTERN = "scroll_pattern"
 
 _TOGGLE_LABELS = {0: "unchecked", 1: "checked", 2: "indeterminate"}
 _EXPAND_LABELS = {0: "collapsed", 1: "expanded", 2: "partial"}
@@ -717,17 +724,24 @@ def _has_scroll_assertion(value: Any) -> bool:
     )
 
 
-def format_scroll_percent_label(scroll: Any) -> str:
-    """Compact LED label for ScrollPattern / RangeValue percents (``V37% H12%``)."""
+def format_scroll_percent_label(
+    scroll: Any,
+    *,
+    source: str | None = None,
+) -> str:
+    """Compact LED label for scroll position (``V37%`` or raw ``V1234``)."""
+    use_percent_suffix = source != SCROLL_SOURCE_RANGE_VALUE
     if _is_scroll_percent_number(scroll):
-        return f"{round(float(scroll)):.0f}%"
+        token = f"{round(float(scroll)):.0f}"
+        return f"{token}%" if use_percent_suffix else token
     if not isinstance(scroll, dict) or not scroll:
         return ""
     parts: list[str] = []
     for axis, prefix in (("vertical", "V"), ("horizontal", "H")):
         raw = scroll.get(axis)
         if _is_scroll_percent_number(raw):
-            parts.append(f"{prefix}{round(float(raw)):.0f}%")
+            token = f"{prefix}{round(float(raw)):.0f}"
+            parts.append(f"{token}%" if use_percent_suffix else token)
     return " ".join(parts)
 
 
@@ -781,11 +795,42 @@ def scroll_percent_drag_endpoints(
     return best
 
 
+def _scroll_signal_source(*samples: dict[str, Any] | None) -> str | None:
+    """Return ``scroll_source`` from the first sample that defines it."""
+    for sample in samples:
+        if not isinstance(sample, dict):
+            continue
+        raw = sample.get("scroll_source")
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+    return None
+
+
+def scrollbar_drag_scroll_value_instruction(
+    before: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+) -> str | None:
+    """``從滾動條的值{before}處拖到值{after}處`` from RangeValue signals."""
+    if _scroll_signal_source(before, after) != SCROLL_SOURCE_RANGE_VALUE:
+        return None
+    ends = scroll_percent_drag_endpoints(before, after)
+    if ends is None:
+        return None
+    start_tok = format_scroll_percent_instruction_token(ends[0])
+    end_tok = format_scroll_percent_instruction_token(ends[1])
+    return f"從滾動條的值{start_tok}處拖到值{end_tok}處"
+
+
 def scrollbar_drag_scroll_percent_instruction(
     before: dict[str, Any] | None,
     after: dict[str, Any] | None,
 ) -> str | None:
-    """``從滾動條的{before}%處拖到{after}%處`` from UIA signals, or ``None``."""
+    """UIA scroll drag phrase from signals: RangeValue raw, else ScrollPercent ``%``."""
+    value_phrase = scrollbar_drag_scroll_value_instruction(before, after)
+    if value_phrase:
+        return value_phrase
+    if _scroll_signal_source(before, after) == SCROLL_SOURCE_RANGE_VALUE:
+        return None
     ends = scroll_percent_drag_endpoints(before, after)
     if ends is None:
         return None
@@ -946,6 +991,9 @@ def signal_verify_fields(
         scroll_field = _scroll_verify_field(before, after)
         if scroll_field is not None:
             fields["scroll"] = scroll_field
+            source = _scroll_signal_source(after, before)
+            if source:
+                fields["scroll_source"] = source
 
     return fields
 
@@ -1007,7 +1055,12 @@ def signal_assertions_satisfied(
 
     recorded_scroll = recorded.get("scroll")
     if _has_scroll_assertion(recorded_scroll):
-        if not _scroll_assertion_satisfied(recorded_scroll, live_after):
+        source = recorded.get("scroll_source")
+        if not _scroll_assertion_satisfied(
+            recorded_scroll,
+            live_after,
+            scroll_source=str(source) if isinstance(source, str) else None,
+        ):
             return False, "window verify missed scroll"
 
     return True, ""
@@ -1045,12 +1098,15 @@ def _scroll_axes_match(
 def _scroll_assertion_satisfied(
     recorded_scroll: Any,
     live_after: dict[str, Any] | None,
+    *,
+    scroll_source: str | None = None,
 ) -> bool:
     """True when live scroll matches recorded, or the discrete snap of recorded.
 
     Explorer/Win32 often cannot rest on the exact SetScrollPercent request
     (e.g. ask 16.8 → readback 16.0). Tol stays 0 against the resting value:
     if live already equals what Set(recorded) lands on, the assertion holds.
+    RangeValue-sourced assertions use absolute SetValue, not percent mapping.
     """
     expected = _scroll_expected_axes(recorded_scroll)
     if not expected:
@@ -1067,10 +1123,12 @@ def _scroll_assertion_satisfied(
     pin = last_scroll_pin_xy()
     if pin is None:
         return False
+    absolute = scroll_source == SCROLL_SOURCE_RANGE_VALUE
     if not set_scroll_percents(
         cursor_xy=pin,
         vertical=expected.get("vertical"),
         horizontal=expected.get("horizontal"),
+        absolute_range_value=absolute,
     ):
         return False
     snapped = read_scroll_percents(cursor_xy=pin)
@@ -1085,6 +1143,7 @@ def _scroll_assertion_satisfied(
         cursor_xy=pin,
         vertical=live_axes.get("vertical"),
         horizontal=live_axes.get("horizontal"),
+        absolute_range_value=absolute,
     )
     return False
 
@@ -1093,17 +1152,21 @@ def canonicalize_scroll_percents(
     *,
     cursor_xy: tuple[int, int] | None,
     scroll: dict[str, Any] | None,
+    scroll_source: str | None = None,
 ) -> dict[str, float]:
     """Set ``scroll`` then return the stable UIA readback (discrete resting %).
 
     Used while recording after-samples so window_verify stores a percent the
-    control can actually hold under SetScrollPercent.
+    control can actually hold under SetScrollPercent. RangeValue raw Values are
+    returned unchanged (no Min/Max percent mapping).
     """
     if not isinstance(scroll, dict) or not scroll:
         return {}
     expected = _scroll_expected_axes(scroll)
     if not expected:
         return {}
+    if scroll_source == SCROLL_SOURCE_RANGE_VALUE:
+        return {axis: float(value) for axis, value in expected.items()}
     point = cursor_xy if cursor_xy is not None else last_scroll_pin_xy()
     if point is None:
         return {axis: float(value) for axis, value in expected.items()}
@@ -1282,26 +1345,47 @@ def _uia_scroll_pattern_set_percents(
         _com_release(pattern)
 
 
-def _uia_scroll_percent(element: ctypes.c_void_p) -> float | None:
+def _uia_range_value_raw(element: ctypes.c_void_p) -> float | None:
+    """Read RangeValue.Value only (ignore Minimum / Maximum)."""
     pattern = _uia_get_pattern(element, _UIA_RANGE_VALUE_PATTERN)
     if not pattern:
         return None
     try:
         value = _uia_pattern_double(pattern, _UIA_RANGE_GET_VALUE)
-        maximum = _uia_pattern_double(pattern, _UIA_RANGE_GET_MAX)
-        minimum = _uia_pattern_double(pattern, _UIA_RANGE_GET_MIN)
-        if value is None or maximum is None or minimum is None:
+        if value is None:
             return None
-        span = maximum - minimum
-        if span == 0:
-            return None
-        return (value - minimum) / span * 100.0
+        return float(value)
+    finally:
+        _com_release(pattern)
+
+
+def _uia_scroll_percent(element: ctypes.c_void_p) -> float | None:
+    """Compatibility alias: raw RangeValue.Value (no Min/Max normalize)."""
+    return _uia_range_value_raw(element)
+
+
+def _uia_range_value_set_absolute(element: ctypes.c_void_p, value: float) -> bool:
+    """Set RangeValue to an absolute ``Value`` (not a 0–100 percent)."""
+    pattern = _uia_get_pattern(element, _UIA_RANGE_VALUE_PATTERN)
+    if not pattern:
+        return False
+    try:
+        setter = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.c_double,
+        )(_com_vtable(pattern, _UIA_RANGE_SET_VALUE + 1)[_UIA_RANGE_SET_VALUE])
+        return setter(pattern, float(value)) == _S_OK
     finally:
         _com_release(pattern)
 
 
 def _uia_range_value_set_percent(element: ctypes.c_void_p, percent: float) -> bool:
-    """Set a RangeValue control from a 0–100 percent of its min/max span."""
+    """Set a RangeValue control from a 0–100 percent of its min/max span.
+
+    Kept for ScrollPattern-era callers that still map percent onto Min/Max.
+    RangeValue-sourced verify uses :func:`_uia_range_value_set_absolute`.
+    """
     pattern = _uia_get_pattern(element, _UIA_RANGE_VALUE_PATTERN)
     if not pattern:
         return False
@@ -1346,56 +1430,103 @@ def _uia_element_bbox_wh(
     return width, height
 
 
-def _uia_range_value_axis_percent(
-    element: ctypes.c_void_p,
-) -> tuple[str, float] | None:
-    """Map a RangeValue control to ``(vertical|horizontal, percent)`` via bbox."""
-    percent = _uia_scroll_percent(element)
-    if percent is None:
+def _uia_control_type_id(element: ctypes.c_void_p) -> int | None:
+    getter = ctypes.WINFUNCTYPE(
+        ctypes.HRESULT,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_int),
+    )(
+        _com_vtable(element, _UIA_GET_CURRENT_CONTROL_TYPE + 1)[
+            _UIA_GET_CURRENT_CONTROL_TYPE
+        ]
+    )
+    value = ctypes.c_int()
+    if getter(element, ctypes.byref(value)) != _S_OK:
         return None
+    return int(value.value)
+
+
+def _uia_is_scrollbar_control(element: ctypes.c_void_p) -> bool:
+    return _uia_control_type_id(element) == _UIA_SCROLLBAR_CONTROL_TYPE_ID
+
+
+def _uia_scroll_axis_for_element(element: ctypes.c_void_p) -> str | None:
+    """Prefer Name (Vertical/Horizontal), else bbox orientation."""
+    try:
+        name = str(_uia_current_bstr(element, _UIA_GET_CURRENT_NAME) or "").casefold()
+    except Exception:
+        name = ""
+    if "vertical" in name:
+        return "vertical"
+    if "horizontal" in name:
+        return "horizontal"
     size = _uia_element_bbox_wh(element)
     if size is None:
         return None
     width, height = size
-    axis = "vertical" if height >= width else "horizontal"
-    return axis, percent
+    return "vertical" if height >= width else "horizontal"
+
+
+def _uia_range_value_axis_value(
+    element: ctypes.c_void_p,
+) -> tuple[str, float] | None:
+    """Map a RangeValue control to ``(vertical|horizontal, raw Value)``."""
+    value = _uia_range_value_raw(element)
+    if value is None:
+        return None
+    axis = _uia_scroll_axis_for_element(element)
+    if axis is None:
+        return None
+    return axis, value
+
+
+def _uia_range_value_axis_percent(
+    element: ctypes.c_void_p,
+) -> tuple[str, float] | None:
+    """Compatibility alias for :func:`_uia_range_value_axis_value`."""
+    return _uia_range_value_axis_value(element)
 
 
 def _collect_scroll_position(
     element: ctypes.c_void_p,
     walker: ctypes.c_void_p | None,
     limit: int,
-) -> dict[str, float] | float | None:
-    """Walk parents for ScrollPattern (both axes) or RangeValue bars by orientation.
+) -> tuple[dict[str, float] | float | None, str | None]:
+    """Walk parents for RangeValue.Value first, else ScrollPattern percents.
 
-    Returns a ``{vertical?, horizontal?}`` dict when at least one axis is known,
-    a legacy float when only an unoriented RangeValue is found, or ``None``.
+    Prefers RangeValue on a ScrollBar host over a thumb leaf. Returns
+    ``(axes_or_legacy_float, source)`` where source is
+    ``range_value`` / ``scroll_pattern`` / ``None``.
     """
     current: ctypes.c_void_p | None = element
     owned = False
-    axes: dict[str, float] = {}
+    scrollbar_axes: dict[str, float] = {}
+    leaf_axes: dict[str, float] = {}
     legacy: float | None = None
+    pattern_axes: dict[str, float] | None = None
     try:
         for _index in range(max(1, limit)):
             if current is None:
                 break
-            pattern_axes = _uia_scroll_pattern_percents(current)
-            if isinstance(pattern_axes, dict) and pattern_axes:
-                return {
-                    axis: float(value)
-                    for axis, value in pattern_axes.items()
-                    if axis in {"vertical", "horizontal"}
-                }
-            oriented = _uia_range_value_axis_percent(current)
+            oriented = _uia_range_value_axis_value(current)
             if oriented is not None:
-                axis, percent = oriented
-                axes.setdefault(axis, percent)
-                if len(axes) >= 2:
-                    return axes
-            elif legacy is None:
-                raw = _uia_scroll_percent(current)
-                if raw is not None:
-                    legacy = raw
+                axis, value = oriented
+                if _uia_is_scrollbar_control(current):
+                    scrollbar_axes.setdefault(axis, float(value))
+                else:
+                    leaf_axes.setdefault(axis, float(value))
+            else:
+                raw = _uia_range_value_raw(current)
+                if raw is not None and legacy is None:
+                    legacy = float(raw)
+            if pattern_axes is None:
+                found = _uia_scroll_pattern_percents(current)
+                if isinstance(found, dict) and found:
+                    pattern_axes = {
+                        axis: float(value)
+                        for axis, value in found.items()
+                        if axis in {"vertical", "horizontal"}
+                    }
             if walker is None:
                 break
             parent = _uia_parent(walker, current)
@@ -1403,9 +1534,15 @@ def _collect_scroll_position(
                 _com_release(current)
             current = parent
             owned = parent is not None
-        if axes:
-            return axes
-        return legacy
+        if scrollbar_axes:
+            return scrollbar_axes, SCROLL_SOURCE_RANGE_VALUE
+        if leaf_axes:
+            return leaf_axes, SCROLL_SOURCE_RANGE_VALUE
+        if legacy is not None:
+            return legacy, SCROLL_SOURCE_RANGE_VALUE
+        if pattern_axes:
+            return pattern_axes, SCROLL_SOURCE_SCROLL_PATTERN
+        return None, None
     finally:
         if owned and current is not None:
             _com_release(current)
@@ -1418,11 +1555,13 @@ def _apply_scroll_percents(
     vertical: float | None = None,
     horizontal: float | None = None,
     limit: int = _UIA_PARENT_WALK_SCROLL,
+    absolute_range_value: bool = False,
 ) -> bool:
     """Set requested scroll axes under ``element`` using the same walk as read.
 
-    Prefers ScrollPattern.SetScrollPercent on the first scrollable ancestor.
-    Otherwise sets oriented RangeValue bars (legacy unoriented → vertical).
+    When ``absolute_range_value`` is True, only RangeValue.SetValue(absolute) is
+    used (ScrollBar raw Value path). Otherwise prefers ScrollPattern.SetScrollPercent,
+    then RangeValue percent-of-span for legacy callers.
     Returns True only when every requested axis was set.
     """
     requested: dict[str, float] = {}
@@ -1448,44 +1587,60 @@ def _apply_scroll_percents(
             if not remaining:
                 return True
 
-            pattern_axes = _uia_scroll_pattern_percents(current)
-            if isinstance(pattern_axes, dict) and pattern_axes:
-                h_arg = (
-                    remaining["horizontal"]
-                    if "horizontal" in remaining and "horizontal" in pattern_axes
-                    else None
-                )
-                v_arg = (
-                    remaining["vertical"]
-                    if "vertical" in remaining and "vertical" in pattern_axes
-                    else None
-                )
-                if h_arg is not None or v_arg is not None:
-                    if _uia_scroll_pattern_set_percents(
-                        current,
-                        horizontal=h_arg,
-                        vertical=v_arg,
-                    ):
-                        if h_arg is not None:
-                            set_axes.add("horizontal")
-                        if v_arg is not None:
+            if absolute_range_value:
+                oriented = _uia_range_value_axis_value(current)
+                if oriented is not None:
+                    axis, _current = oriented
+                    if axis in remaining and axis not in set_axes:
+                        if _uia_range_value_set_absolute(current, remaining[axis]):
+                            set_axes.add(axis)
+                elif "vertical" in remaining and "vertical" not in set_axes:
+                    raw = _uia_range_value_raw(current)
+                    if raw is not None:
+                        if _uia_range_value_set_absolute(
+                            current, remaining["vertical"]
+                        ):
                             set_axes.add("vertical")
-                # ScrollPattern owns this scrollable; do not keep walking for
-                # sibling RangeValue bars once a pattern is present.
-                return set_axes.issuperset(requested.keys())
+            else:
+                pattern_axes = _uia_scroll_pattern_percents(current)
+                if isinstance(pattern_axes, dict) and pattern_axes:
+                    h_arg = (
+                        remaining["horizontal"]
+                        if "horizontal" in remaining and "horizontal" in pattern_axes
+                        else None
+                    )
+                    v_arg = (
+                        remaining["vertical"]
+                        if "vertical" in remaining and "vertical" in pattern_axes
+                        else None
+                    )
+                    if h_arg is not None or v_arg is not None:
+                        if _uia_scroll_pattern_set_percents(
+                            current,
+                            horizontal=h_arg,
+                            vertical=v_arg,
+                        ):
+                            if h_arg is not None:
+                                set_axes.add("horizontal")
+                            if v_arg is not None:
+                                set_axes.add("vertical")
+                    # ScrollPattern owns this scrollable; do not keep walking for
+                    # sibling RangeValue bars once a pattern is present.
+                    return set_axes.issuperset(requested.keys())
 
-            oriented = _uia_range_value_axis_percent(current)
-            if oriented is not None:
-                axis, _percent = oriented
-                if axis in remaining and axis not in set_axes:
-                    if _uia_range_value_set_percent(current, remaining[axis]):
-                        set_axes.add(axis)
-            elif "vertical" in remaining and "vertical" not in set_axes:
-                # Unoriented RangeValue matches the legacy float read path.
-                raw = _uia_scroll_percent(current)
-                if raw is not None:
-                    if _uia_range_value_set_percent(current, remaining["vertical"]):
-                        set_axes.add("vertical")
+                oriented = _uia_range_value_axis_value(current)
+                if oriented is not None:
+                    axis, _current = oriented
+                    if axis in remaining and axis not in set_axes:
+                        if _uia_range_value_set_percent(current, remaining[axis]):
+                            set_axes.add(axis)
+                elif "vertical" in remaining and "vertical" not in set_axes:
+                    raw = _uia_range_value_raw(current)
+                    if raw is not None:
+                        if _uia_range_value_set_percent(
+                            current, remaining["vertical"]
+                        ):
+                            set_axes.add("vertical")
 
             if set_axes.issuperset(requested.keys()):
                 return True
@@ -1628,9 +1783,8 @@ def _read_uia_fields_impl(
             if isinstance(state, str) and state:
                 fields["control_state"] = state
         if want_scroll and point_element is not None:
-            # Prefer ScrollPattern (both axes). Else accumulate RangeValue bars
-            # classified by bbox orientation while walking parents.
-            collected = _collect_scroll_position(
+            # RangeValue.Value first (raw); else ScrollPattern percents.
+            collected, scroll_source = _collect_scroll_position(
                 point_element,
                 walker,
                 _UIA_PARENT_WALK_SCROLL,
@@ -1642,8 +1796,12 @@ def _read_uia_fields_impl(
                     if axis in {"vertical", "horizontal"}
                     and _is_scroll_percent_number(value)
                 }
+                if scroll_source:
+                    fields["scroll_source"] = scroll_source
             elif isinstance(collected, float):
                 fields["scroll"] = collected
+                if scroll_source:
+                    fields["scroll_source"] = scroll_source
         if want_focused:
             focused_value = None
             if focused is not None:
@@ -1693,6 +1851,7 @@ def _set_scroll_percents_impl(
     cursor_xy: tuple[int, int],
     vertical: float | None,
     horizontal: float | None,
+    absolute_range_value: bool = False,
 ) -> bool:
     """ElementFromPoint + parent walk, then SetScrollPercent / RangeValue SetValue."""
     if os.name != "nt":
@@ -1749,6 +1908,7 @@ def _set_scroll_percents_impl(
             vertical=vertical,
             horizontal=horizontal,
             limit=_UIA_PARENT_WALK_SCROLL,
+            absolute_range_value=absolute_range_value,
         )
     except Exception:
         return False
@@ -1768,12 +1928,13 @@ def set_scroll_percents(
     cursor_xy: tuple[int, int] | None = None,
     vertical: float | None = None,
     horizontal: float | None = None,
+    absolute_range_value: bool = False,
 ) -> bool:
-    """Set V/H scroll percents on the scrollable under the cursor (same find as read).
+    """Set V/H scroll on the scrollable under the cursor (same find as read).
 
     ``cursor_xy`` defaults to the last scrollbar drag pin, then the current
     pointer. Returns True only when every requested axis was set via
-    ScrollPattern or RangeValue.
+    ScrollPattern or RangeValue. ``absolute_range_value`` uses raw SetValue.
     """
     if vertical is None and horizontal is None:
         return False
@@ -1792,6 +1953,7 @@ def set_scroll_percents(
             cursor_xy=point,
             vertical=vertical,
             horizontal=horizontal,
+            absolute_range_value=absolute_range_value,
             timeout_s=2.5,
         )
     except Exception:
@@ -1810,11 +1972,58 @@ def _read_scroll_percents_impl(*, cursor_xy: tuple[int, int]) -> dict[str, float
     return _scroll_axis_percents(fields if isinstance(fields, dict) else None)
 
 
+def _read_scroll_sample_impl(*, cursor_xy: tuple[int, int]) -> dict[str, Any]:
+    """Return ``scroll`` + ``scroll_source`` from ElementFromPoint walk."""
+    fields = _read_uia_fields_impl(
+        cursor_xy=cursor_xy,
+        want_control=False,
+        want_focused=False,
+        want_scroll=True,
+    )
+    if not isinstance(fields, dict):
+        return {}
+    out: dict[str, Any] = {}
+    axes = _scroll_axis_percents(fields)
+    if axes:
+        out["scroll"] = axes
+    elif _is_scroll_percent_number(fields.get("scroll")):
+        out["scroll"] = float(fields["scroll"])
+    source = fields.get("scroll_source")
+    if isinstance(source, str) and source.strip():
+        out["scroll_source"] = source.strip()
+    return out
+
+
+def read_scroll_sample(
+    *,
+    cursor_xy: tuple[int, int] | None = None,
+) -> dict[str, Any]:
+    """Read scroll axes and ``scroll_source`` under ``cursor_xy``."""
+    point = (
+        cursor_xy
+        if cursor_xy is not None
+        else (last_scroll_pin_xy() or _cursor_xy())
+    )
+    if point is None:
+        return {}
+    from src.recorder.uia_thread import uia_call
+
+    try:
+        result = uia_call(
+            _read_scroll_sample_impl,
+            cursor_xy=point,
+            timeout_s=2.5,
+        )
+    except Exception:
+        return {}
+    return result if isinstance(result, dict) else {}
+
+
 def read_scroll_percents(
     *,
     cursor_xy: tuple[int, int] | None = None,
 ) -> dict[str, float]:
-    """Read V/H ScrollPercent under ``cursor_xy`` (pin / pointer). Empty on failure."""
+    """Read V/H scroll under ``cursor_xy`` (pin / pointer). Empty on failure."""
     point = (
         cursor_xy
         if cursor_xy is not None

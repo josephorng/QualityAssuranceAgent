@@ -9,8 +9,12 @@ import pytest
 
 def test_format_and_scrollbar_drag_scroll_percent_instruction() -> None:
     from src.recorder.verify_signals import (
+        SCROLL_SOURCE_RANGE_VALUE,
+        SCROLL_SOURCE_SCROLL_PATTERN,
         format_scroll_percent_instruction_token,
+        format_scroll_percent_label,
         scrollbar_drag_scroll_percent_instruction,
+        scrollbar_drag_scroll_value_instruction,
         scroll_percent_drag_endpoints,
     )
 
@@ -22,11 +26,47 @@ def test_format_and_scrollbar_drag_scroll_percent_instruction() -> None:
     ) == (77.8, 22.2)
     assert (
         scrollbar_drag_scroll_percent_instruction(
-            {"scroll": {"vertical": 77.8, "horizontal": 0.0}},
-            {"scroll": {"vertical": 22.2, "horizontal": 0.0}},
+            {
+                "scroll": {"vertical": 77.8, "horizontal": 0.0},
+                "scroll_source": SCROLL_SOURCE_SCROLL_PATTERN,
+            },
+            {
+                "scroll": {"vertical": 22.2, "horizontal": 0.0},
+                "scroll_source": SCROLL_SOURCE_SCROLL_PATTERN,
+            },
         )
         == "從滾動條的77.8%處拖到22.2%處"
     )
+    assert (
+        scrollbar_drag_scroll_value_instruction(
+            {
+                "scroll": {"vertical": 470.0},
+                "scroll_source": SCROLL_SOURCE_RANGE_VALUE,
+            },
+            {
+                "scroll": {"vertical": 890.0},
+                "scroll_source": SCROLL_SOURCE_RANGE_VALUE,
+            },
+        )
+        == "從滾動條的值470處拖到值890處"
+    )
+    assert (
+        scrollbar_drag_scroll_percent_instruction(
+            {
+                "scroll": {"vertical": 470.0},
+                "scroll_source": SCROLL_SOURCE_RANGE_VALUE,
+            },
+            {
+                "scroll": {"vertical": 890.0},
+                "scroll_source": SCROLL_SOURCE_RANGE_VALUE,
+            },
+        )
+        == "從滾動條的值470處拖到值890處"
+    )
+    assert format_scroll_percent_label(
+        {"vertical": 470.0}, source=SCROLL_SOURCE_RANGE_VALUE
+    ) == "V470"
+    assert format_scroll_percent_label({"vertical": 37.2}) == "V37%"
 
 
 def test_scroll_assertion_tolerance_is_exact() -> None:
@@ -99,9 +139,45 @@ def test_canonicalize_scroll_percents_uses_set_readback(
     assert sets and sets[0]["vertical"] == 16.8
 
 
+def test_canonicalize_skips_range_value_source() -> None:
+    from src.recorder import verify_signals
+
+    landed = verify_signals.canonicalize_scroll_percents(
+        cursor_xy=(1, 2),
+        scroll={"vertical": 470.0},
+        scroll_source=verify_signals.SCROLL_SOURCE_RANGE_VALUE,
+    )
+    assert landed == {"vertical": 470.0}
+
+
+def test_collect_scroll_position_prefers_range_value_raw(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.recorder import verify_signals
+
+    element = object()
+    monkeypatch.setattr(
+        verify_signals,
+        "_uia_range_value_axis_value",
+        lambda _el: ("vertical", 470.0),
+    )
+    monkeypatch.setattr(
+        verify_signals, "_uia_is_scrollbar_control", lambda _el: True
+    )
+    monkeypatch.setattr(verify_signals, "_uia_range_value_raw", lambda _el: 470.0)
+    monkeypatch.setattr(
+        verify_signals, "_uia_scroll_pattern_percents", lambda _el: {"vertical": 12.0}
+    )
+    axes, source = verify_signals._collect_scroll_position(element, None, 1)
+    assert source == verify_signals.SCROLL_SOURCE_RANGE_VALUE
+    assert axes == {"vertical": 470.0}
+
+
 def test_extract_scrollbar_drag_scroll_percents_supports_decimals() -> None:
     from cua_mcp.instruction_offset import (
         extract_scrollbar_drag_scroll_percents,
+        extract_scrollbar_drag_scroll_values,
+        extract_scroll_value,
         extract_track_percent,
     )
 
@@ -109,6 +185,16 @@ def test_extract_scrollbar_drag_scroll_percents_supports_decimals() -> None:
     assert extract_scrollbar_drag_scroll_percents(
         "從滾動條的77.8%處拖到22.2%處"
     ) == (77.8, 22.2)
+    assert extract_scroll_value("滾動條的值470處") == 470.0
+    assert extract_scrollbar_drag_scroll_values(
+        "從滾動條的值470處拖到值890處"
+    ) == (470.0, 890.0)
+    assert (
+        extract_scrollbar_drag_scroll_percents(
+            "從滾動條的值470處拖到值890處"
+        )
+        is None
+    )
 
 
 def test_drag_scrollbar_to_scroll_percent_stops_on_cross(

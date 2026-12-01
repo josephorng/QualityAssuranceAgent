@@ -3756,10 +3756,69 @@ def test_instruction_for_drag_scrollbar_uses_scroll_percent_signals() -> None:
         instruction_for_drag(
             vision,
             destination,
-            signals_before={"scroll": {"vertical": 77.8, "horizontal": 0.0}},
-            signals_after={"scroll": {"vertical": 22.2, "horizontal": 0.0}},
+            signals_before={
+                "scroll": {"vertical": 77.8, "horizontal": 0.0},
+                "scroll_source": "scroll_pattern",
+            },
+            signals_after={
+                "scroll": {"vertical": 22.2, "horizontal": 0.0},
+                "scroll_source": "scroll_pattern",
+            },
         )
         == "從滾動條的77.8%處拖到22.2%處"
+    )
+
+
+def test_instruction_for_drag_scrollbar_uses_range_value_signals() -> None:
+    """RangeValue raw Values rewrite Chinese 值N when before/after changed."""
+    vision = {
+        "local_cursor": (100, 20),
+        "scrollbar_track": {
+            "bbox": [90, 0, 20, 100],
+            "axis": "vertical",
+            "percent": 47,
+            "anchor_class": "scrollbar",
+        },
+        "candidates": [
+            {
+                "bbox": [90, 0, 20, 100],
+                "center": [100, 50],
+                "class_name": "scrollbar",
+                "text": None,
+            },
+        ],
+    }
+    destination = {
+        "local_cursor": (100, 80),
+        "scrollbar_track": {
+            "bbox": [90, 0, 20, 100],
+            "axis": "vertical",
+            "percent": 67,
+            "anchor_class": "scrollbar",
+        },
+        "candidates": [
+            {
+                "bbox": [90, 0, 20, 100],
+                "center": [100, 50],
+                "class_name": "scrollbar",
+                "text": None,
+            },
+        ],
+    }
+    assert (
+        instruction_for_drag(
+            vision,
+            destination,
+            signals_before={
+                "scroll": {"vertical": 470.0},
+                "scroll_source": "range_value",
+            },
+            signals_after={
+                "scroll": {"vertical": 890.0},
+                "scroll_source": "range_value",
+            },
+        )
+        == "從滾動條的值470處拖到值890處"
     )
 
 

@@ -7213,6 +7213,35 @@ def _mouse_select_fields_from_ocr_fallback_instruction(
     }
 
 
+def _instruction_is_scrollbar_metric_hub(instruction: str) -> bool:
+    """True for scrollbar track-percent or raw-Value drag/click hubs."""
+    from cua_mcp.instruction_offset import (
+        extract_scroll_value,
+        extract_track_percent,
+    )
+
+    text = str(instruction or "").strip()
+    if "滾動條" not in text:
+        return False
+    return (
+        extract_track_percent(text) is not None
+        or extract_scroll_value(text) is not None
+    )
+
+
+def _ocr_fallback_keeps_scrollbar_metric(
+    original_instruction: str,
+    fallback_instruction: str,
+) -> bool:
+    """False when a scrollbar+% / value hub would be rewritten to a non-bar twin."""
+    if not _instruction_is_scrollbar_metric_hub(original_instruction):
+        return True
+    fb_anchor, *_rest = parse_mouse_target_instruction(
+        str(fallback_instruction or "").strip()
+    )
+    return "滾動條" in str(fb_anchor or "")
+
+
 # Cache replay sets this so a recorded anchor must match by similarity.
 # A visual one-pass pick can click a different control that only means the same thing.
 _require_similarity_match: ContextVar[bool] = ContextVar(
@@ -7893,38 +7922,64 @@ async def _find_mouse_point_attempt(
             uia_snapshot_was_empty = not select_pool
             _log_info(f"move_mouse uia_first miss reason={uia_first_reason}")
             if ocr_fallback is not None:
-                _log_info(
-                    "move_mouse uia miss; YOLO+OCR fallback "
-                    f"instruction={ocr_fallback.instruction!r}"
+                keep_scrollbar_metric = _ocr_fallback_keeps_scrollbar_metric(
+                    instruction_text,
+                    str(ocr_fallback.instruction or ""),
                 )
-                fb_fields = _mouse_select_fields_from_ocr_fallback_instruction(
-                    ocr_fallback.instruction,
-                    list(ocr_fallback.nearby_objects) or None,
-                )
-                instruction_text = str(fb_fields["instruction_text"])
-                nearby_objects = fb_fields["nearby_objects"]
-                landmark_geometry = ocr_fallback.landmark_geometry
-                if hub_source is None:
-                    hub_source = _normalize_hub_source(
-                        getattr(ocr_fallback, "hub_source", None)
+                if keep_scrollbar_metric:
+                    _log_info(
+                        "move_mouse uia miss; YOLO+OCR fallback "
+                        f"instruction={ocr_fallback.instruction!r}"
                     )
-                recorded_anchor_match = bool(fb_fields["recorded_anchor_match"])
-                control_type_token = fb_fields["control_type_token"]
-                vision_mode = str(fb_fields["vision_mode"] or "")
-                vision_plan = fb_fields["vision_plan"]
-                allow_uia_select = bool(fb_fields["allow_uia_select"])
-                filter_by_control_type = bool(fb_fields["filter_by_control_type"])
-                anchor = str(fb_fields["anchor"] or "")
-                offset_dx = int(fb_fields["offset_dx"])
-                offset_dy = int(fb_fields["offset_dy"])
-                offset_from_twin_fallback = True
-                char_target = fb_fields["char_target"]
-                char_occurrence = int(fb_fields["char_occurrence"] or 0)
-                track_percent = fb_fields["track_percent"]
-                match_anchor = str(fb_fields["match_anchor"] or "")
-                nearby_hints = list(fb_fields["nearby_hints"])
-                nearby_labels = list(fb_fields["nearby_labels"])
-                nearby_phrases = list(fb_fields["nearby_phrases"])
+                    fb_fields = _mouse_select_fields_from_ocr_fallback_instruction(
+                        ocr_fallback.instruction,
+                        list(ocr_fallback.nearby_objects) or None,
+                    )
+                    instruction_text = str(fb_fields["instruction_text"])
+                    nearby_objects = fb_fields["nearby_objects"]
+                    landmark_geometry = ocr_fallback.landmark_geometry
+                    if hub_source is None:
+                        hub_source = _normalize_hub_source(
+                            getattr(ocr_fallback, "hub_source", None)
+                        )
+                    recorded_anchor_match = bool(fb_fields["recorded_anchor_match"])
+                    control_type_token = fb_fields["control_type_token"]
+                    vision_mode = str(fb_fields["vision_mode"] or "")
+                    vision_plan = fb_fields["vision_plan"]
+                    allow_uia_select = bool(fb_fields["allow_uia_select"])
+                    filter_by_control_type = bool(fb_fields["filter_by_control_type"])
+                    anchor = str(fb_fields["anchor"] or "")
+                    offset_dx = int(fb_fields["offset_dx"])
+                    offset_dy = int(fb_fields["offset_dy"])
+                    offset_from_twin_fallback = True
+                    char_target = fb_fields["char_target"]
+                    char_occurrence = int(fb_fields["char_occurrence"] or 0)
+                    track_percent = fb_fields["track_percent"]
+                    match_anchor = str(fb_fields["match_anchor"] or "")
+                    nearby_hints = list(fb_fields["nearby_hints"])
+                    nearby_labels = list(fb_fields["nearby_labels"])
+                    nearby_phrases = list(fb_fields["nearby_phrases"])
+                else:
+                    _log_info(
+                        "move_mouse uia miss; keep scrollbar metric instruction "
+                        f"original={instruction_text!r} "
+                        f"ignored_twin={ocr_fallback.instruction!r}"
+                    )
+                    vision_mode = "yolo_ocr"
+                    allow_uia_select = False
+                    filter_by_control_type = False
+                    recorded_anchor_match = False
+                    control_type_token = None
+                    vision_plan = _mouse_vision_plan(
+                        instruction_text, nearby_objects
+                    )
+                    if hub_source is None:
+                        hub_source = _normalize_hub_source(
+                            getattr(ocr_fallback, "hub_source", None)
+                        )
+                    if ocr_fallback.landmark_geometry is not None:
+                        landmark_geometry = ocr_fallback.landmark_geometry
+                    offset_from_twin_fallback = False
                 (
                     monitor_indices,
                     image_paths,

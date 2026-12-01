@@ -166,11 +166,75 @@ def test_collect_scroll_position_prefers_range_value_raw(
     )
     monkeypatch.setattr(verify_signals, "_uia_range_value_raw", lambda _el: 470.0)
     monkeypatch.setattr(
+        verify_signals,
+        "_uia_value_pattern_axis_value",
+        lambda _el: ("vertical", 42.0),
+    )
+    monkeypatch.setattr(
         verify_signals, "_uia_scroll_pattern_percents", lambda _el: {"vertical": 12.0}
     )
     axes, source = verify_signals._collect_scroll_position(element, None, 1)
     assert source == verify_signals.SCROLL_SOURCE_RANGE_VALUE
     assert axes == {"vertical": 470.0}
+
+
+def test_collect_scroll_position_uses_value_pattern_when_no_range_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.recorder import verify_signals
+
+    element = object()
+    monkeypatch.setattr(
+        verify_signals, "_uia_range_value_axis_value", lambda _el: None
+    )
+    monkeypatch.setattr(verify_signals, "_uia_range_value_raw", lambda _el: None)
+    monkeypatch.setattr(
+        verify_signals, "_uia_is_scrollbar_control", lambda _el: True
+    )
+    monkeypatch.setattr(
+        verify_signals,
+        "_uia_value_pattern_axis_value",
+        lambda _el: ("vertical", 42.0),
+    )
+    monkeypatch.setattr(
+        verify_signals, "_uia_scroll_pattern_percents", lambda _el: {"vertical": 12.0}
+    )
+    axes, source = verify_signals._collect_scroll_position(element, None, 1)
+    assert source == verify_signals.SCROLL_SOURCE_VALUE_PATTERN
+    assert axes == {"vertical": 42.0}
+
+
+def test_scrollbar_drag_instruction_uses_value_pattern_absolute() -> None:
+    from src.recorder.verify_signals import (
+        SCROLL_SOURCE_VALUE_PATTERN,
+        canonicalize_scroll_percents,
+        scrollbar_drag_scroll_percent_instruction,
+        scrollbar_drag_scroll_value_instruction,
+        scroll_source_uses_absolute_value,
+    )
+
+    assert scroll_source_uses_absolute_value(SCROLL_SOURCE_VALUE_PATTERN) is True
+    before = {
+        "scroll": {"vertical": 42.0},
+        "scroll_source": SCROLL_SOURCE_VALUE_PATTERN,
+    }
+    after = {
+        "scroll": {"vertical": 21.0},
+        "scroll_source": SCROLL_SOURCE_VALUE_PATTERN,
+    }
+    assert (
+        scrollbar_drag_scroll_value_instruction(before, after)
+        == "從滾動條的值42處拖到值21處"
+    )
+    assert (
+        scrollbar_drag_scroll_percent_instruction(before, after)
+        == "從滾動條的值42處拖到值21處"
+    )
+    assert canonicalize_scroll_percents(
+        cursor_xy=(1, 2),
+        scroll={"vertical": 21.0},
+        scroll_source=SCROLL_SOURCE_VALUE_PATTERN,
+    ) == {"vertical": 21.0}
 
 
 def test_extract_scrollbar_drag_scroll_percents_supports_decimals() -> None:

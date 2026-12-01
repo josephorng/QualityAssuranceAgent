@@ -54,6 +54,7 @@ def test_promote_scrollbar_track_candidate_moves_bar_to_primary() -> None:
 def test_signal_verify_fields_copies_scroll_source() -> None:
     from src.recorder.verify_signals import (
         SCROLL_SOURCE_RANGE_VALUE,
+        SCROLL_SOURCE_VALUE_PATTERN,
         signal_verify_fields,
     )
 
@@ -70,3 +71,17 @@ def test_signal_verify_fields_copies_scroll_source() -> None:
     )
     assert fields["scroll"] == {"vertical": 890.0}
     assert fields["scroll_source"] == SCROLL_SOURCE_RANGE_VALUE
+
+    value_fields = signal_verify_fields(
+        {
+            "scroll": {"vertical": 42.0},
+            "scroll_source": SCROLL_SOURCE_VALUE_PATTERN,
+        },
+        {
+            "scroll": {"vertical": 21.0},
+            "scroll_source": SCROLL_SOURCE_VALUE_PATTERN,
+        },
+        kind="drag",
+    )
+    assert value_fields["scroll"] == {"vertical": 21.0}
+    assert value_fields["scroll_source"] == SCROLL_SOURCE_VALUE_PATTERN

@@ -318,3 +318,31 @@ async def test_retry_set_recorded_scroll_absolute_for_range_value(monkeypatch) -
             "absolute_range_value": True,
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_retry_set_recorded_scroll_absolute_for_value_pattern(
+    monkeypatch,
+) -> None:
+    brain = _brain()
+    calls: list[dict] = []
+
+    def _fake_set(**kwargs: object) -> bool:
+        calls.append(dict(kwargs))
+        return True
+
+    monkeypatch.setattr("src.brain.module.set_scroll_percents", _fake_set)
+
+    ok = await brain._retry_set_recorded_scroll(
+        {"scroll": {"vertical": 21.0}, "scroll_source": "value_pattern"}
+    )
+
+    assert ok is True
+    assert calls == [
+        {
+            "cursor_xy": None,
+            "vertical": 21.0,
+            "horizontal": None,
+            "absolute_range_value": True,
+        }
+    ]

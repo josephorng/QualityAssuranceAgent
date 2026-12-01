@@ -55,7 +55,7 @@ def test_notify_replay_phase_publishes_vision_path(monkeypatch) -> None:
 
 
 def test_finish_deferred_ocr_keeps_uia_path_on_amber_badge(monkeypatch) -> None:
-    """UIA-internal deferred OCR must keep the amber path on UIA, not YOLO+OCR."""
+    """Landmark/subtarget OCR under UIA-first keeps UIA; committed fallback paints YOLO+OCR."""
     from cua_mcp.select_mouse_target import _finish_deferred_ocr_pendings
 
     phases: list[str] = []
@@ -77,10 +77,11 @@ def test_finish_deferred_ocr_keeps_uia_path_on_amber_badge(monkeypatch) -> None:
         coord_offset = (0, 0)
         ocr_cache_key = 1
 
+    # Constellation / subtarget landmark labeling — still UIA path.
     _finish_deferred_ocr_pendings(
         [_Pending()],  # type: ignore[list-item]
         timing_base={"capture_s": 0.1},
-        vision_path="uia_yolo_subtarget",
+        vision_path="uia",
     )
     assert phases == ["選取 · OCR"]
     assert paths == ["UIA"]
@@ -88,10 +89,27 @@ def test_finish_deferred_ocr_keeps_uia_path_on_amber_badge(monkeypatch) -> None:
     _finish_deferred_ocr_pendings(
         [_Pending()],  # type: ignore[list-item]
         timing_base={"capture_s": 0.1},
+        vision_path="uia_yolo_subtarget",
+    )
+    assert phases[-1] == "選取 · OCR"
+    assert paths[-1] == "UIA"
+
+    # Pure YOLO+OCR step (or after click-target commit) may paint YOLO+OCR.
+    _finish_deferred_ocr_pendings(
+        [_Pending()],  # type: ignore[list-item]
+        timing_base={"capture_s": 0.1},
         vision_path="yolo_ocr",
     )
     assert phases[-1] == "選取 · OCR"
     assert paths[-1] == "YOLO+OCR"
+
+
+def test_replay_vision_path_label_uia_covers_landmark_ocr_tokens() -> None:
+    """Amber path treats UIA landmark-OCR tokens as UIA, not YOLO+OCR."""
+    assert _replay_vision_path_label("uia") == "UIA"
+    assert _replay_vision_path_label("uia_yolo_constellation_efp") == "UIA"
+    assert _replay_vision_path_label("uia_yolo_subtarget") == "UIA"
+    assert _replay_vision_path_label("yolo_ocr") == "YOLO+OCR"
 
 
 

@@ -7224,12 +7224,14 @@ async def test_find_mouse_point_uia_first_miss_runs_ocr_then_select(
             },
         )
 
-    def fake_finish(pendings, *, timing_base):
+    def fake_finish(pendings, *, timing_base, vision_path=None):
         assert pendings == [pending]
         timing = dict(timing_base)
         timing["ocr_s"] = 0.5
         timing["ocr_fresh"] = 1
         timing["uia_first_hit"] = False
+        if vision_path is not None:
+            timing["vision_path"] = vision_path
         timing.pop("_ocr_pending", None)
         timing.pop("uia_first_pending", None)
         return [uia_a, uia_b, ocr_det], timing

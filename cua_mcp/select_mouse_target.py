@@ -4555,8 +4555,9 @@ def _finish_deferred_ocr_pendings(
     (they already include YOLO/UIA from the pending snapshot).
 
     ``vision_path`` keeps the amber badge honest during OCR: pass a ``uia_*``
-    token for UIA-internal deferred OCR (subtarget), or ``yolo_ocr`` when this
-    finish is the committed YOLO+OCR fallback.
+    / ``uia`` token while OCR only labels landmarks (or subtarget glyphs) for
+    UIA-first. Pass ``yolo_ocr`` only when finishing OCR for a committed
+    YOLO+OCR click-target fallback (or a pure YOLO+OCR step).
     """
     if pendings:
         _notify_replay_phase("選取 · OCR", vision_path=vision_path)
@@ -7872,6 +7873,9 @@ async def _find_mouse_point_attempt(
         uia_first_measured = True
         select_pool: list[UiDetection] = []
         # Amber badge: current action is under UIA for the whole first-pass.
+        # Nearby landmarks are always YOLO+OCR-labeled, but that OCR is support
+        # for UIA-first — keep the path row on UIA until a YOLO+OCR *target*
+        # commit (see below after ``uia_first_chosen is None`` select).
         _notify_replay_vision_path("uia")
         if constellation_joint:
             _notify_replay_phase("選取 · YOLO", vision_path="uia")
@@ -7902,18 +7906,45 @@ async def _find_mouse_point_attempt(
             capture_s = float(
                 constellation_yolo_timing.get("capture_s", capture_s)
             )
-            constellation_yolo_dets = (
-                _constellation_yolo_dets_from_deferred_timing(
-                    constellation_yolo_timing
-                )
+            deferred_constellation = _extract_deferred_ocr_pendings(
+                constellation_yolo_timing
             )
+            if deferred_constellation:
+                # Label landmarks under UIA before EFP constellation match.
+                constellation_yolo_dets, constellation_yolo_timing = (
+                    await asyncio.to_thread(
+                        _finish_deferred_ocr_pendings,
+                        deferred_constellation,
+                        timing_base={
+                            **constellation_yolo_timing,
+                            "capture_s": capture_s,
+                        },
+                        vision_path="uia",
+                    )
+                )
+                capture_s = float(
+                    constellation_yolo_timing.get("capture_s", capture_s)
+                )
+                _write_yolo_ocr_sidecars(
+                    captured,
+                    image_paths,
+                    constellation_yolo_dets,
+                    constellation_yolo_timing,
+                )
+            else:
+                constellation_yolo_dets = (
+                    _constellation_yolo_dets_from_deferred_timing(
+                        constellation_yolo_timing
+                    )
+                )
             select_pool = _sort_detections_reading_order(
                 list(constellation_yolo_dets)
             )
             _log_info(
                 "move_mouse uia_first constellation_yolo "
-                f"deferred n={len(constellation_yolo_dets)} "
-                f"yolo_s={float(constellation_yolo_timing.get('yolo_s', 0.0)):.3f}"
+                f"n={len(constellation_yolo_dets)} "
+                f"yolo_s={float(constellation_yolo_timing.get('yolo_s', 0.0)):.3f} "
+                f"ocr_s={float(constellation_yolo_timing.get('ocr_s', 0.0)):.3f}"
             )
         _notify_replay_phase("選取 · EFP路徑", vision_path="uia")
         uia_first_chosen, uia_first_reason = _select_uia_snapshot(select_pool)
@@ -8061,6 +8092,10 @@ async def _find_mouse_point_attempt(
             else:
                 detections = _sort_detections_reading_order(uia_dets)
             yolo_s_hit = float(constellation_yolo_timing.get("yolo_s", 0.0))
+            ocr_s_hit = float(constellation_yolo_timing.get("ocr_s", 0.0))
+            icon_ocr_hit = float(
+                constellation_yolo_timing.get("icon_ocr_retry_s", 0.0)
+            )
             vision_timing = {
                 "capture_s": capture_s,
                 "uia_first_s": uia_first_s,
@@ -8075,9 +8110,15 @@ async def _find_mouse_point_attempt(
                 "uia_text_s": float(
                     constellation_yolo_timing.get("uia_text_s", 0.0)
                 ),
-                "ocr_s": 0.0,
-                "icon_ocr_retry_s": 0.0,
-                "total_s": float(capture_s) + float(uia_first_s) + yolo_s_hit,
+                "ocr_s": ocr_s_hit,
+                "icon_ocr_retry_s": icon_ocr_hit,
+                "total_s": (
+                    float(capture_s)
+                    + float(uia_first_s)
+                    + yolo_s_hit
+                    + ocr_s_hit
+                    + icon_ocr_hit
+                ),
                 "vision_path": (
                     "uia_yolo_constellation_efp"
                     if constellation_yolo_dets
@@ -8085,6 +8126,19 @@ async def _find_mouse_point_attempt(
                 ),
                 "uia_first_hit": True,
             }
+            for key in (
+                "ocr_roi",
+                "ocr_rois",
+                "ocr_roi_pad",
+                "ocr_reused",
+                "ocr_fresh",
+                "uia_text_orphans",
+                "uia_text_ocr_skipped",
+                "debug_layers",
+                "debug_layers_by_monitor",
+            ):
+                if key in constellation_yolo_timing:
+                    vision_timing[key] = constellation_yolo_timing[key]
             _notify_replay_vision_path(vision_timing.get("vision_path"))
             ocr_pendings = []
             if commit_efp_synth and ocr_fallback is not None:
@@ -8106,8 +8160,8 @@ async def _find_mouse_point_attempt(
                 _log_info(
                     "move_mouse uia_first=hit; skipping YOLO"
                     if not constellation_yolo_dets
-                    else "move_mouse uia_first=hit; constellation YOLO already ran "
-                    "(OCR still deferred)"
+                    else "move_mouse uia_first=hit; constellation YOLO+landmark "
+                    "OCR already ran"
                 )
         elif uia_first_chosen is not None and ocr_fallback is not None:
             # Repaired YOLO step: UIA picked a real FindAll pane/item; YOLO
@@ -8652,10 +8706,12 @@ async def _find_mouse_point_attempt(
         # Defer leftover OCR only when a UIA soft-select might skip it.
         # （YOLO+OCR）never commits via UIA, so OCR must run during capture
         # (and overlaps the parallel UIA replay-repair walk when present).
-        # While deferring for a possible UIA hit, keep the amber path on UIA —
-        # only paint YOLO+OCR once this branch is the committed fallback.
+        # Nearby-landmark OCR after a UIA-first miss still keeps the amber path
+        # on UIA; flip to YOLO+OCR only when the *click target* commits below.
         defer_ocr = bool(allow_uia_select)
-        live_vision_path = "uia" if defer_ocr else "yolo_ocr"
+        live_vision_path = (
+            "uia" if (uia_first_measured or defer_ocr) else "yolo_ocr"
+        )
         _notify_replay_phase(
             "選取 · YOLO" if defer_ocr else "選取 · OCR",
             vision_path=live_vision_path,
@@ -8749,15 +8805,19 @@ async def _find_mouse_point_attempt(
         )
         if uia_first_chosen is None:
             _log_info(f"move_mouse uia_first miss reason={uia_first_reason}")
+            # Still landmark/candidate labeling; path flips at YOLO target commit.
+            pending_path = (
+                "uia" if (uia_first_measured or allow_uia_select) else "yolo_ocr"
+            )
             detections, vision_timing = await asyncio.to_thread(
                 _finish_deferred_ocr_pendings,
                 ocr_pendings,
                 timing_base=vision_timing,
-                vision_path="yolo_ocr",
+                vision_path=pending_path,
             )
             capture_s = float(vision_timing.get("capture_s", 0.0))
-            vision_timing["vision_path"] = "yolo_ocr"
-            _notify_replay_vision_path("yolo_ocr")
+            vision_timing["vision_path"] = pending_path
+            _notify_replay_vision_path(pending_path)
             _write_yolo_ocr_sidecars(
                 captured, image_paths, detections, vision_timing
             )
@@ -8777,7 +8837,9 @@ async def _find_mouse_point_attempt(
             _log_info("move_mouse uia_first=hit; skipping leftover OCR")
     elif ocr_pendings and not detections:
         # Should not happen (pending implies partial candidates), but finish anyway.
-        pending_path = "uia" if allow_uia_select else "yolo_ocr"
+        pending_path = (
+            "uia" if (uia_first_measured or allow_uia_select) else "yolo_ocr"
+        )
         detections, vision_timing = await asyncio.to_thread(
             _finish_deferred_ocr_pendings,
             ocr_pendings,
@@ -8790,14 +8852,16 @@ async def _find_mouse_point_attempt(
     elif ocr_pendings and not allow_uia_select:
         # Safety net: （YOLO+OCR）normally runs OCR during capture (defer_ocr=
         # False). If a pending still arrives, finish it before select/repair.
+        # After UIA-first, keep UIA on the badge until the target commits.
+        pending_path = "uia" if uia_first_measured else "yolo_ocr"
         detections, vision_timing = await asyncio.to_thread(
             _finish_deferred_ocr_pendings,
             ocr_pendings,
             timing_base=vision_timing,
-            vision_path="yolo_ocr",
+            vision_path=pending_path,
         )
         capture_s = float(vision_timing.get("capture_s", 0.0))
-        vision_timing["vision_path"] = "yolo_ocr"
+        vision_timing["vision_path"] = pending_path
         ocr_pendings = []
         _write_yolo_ocr_sidecars(
             captured, image_paths, detections, vision_timing
@@ -9060,6 +9124,12 @@ async def _find_mouse_point_attempt(
         if char_center is not None:
             meta["char_center"] = char_center
         return _pack(resolved_x, resolved_y, meta)
+
+    # UIA-first missed (or never ran): the click target is now YOLO+OCR.
+    # Landmark OCR above may have kept the amber path on UIA — flip only here.
+    vision_timing["vision_path"] = "yolo_ocr"
+    vision_timing["uia_first_hit"] = False
+    _notify_replay_vision_path("yolo_ocr")
 
     if not detections:
         if similarity_match_required():

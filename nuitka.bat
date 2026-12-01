@@ -108,8 +108,14 @@ if !BUILD_EXIT! EQU 0 (
     python scripts/release_version_log.py --version !APP_VERSION!
     if errorlevel 1 (
         echo Warning: release_version_log.py failed; VERSION was not advanced.
+        set "NOTIFY_MSG=Build succeeded but VERSION was not advanced.`nElapsed: !BUILD_ELAPSED_FMT!`nOutput: %OUTPUT_DIR%\%APPNAME%.exe"
+        set "NOTIFY_ICON=Warning"
+        set "NOTIFY_TITLE=%APPNAME% build - warning"
     ) else (
         echo Released version: !APP_VERSION!
+        set "NOTIFY_MSG=Build Successful!`nVersion: !APP_VERSION!`nElapsed: !BUILD_ELAPSED_FMT!`nOutput: %OUTPUT_DIR%\%APPNAME%.exe"
+        set "NOTIFY_ICON=Information"
+        set "NOTIFY_TITLE=%APPNAME% build - done"
     )
     echo ========================================
 ) else (
@@ -118,6 +124,12 @@ if !BUILD_EXIT! EQU 0 (
     echo Build Failed with error code !BUILD_EXIT!
     echo VERSION left at !LAST_VERSION! ^(not advanced^)
     echo !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+    set "NOTIFY_MSG=Build Failed with error code !BUILD_EXIT!`nVERSION left at !LAST_VERSION!`nElapsed: !BUILD_ELAPSED_FMT!"
+    set "NOTIFY_ICON=Error"
+    set "NOTIFY_TITLE=%APPNAME% build - failed"
 )
+
+:: Popup so you notice when a long RELEASE build finishes (even if the console is buried).
+powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show(\"!NOTIFY_MSG!\", \"!NOTIFY_TITLE!\", 'OK', '!NOTIFY_ICON!')"
 
 pause

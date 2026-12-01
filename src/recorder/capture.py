@@ -1155,6 +1155,28 @@ def _merge_scroll_into_signals(
     return out
 
 
+def _signals_have_scroll(signals: dict[str, Any] | None) -> bool:
+    """True when ``signals`` already carries a usable scroll before/after sample."""
+    if not isinstance(signals, dict):
+        return False
+    return bool(_normalize_scroll_axes(signals.get("scroll")))
+
+
+def _merge_idle_efp_scroll_into_signals(
+    signals: dict[str, Any] | None,
+    idle: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Copy idle-EFP ``scroll`` / ``scroll_source`` into press signals (hook-safe)."""
+    if not isinstance(idle, dict):
+        return signals
+    source = idle.get("scroll_source")
+    return _merge_scroll_into_signals(
+        signals,
+        idle.get("scroll"),
+        scroll_source=str(source) if isinstance(source, str) else None,
+    )
+
+
 def _canonicalize_signals_scroll(
     signals: dict[str, Any] | None,
     *,
@@ -3054,6 +3076,8 @@ class RecordingSession:
         _ = run_dir
         windows_before = self._cached_windows_before()
         signals_before = self._cached_signals_before()
+        # Seal the previous event's after from settle cache before latching this
+        # press's idle-EFP scroll onto signals_before.
         self._seal_open_after_cache(windows_before, signals_before)
         click_window = self._click_window_payload_at(x, y)
         with self._lock:
@@ -3061,16 +3085,18 @@ class RecordingSession:
             seq = self._left_press_seq
             self._pending_screenshot = None
             self._pending_windows_before = windows_before or None
-            self._pending_signals_before = signals_before
             self._pending_click_window = click_window
             self._left_press_captures[seq] = (None, windows_before or None)
-            self._left_press_signals[seq] = signals_before
             self._left_press_click_windows[seq] = click_window
             self._left_press_uia[seq] = None
             # Hook-safe memcpy of already-probed idle EFP (no live UIA here).
-            self._left_press_efp_idle[seq] = self._idle_efp_payload_near_press_locked(
-                x, y
-            )
+            idle = self._idle_efp_payload_near_press_locked(x, y)
+            self._left_press_efp_idle[seq] = idle
+            # True drag-before scroll comes from idle LED probe, not post-release
+            # pin re-read. Latch after sealing the prior after-cache.
+            signals_before = _merge_idle_efp_scroll_into_signals(signals_before, idle)
+            self._pending_signals_before = signals_before
+            self._left_press_signals[seq] = signals_before
         settle_frame, settle_latch_note = self._latch_settle_frame(x, y)
         self._enqueue(
             _DeferredCaptureJob(
@@ -5577,9 +5603,14 @@ class RecordingSession:
             pending_windows = self._start_windows_before()
         if not signals_before:
             signals_before = self._start_signals_before()
-        # Drag press pin → RangeValue / ScrollPercent for signals_before so
-        # Value instructions and window_verify.scroll have a before sample.
-        if job.kind == "drag" and job.cursor_xy is not None:
+        # Drag fallback: when idle EFP did not latch a press-time scroll, sample
+        # the press pin after release. Never overwrite a real before (post-drag
+        # pin reads see the resting value and erase the delta).
+        if (
+            job.kind == "drag"
+            and job.cursor_xy is not None
+            and not _signals_have_scroll(signals_before)
+        ):
             pin_xy = (int(job.cursor_xy[0]), int(job.cursor_xy[1]))
             try:
                 sample = read_scroll_sample(cursor_xy=pin_xy)

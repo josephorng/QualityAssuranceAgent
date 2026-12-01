@@ -4282,7 +4282,12 @@ def test_resolve_window_change_records_failure_reasons() -> None:
 
 
 def test_merge_scroll_into_signals_accepts_float_range_value() -> None:
-    from src.recorder.capture import _merge_scroll_into_signals, _normalize_scroll_axes
+    from src.recorder.capture import (
+        _merge_idle_efp_scroll_into_signals,
+        _merge_scroll_into_signals,
+        _normalize_scroll_axes,
+        _signals_have_scroll,
+    )
 
     assert _normalize_scroll_axes(470.0) == {"vertical": 470.0}
     assert _normalize_scroll_axes({"horizontal": 12.5}) == {"horizontal": 12.5}
@@ -4294,26 +4299,22 @@ def test_merge_scroll_into_signals_accepts_float_range_value() -> None:
     assert merged is not None
     assert merged["scroll"] == {"vertical": 890.0}
     assert merged["scroll_source"] == "range_value"
-
-
-def test_drag_emit_merges_scroll_into_signals_before(tmp_path, monkeypatch) -> None:
-    """Drag press pin scroll is attached to signals_before before persist."""
-    from src.recorder.capture import RecordingSession, _DeferredCaptureJob
-
-    session = RecordingSession(runs_root=tmp_path)
-    captured: list[object] = []
-
-    def _fake_persist(item: object) -> None:
-        captured.append(item)
-
-    monkeypatch.setattr(session, "_persist_queued_event", _fake_persist)
-    monkeypatch.setattr(
-        "src.recorder.capture.read_scroll_sample",
-        lambda **_k: {
-            "scroll": {"vertical": 470.0},
-            "scroll_source": "range_value",
+    assert _signals_have_scroll(merged)
+    assert not _signals_have_scroll({"foreground": {"title": "App"}})
+    idle_merged = _merge_idle_efp_scroll_into_signals(
+        {"foreground": {"title": "App"}},
+        {
+            "name": "Position",
+            "scroll": {"vertical": 8.0},
+            "scroll_source": "value_pattern",
         },
     )
+    assert idle_merged is not None
+    assert idle_merged["scroll"] == {"vertical": 8.0}
+    assert idle_merged["scroll_source"] == "value_pattern"
+
+
+def _patch_drag_emit_screenshot_helpers(monkeypatch) -> None:
     monkeypatch.setattr(
         "src.recorder.capture._finalize_screenshot",
         lambda *_a, **_k: ("shot.jpeg", 1, (0, 0)),
@@ -4330,6 +4331,33 @@ def test_drag_emit_merges_scroll_into_signals_before(tmp_path, monkeypatch) -> N
         "src.recorder.capture._copy_mouse_down_screenshot_as_drag_end",
         lambda *_a, **_k: ("end.jpeg", 1, (0, 0)),
     )
+
+
+def test_drag_emit_merges_scroll_into_signals_before(tmp_path, monkeypatch) -> None:
+    """When press signals lack scroll, emit falls back to a press-pin sample."""
+    from src.recorder.capture import RecordingSession, _DeferredCaptureJob
+
+    session = RecordingSession(runs_root=tmp_path)
+    captured: list[object] = []
+    sample_calls: list[tuple[int, int]] = []
+
+    def _fake_persist(item: object) -> None:
+        captured.append(item)
+
+    def _fake_read_scroll_sample(*, cursor_xy=None, **_k):
+        if cursor_xy is not None:
+            sample_calls.append((int(cursor_xy[0]), int(cursor_xy[1])))
+        return {
+            "scroll": {"vertical": 470.0},
+            "scroll_source": "range_value",
+        }
+
+    monkeypatch.setattr(session, "_persist_queued_event", _fake_persist)
+    monkeypatch.setattr(
+        "src.recorder.capture.read_scroll_sample",
+        _fake_read_scroll_sample,
+    )
+    _patch_drag_emit_screenshot_helpers(monkeypatch)
 
     with session._lock:
         session._run_dir = tmp_path
@@ -4354,11 +4382,121 @@ def test_drag_emit_merges_scroll_into_signals_before(tmp_path, monkeypatch) -> N
         )
     )
 
+    assert sample_calls == [(1744, 477)]
     assert len(captured) == 1
     item = captured[0]
     assert getattr(item, "signals_before", None) is not None
     assert item.signals_before["scroll"] == {"vertical": 470.0}
     assert item.signals_before["scroll_source"] == "range_value"
+
+
+def test_drag_emit_keeps_latched_scroll_before(tmp_path, monkeypatch) -> None:
+    """Emit must not overwrite a press-time idle-EFP scroll with a post-drag read."""
+    from src.recorder.capture import RecordingSession, _DeferredCaptureJob
+
+    session = RecordingSession(runs_root=tmp_path)
+    captured: list[object] = []
+    sample_calls: list[tuple[int, int]] = []
+
+    def _fake_persist(item: object) -> None:
+        captured.append(item)
+
+    def _fake_read_scroll_sample(*, cursor_xy=None, **_k):
+        if cursor_xy is not None:
+            sample_calls.append((int(cursor_xy[0]), int(cursor_xy[1])))
+        return {
+            "scroll": {"vertical": 1.0},
+            "scroll_source": "value_pattern",
+        }
+
+    monkeypatch.setattr(session, "_persist_queued_event", _fake_persist)
+    monkeypatch.setattr(
+        "src.recorder.capture.read_scroll_sample",
+        _fake_read_scroll_sample,
+    )
+    _patch_drag_emit_screenshot_helpers(monkeypatch)
+
+    with session._lock:
+        session._run_dir = tmp_path
+        session._left_press_seq = 1
+        session._left_press_captures[1] = (None, None)
+        session._left_press_signals[1] = {
+            "foreground": {"title": "App"},
+            "scroll": {"vertical": 8.0},
+            "scroll_source": "value_pattern",
+        }
+        session._left_press_click_windows[1] = None
+        session._left_press_efp[1] = {
+            "name": "Position",
+            "control_type": "thumb",
+        }
+
+    session._worker_emit_left_gesture(
+        _DeferredCaptureJob(
+            action="emit_left_gesture",
+            kind="drag",
+            cursor_xy=(1746, 273),
+            end_xy=(1745, 162),
+            event_index=1,
+            timestamp_utc="t",
+            press_seq=1,
+        )
+    )
+
+    assert sample_calls == []
+    assert len(captured) == 1
+    item = captured[0]
+    assert item.signals_before["scroll"] == {"vertical": 8.0}
+    assert item.signals_before["scroll_source"] == "value_pattern"
+
+
+def test_left_press_latches_idle_efp_scroll_into_signals_before(
+    tmp_path, monkeypatch
+) -> None:
+    """Near-press idle EFP scroll is copied into press signals after prior after-seal."""
+    from src.recorder.capture import RecordingSession
+
+    session = RecordingSession(runs_root=tmp_path)
+    sealed: list[dict[str, Any] | None] = []
+
+    def _fake_seal(
+        _windows: object,
+        signals: dict[str, Any] | None,
+    ) -> None:
+        sealed.append(dict(signals) if isinstance(signals, dict) else None)
+
+    monkeypatch.setattr(session, "_seal_open_after_cache", _fake_seal)
+    monkeypatch.setattr(session, "_click_window_payload_at", lambda *_a, **_k: None)
+    monkeypatch.setattr(session, "_latch_settle_frame", lambda *_a, **_k: (None, None))
+    monkeypatch.setattr(session, "_enqueue", lambda *_a, **_k: None)
+    monkeypatch.setattr(session, "_capture_pending_drag_end_screens", lambda: None)
+
+    with session._lock:
+        session._run_dir = tmp_path
+        session._last_settle_signals = {"foreground": {"title": "App"}}
+        session._idle_efp_cursor_xy = (1746, 273)
+        session._idle_efp_payload = {
+            "name": "Position",
+            "value": "",
+            "control_type": "thumb",
+            "bbox": [1737, 232, 15, 139],
+            "scroll": {"vertical": 8.0},
+            "scroll_source": "value_pattern",
+            "scroll_label": "V8",
+        }
+
+    session._capture_pending_left_press(tmp_path, 1746, 273)
+
+    assert sealed == [{"foreground": {"title": "App"}}]
+    press_signals = session._left_press_signals[1]
+    assert press_signals is not None
+    assert press_signals["scroll"] == {"vertical": 8.0}
+    assert press_signals["scroll_source"] == "value_pattern"
+    assert "scroll_label" not in press_signals
+    assert session._pending_signals_before == press_signals
+    idle = session._left_press_efp_idle[1]
+    assert idle is not None
+    assert idle["scroll"] == {"vertical": 8.0}
 
 
 def test_resolve_window_change_sealed_click_resamples_missing_combo() -> None:

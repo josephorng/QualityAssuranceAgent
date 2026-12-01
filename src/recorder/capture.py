@@ -6210,6 +6210,48 @@ class RecordingSession:
             # Keep the window enum + fast signals even when UIA stalls; only
             # the UIA fields are missing (timed-out reader returned {}).
             uia_after_timed_out = bool(uia_timed_out["value"])
+            # Window-step UIA shares a 1.0s cut; when it times out (or scroll is
+            # missing), retry the short pin→parent scroll walk on its own budget
+            # so drag instructions can still use ScrollPercent / 值N.
+            if item.kind in SCROLL_POSITION_KINDS and (
+                uia_after_timed_out
+                or not isinstance(signals_after, dict)
+                or "scroll" not in signals_after
+            ):
+                pin_xy = (
+                    (int(item.cursor_xy[0]), int(item.cursor_xy[1]))
+                    if (
+                        isinstance(item.cursor_xy, (list, tuple))
+                        and len(item.cursor_xy) >= 2
+                        and item.cursor_xy[0] is not None
+                        and item.cursor_xy[1] is not None
+                    )
+                    else None
+                )
+                if pin_xy is not None:
+                    try:
+                        sample = read_scroll_sample(cursor_xy=pin_xy)
+                    except Exception:
+                        sample = {}
+                    scroll = (
+                        sample.get("scroll") if isinstance(sample, dict) else None
+                    )
+                    source = (
+                        sample.get("scroll_source")
+                        if isinstance(sample, dict)
+                        else None
+                    )
+                    if isinstance(scroll, dict):
+                        signals_after = _merge_scroll_into_signals(
+                            signals_after if isinstance(signals_after, dict) else {},
+                            scroll,
+                            scroll_source=(
+                                str(source) if isinstance(source, str) else None
+                            ),
+                        )
+                        signals_after = _canonicalize_signals_scroll(
+                            signals_after, cursor_xy=pin_xy
+                        ) or signals_after
         change: dict[str, Any] | None = None
         title: str | None = None
         debug: dict[str, Any] = {}

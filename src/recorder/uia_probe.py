@@ -1912,12 +1912,16 @@ def uia_text_element_at_point(
 
 def _element_signature(
     element: ctypes.c_void_p,
-) -> dict[str, str]:
+    *,
+    include_scrollbar_bbox: bool = False,
+) -> dict[str, Any]:
     """Lightweight ControlView fingerprint (omit empty keys).
 
-    Shape: ``{control_type?, name?, automation_id?}``.
+    Shape: ``{control_type?, name?, automation_id?, bbox?}``. ``bbox`` is only
+    attached for ScrollBar hosts when ``include_scrollbar_bbox`` is True so
+    thumb EFP peers can reuse the parent track rectangle for percent geometry.
     """
-    out: dict[str, str] = {}
+    out: dict[str, Any] = {}
     control_type = control_type_token_from_id(_element_control_type(element))
     if control_type:
         out["control_type"] = control_type
@@ -1929,6 +1933,14 @@ def _element_signature(
     automation_id = str(_element_automation_id(element) or "").strip()
     if automation_id:
         out["automation_id"] = automation_id
+    if include_scrollbar_bbox and _efp_parent_signature_is_scrollbar(out):
+        bounds = _element_bounding_xyxy(element)
+        if bounds is not None:
+            left, top, right, bottom = bounds
+            width = int(right) - int(left)
+            height = int(bottom) - int(top)
+            if width > 0 and height > 0:
+                out["bbox"] = [int(left), int(top), width, height]
     return out
 
 
@@ -1937,9 +1949,12 @@ def _element_parents_chain(
     element: ctypes.c_void_p,
     *,
     max_depth: int = _EFP_PARENTS_MAX_CLIMB,
-) -> list[dict[str, str]]:
-    """Climb ControlView parents: immediate parent first → root last."""
-    chain: list[dict[str, str]] = []
+) -> list[dict[str, Any]]:
+    """Climb ControlView parents: immediate parent first → root last.
+
+    ScrollBar parents also carry screen ``bbox`` xywh for track-percent peers.
+    """
+    chain: list[dict[str, Any]] = []
     current = element
     owned = False
     seen: set[int] = set()
@@ -1957,7 +1972,7 @@ def _element_parents_chain(
                 break
             if addr:
                 seen.add(addr)
-            sig = _element_signature(parent)
+            sig = _element_signature(parent, include_scrollbar_bbox=True)
             if sig:
                 chain.append(sig)
             current = parent
@@ -1968,28 +1983,62 @@ def _element_parents_chain(
     return chain
 
 
-def _normalize_parent_signature(raw: Any) -> dict[str, str]:
-    """Copy a parent signature dict, dropping empty keys."""
+def _normalize_parent_bbox_xywh(raw: Any) -> list[int] | None:
+    """Return a positive xywh ``bbox`` list, or ``None``."""
+    if not (isinstance(raw, (list, tuple)) and len(raw) == 4):
+        return None
+    try:
+        x, y, w, h = (int(v) for v in raw[:4])
+    except (TypeError, ValueError):
+        return None
+    if w <= 0 or h <= 0:
+        return None
+    return [x, y, w, h]
+
+
+def _normalize_parent_signature(raw: Any) -> dict[str, Any]:
+    """Copy a parent signature dict, dropping empty keys.
+
+    Preserves ScrollBar ``bbox`` xywh when present (track-percent geometry).
+    """
     if not isinstance(raw, dict):
         return {}
-    out: dict[str, str] = {}
+    out: dict[str, Any] = {}
     for key in ("control_type", "name", "automation_id"):
         text = str(raw.get(key) or "").strip()
         if text:
             out[key] = text
+    bbox = _normalize_parent_bbox_xywh(raw.get("bbox"))
+    if bbox is not None and _efp_parent_signature_is_scrollbar(out):
+        out["bbox"] = bbox
     return out
 
 
-def _normalize_parents_chain(raw: Any) -> list[dict[str, str]]:
+def _normalize_parents_chain(raw: Any) -> list[dict[str, Any]]:
     """Normalize a parents list; drop empty nodes."""
     if not isinstance(raw, list):
         return []
-    out: list[dict[str, str]] = []
+    out: list[dict[str, Any]] = []
     for item in raw:
         sig = _normalize_parent_signature(item)
         if sig:
             out.append(sig)
     return out
+
+
+def efp_scrollbar_parent_bbox_xywh(
+    payload: dict[str, Any] | None,
+) -> tuple[int, int, int, int] | None:
+    """Return the first ScrollBar parent screen ``bbox`` xywh from EFP parents."""
+    if not isinstance(payload, dict):
+        return None
+    for item in _normalize_parents_chain(payload.get("parents")):
+        if not _efp_parent_signature_is_scrollbar(item):
+            continue
+        bbox = _normalize_parent_bbox_xywh(item.get("bbox"))
+        if bbox is not None:
+            return bbox[0], bbox[1], bbox[2], bbox[3]
+    return None
 
 
 def format_parent_signature_compact(raw: Any) -> str:

@@ -2921,6 +2921,69 @@ def test_annotate_scrollbar_track_vertical_percent() -> None:
     assert scrollbar_track_percent_phrase(vision) == f"的{track['percent']}%處"
 
 
+def test_annotate_scrollbar_track_uses_parent_bar_not_thumb_leaf() -> None:
+    """Thumb press projected onto parent ScrollBar peer → vertical mid-track %."""
+    from cua_mcp.scrollbar_arrows import scrollbar_axis_percent
+    from src.recorder.vision_context import _efp_peer_detection_from_payload
+
+    parent_bbox = (1735, 454, 15, 384)
+    thumb_xy = (1743, 646)
+    peer = _efp_peer_detection_from_payload(
+        {
+            "name": "Position",
+            "value": "",
+            "control_type": "thumb",
+            "bbox": [1735, 642, 15, 8],
+            "parents": [
+                {
+                    "control_type": "scrollbar",
+                    "name": "Vertical scrollbar",
+                    "bbox": list(parent_bbox),
+                }
+            ],
+        },
+        monitor_offset=(0, 0),
+        local_x=thumb_xy[0],
+        local_y=thumb_xy[1],
+        existing=[],
+    )
+    assert peer is not None
+    assert peer.bbox == parent_bbox
+    vision = {
+        "candidates": [
+            {
+                "bbox": list(peer.bbox),
+                "center": [1742, 646],
+                "class_name": "scrollbar",
+                "source": "uia_efp",
+            }
+        ]
+    }
+    track = annotate_scrollbar_track(
+        vision,
+        local_x=thumb_xy[0],
+        local_y=thumb_xy[1],
+        all_detections=[peer],
+    )
+    assert track is not None
+    assert track["axis"] == "vertical"
+    assert track["bbox"] == list(parent_bbox)
+    assert track["percent"] == scrollbar_axis_percent(*thumb_xy, parent_bbox)
+    assert track["percent"] != 53
+
+    end_vision: dict = {"candidates": []}
+    end_track = annotate_scrollbar_track(
+        end_vision,
+        local_x=1761,
+        local_y=536,
+        require_point_inside=False,
+        scrollbar_bbox=parent_bbox,
+    )
+    assert end_track is not None
+    assert end_track["percent"] == scrollbar_axis_percent(1761, 536, parent_bbox)
+    assert end_track["percent"] != 100
+
+
 def test_annotate_scrollbar_track_skips_end_arrow() -> None:
     scrollbar = _detection_from_bbox((100, 0, 20, 100), YOLO_CLASS_SCROLLBAR)
     arrow = _detection_from_bbox(

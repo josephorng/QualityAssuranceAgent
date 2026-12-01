@@ -286,12 +286,20 @@ def test_efp_input_bad_bbox_without_focused_does_not_synthesize() -> None:
 
 
 def test_efp_position_thumb_injects_scrollbar_peer() -> None:
-    """WinForms thumb Name=Position (unmapped control_type) → scrollbar, not text."""
+    """WinForms thumb Name=Position uses parent ScrollBar bbox, not the leaf."""
     efp = _efp_peer_detection_from_payload(
         {
             "name": "Position",
             "value": "",
-            "bbox": [2289, 162, 23, 251],
+            "control_type": "thumb",
+            "bbox": [2289, 300, 23, 40],
+            "parents": [
+                {
+                    "control_type": "scrollbar",
+                    "name": "Vertical scrollbar",
+                    "bbox": [2289, 137, 23, 468],
+                }
+            ],
         },
         monitor_offset=(0, 0),
         local_x=2296,
@@ -302,19 +310,43 @@ def test_efp_position_thumb_injects_scrollbar_peer() -> None:
     assert efp.class_name == "scrollbar"
     assert efp.class_id == YOLO_CLASS_SCROLLBAR
     assert efp.text is None
-    assert efp.bbox == (2289, 162, 23, 251)
+    assert efp.bbox == (2289, 137, 23, 468)
     assert efp.source == "uia_efp"
 
 
+def test_efp_position_thumb_without_parent_bbox_not_injected() -> None:
+    """Lone thumb leaf must not become a track peer (wrong orientation/%)."""
+    assert (
+        _efp_peer_detection_from_payload(
+            {
+                "name": "Position",
+                "value": "",
+                "bbox": [2289, 162, 23, 251],
+            },
+            monitor_offset=(0, 0),
+            local_x=2296,
+            local_y=258,
+            existing=[],
+        )
+        is None
+    )
+
+
 def test_efp_structural_thumb_injects_scrollbar_peer() -> None:
-    """Explorer thumb + VerticalScrollBar parent → scrollbar, not 「位置」 text."""
+    """Explorer thumb + VerticalScrollBar parent bbox → track peer, not leaf."""
     efp = _efp_peer_detection_from_payload(
         {
             "name": "位置",
             "value": "",
             "control_type": "thumb",
-            "bbox": [1423, 145, 17, 695],
-            "parents": [{"name": "垂直", "automation_id": "VerticalScrollBar"}],
+            "bbox": [1423, 280, 17, 40],
+            "parents": [
+                {
+                    "name": "垂直",
+                    "automation_id": "VerticalScrollBar",
+                    "bbox": [1423, 145, 17, 695],
+                }
+            ],
         },
         monitor_offset=(0, 0),
         local_x=1430,

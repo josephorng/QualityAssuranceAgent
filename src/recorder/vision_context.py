@@ -4530,13 +4530,24 @@ def _detect_recording_mouse_targets(
             if efp_monitor_offset is not None
             else (int(coord_offset[0]), int(coord_offset[1]))
         )
-        # Empty existing: FindAll must not suppress or outrank the EFP hub.
+        # Labeled leaves keep empty ``existing`` so FindAll cannot suppress the
+        # EFP hub. Scrollbar thumbs pass YOLO/UIA detections so a covering track
+        # can suppress a leaf-thumb peer (parent bbox preferred when recorded).
+        from src.recorder.uia_probe import (
+            efp_payload_is_scrollbar_part,
+            is_winforms_scrollbar_thumb_efp_name,
+        )
+
+        efp_name = str(element_from_point.get("name") or "").strip()
+        scrollbar_leaf = efp_payload_is_scrollbar_part(
+            element_from_point
+        ) or is_winforms_scrollbar_thumb_efp_name(efp_name)
         efp_peer = _efp_peer_detection_from_payload(
             element_from_point,
             monitor_offset=(ox, oy),
             local_x=int(local_x),
             local_y=int(local_y),
-            existing=[],
+            existing=list(detections) if scrollbar_leaf else [],
             focused_element=focused_element,
             timing_out=vision_timing,
         )
@@ -4881,8 +4892,9 @@ def _efp_peer_detection_from_payload(
     - ``input`` → named input peer (or Name copied onto an overlapping FindAll
       Edit, returning ``None`` so a second same-box peer is not injected)
     - structural scrollbar part (leaf ``thumb``/``scrollbar`` or ScrollBar
-      parent) or legacy WinForms Name ``Position`` → scrollbar peer (skipped
-      when FindAll already has a scrollbar covering the press)
+      parent) or legacy WinForms Name ``Position`` → scrollbar peer using the
+      parent ScrollBar ``bbox`` when recorded (skipped when a covering
+      scrollbar is already in ``existing``; never injects a lone thumb leaf)
     - tokens in ``UIA_CONTROL_TYPE_SUFFIX`` → labeled text peer
     - empty / legacy → text peer (contained/coextensive promotion may name Edit)
 
@@ -4904,6 +4916,7 @@ def _efp_peer_detection_from_payload(
     from src.recorder.uia_probe import (
         UIA_CONTROL_TYPE_SUFFIX,
         efp_payload_is_scrollbar_part,
+        efp_scrollbar_parent_bbox_xywh,
         is_usable_uia_landmark_label,
         is_weak_efp_hub_label,
         is_winforms_scrollbar_thumb_efp_name,
@@ -4928,31 +4941,30 @@ def _efp_peer_detection_from_payload(
         is_winforms_scrollbar_thumb_efp_name(name) and control_type is None
     )
     if is_scrollbar_peer:
-        resolved = _efp_peer_local_bbox(
-            element_from_point,
-            monitor_offset=monitor_offset,
-            local_x=local_x,
-            local_y=local_y,
-            control_type=control_type or "thumb",
-            efp_label=label or name or "scrollbar",
-            focused_element=focused_element,
-        )
-        if resolved is None:
-            return None
-        local_bbox, bbox_source = resolved
-        if isinstance(timing_out, dict):
-            timing_out["efp_peer_bbox_source"] = bbox_source
         for det in existing:
             if str(det.class_name or "").strip() != "scrollbar":
                 continue
             if point_in_rect_xywh(int(local_x), int(local_y), det.bbox):
+                # Covering FindAll/YOLO track already in pool — skip thumb leaf.
                 return None
-        return _detection_from_bbox(
-            local_bbox,
-            YOLO_CLASS_SCROLLBAR,
-            text=None,
-            source="uia_efp",
-        )
+        origin_x, origin_y = int(monitor_offset[0]), int(monitor_offset[1])
+        parent_box = efp_scrollbar_parent_bbox_xywh(element_from_point)
+        if parent_box is not None:
+            sx, sy, sw, sh = parent_box
+            local_bbox = (sx - origin_x, sy - origin_y, sw, sh)
+            if not point_in_rect_xywh(int(local_x), int(local_y), local_bbox):
+                return None
+            if isinstance(timing_out, dict):
+                timing_out["efp_peer_bbox_source"] = "scrollbar_parent"
+            return _detection_from_bbox(
+                local_bbox,
+                YOLO_CLASS_SCROLLBAR,
+                text=None,
+                source="uia_efp",
+            )
+        # No parent track bbox and no covering scrollbar in ``existing``: do not
+        # inject the thumb leaf as a track (wrong % / orientation).
+        return None
 
     # Weak host generics (CoreInput) stay EFP-only; do not inject as FindAll peers.
     if (

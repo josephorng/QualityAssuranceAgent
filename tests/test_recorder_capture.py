@@ -4230,6 +4230,73 @@ def test_resolve_window_change_records_failure_reasons() -> None:
     )
 
 
+def test_resolve_window_change_drag_retries_scroll_after_uia_timeout() -> None:
+    """Timed-out window-step UIA still recovers scroll via read_scroll_sample."""
+    from src.recorder.capture import RecordingSession, _QueuedEvent
+
+    session = RecordingSession(runs_root=Path("."))
+    before = (
+        WindowInfo(
+            hwnd=1,
+            title="App",
+            pid=1,
+            left=0,
+            top=0,
+            width=100,
+            height=100,
+            is_minimized=False,
+            is_maximized=False,
+        ),
+    )
+    item = _QueuedEvent(
+        kind="drag",
+        cursor_xy=(1743, 646),
+        end_xy=(1761, 536),
+        event_index=2,
+        timestamp_utc="t",
+        windows_before=before,
+        signals_before={"foreground": {"title": "App"}},
+    )
+
+    def _timed_out_reader():
+        timed_out = {"value": True}
+
+        def reader(_kind, _xy):
+            return {}
+
+        return reader, timed_out
+
+    with patch(
+        "src.recorder.capture.snapshot_top_level_windows",
+        return_value=list(before),
+    ), patch(
+        "src.recorder.capture.settle_delay_for_click",
+        return_value=0.0,
+    ), patch(
+        "src.recorder.capture.capture_step_signals",
+        return_value={"foreground": {"title": "App"}},
+    ), patch(
+        "src.recorder.capture.read_scroll_sample",
+        return_value={
+            "scroll": {"vertical": 22.0},
+            "scroll_source": "scroll_pattern",
+        },
+    ), patch(
+        "src.recorder.capture.canonicalize_scroll_percents",
+        side_effect=lambda **kwargs: kwargs.get("scroll"),
+    ), patch.object(
+        session,
+        "_uia_reader_or_timeout",
+        side_effect=_timed_out_reader,
+    ):
+        _change, _title, debug = session._resolve_window_change(item)
+
+    assert debug is not None
+    assert debug.get("uia_timed_out") is True
+    assert debug["signals_after"]["scroll"] == {"vertical": 22.0}
+    assert debug["signals_after"]["scroll_source"] == "scroll_pattern"
+
+
 def test_window_step_persists_resolve_failed_when_before_cache_missing(tmp_path) -> None:
     from src.recorder.capture import RecordingSession, _QueuedEvent
 

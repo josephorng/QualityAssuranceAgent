@@ -798,6 +798,9 @@ def test_element_from_point_name_value_keeps_timing_when_empty(monkeypatch) -> N
 
 def test_parent_signature_usable_and_agree() -> None:
     from src.recorder.uia_probe import (
+        _normalize_parent_signature,
+        _normalize_parents_chain,
+        efp_scrollbar_parent_bbox_xywh,
         format_parents_chain_compact,
         is_uia_desktop_root_name,
         is_uia_desktop_root_parent,
@@ -860,6 +863,40 @@ def test_parent_signature_usable_and_agree() -> None:
     assert not parents_chains_agree(recorded, live_bad)
     assert parents_chains_agree([], live_ok)
     assert format_parents_chain_compact(recorded) == "清單 row 1"
+
+    # ScrollBar parents keep bbox; other parents stay identity-only.
+    with_bbox = _normalize_parent_signature(
+        {
+            "control_type": "scrollbar",
+            "name": "Vertical scrollbar",
+            "bbox": [1735, 454, 15, 384],
+        }
+    )
+    assert with_bbox["bbox"] == [1735, 454, 15, 384]
+    assert (
+        _normalize_parent_signature(
+            {"control_type": "group", "name": "Data Area", "bbox": [1, 2, 3, 4]}
+        ).get("bbox")
+        is None
+    )
+    assert efp_scrollbar_parent_bbox_xywh(
+        {
+            "parents": _normalize_parents_chain(
+                [
+                    {
+                        "control_type": "scrollbar",
+                        "name": "Vertical scrollbar",
+                        "bbox": [1735, 454, 15, 384],
+                    }
+                ]
+            )
+        }
+    ) == (1735, 454, 15, 384)
+    # Bbox drift must not veto parent soft-agree (identity keys only).
+    assert parent_signatures_agree(
+        with_bbox,
+        {"control_type": "scrollbar", "name": "Vertical scrollbar"},
+    )
 
     assert is_uia_desktop_root_name("桌面")
     assert is_uia_desktop_root_name("桌面 1")

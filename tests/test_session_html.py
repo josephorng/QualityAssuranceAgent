@@ -2129,6 +2129,11 @@ def test_write_recording_html_renders_events_and_instructions(tmp_path: Path) ->
     assert 'data-kind-label="錄製"' in html
     assert 'data-index-href="../index.html#recordings"' in html
     assert "button.delete-page" in html
+    assert 'class="rebuild-page"' in html
+    assert "重新產生報告" in html
+    assert "button.rebuild-page" in html
+    assert html.index('class="rebuild-page"') < html.index('class="delete-page"')
+    assert "/rebuild" in html
     assert "游標" in html
 
 
@@ -2977,6 +2982,51 @@ def test_write_recording_html_renders_ready_verify_condition(tmp_path: Path) -> 
     assert "EXCEL7 / EXCEL.EXE" in html
     assert "焦點（輸入前）" in html
     assert "name=&#x27;D2&#x27;" in html
+
+
+def test_write_recording_html_renders_scroll_and_combo_verify_conditions(
+    tmp_path: Path,
+) -> None:
+    from src.common.session_html import window_verify_check_rows
+
+    run_root = tmp_path / "recording_20260721_120000_000032sc"
+    _write_recording_fixture(run_root)
+    (run_root / "analysis" / "event_001.json").write_text(
+        json.dumps(
+            {
+                "event_index": 1,
+                "instruction": "點擊下拉選項並捲動",
+                "use_expected_outcome": False,
+                "window_verify": {
+                    "scroll": {"vertical": 43.5, "horizontal": 12.0},
+                    "combo_value": "非隨插即用驅動程式",
+                },
+                "window_verify_disabled": ["scroll"],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    analysis = json.loads(
+        (run_root / "analysis" / "event_001.json").read_text(encoding="utf-8")
+    )
+    rows = window_verify_check_rows(analysis)
+    by_key = {key: (label, value, enabled) for key, _i, label, value, enabled in rows}
+    assert by_key["scroll"] == ("捲動位置", "垂直 43.5% / 水平 12.0%", False)
+    assert by_key["combo_value"] == (
+        "下拉選單值",
+        "非隨插即用驅動程式",
+        True,
+    )
+
+    html = write_recording_html_from_run(run_root).read_text(encoding="utf-8")
+    assert "捲動位置" in html
+    assert "垂直 43.5% / 水平 12.0%" in html
+    assert 'data-verify-key="scroll">' in html
+    assert "下拉選單值" in html
+    assert "非隨插即用驅動程式" in html
+    assert 'data-verify-key="combo_value" checked' in html
 
 
 def test_write_recording_html_renders_cached_tool_calls(tmp_path: Path) -> None:

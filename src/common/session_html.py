@@ -83,11 +83,23 @@ h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
 }
 .nav a { color: #0969da; text-decoration: none; font-weight: 600; }
 .nav a:hover { text-decoration: underline; }
+.nav-actions {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: .5rem;
+  margin-left: auto;
+}
+.rebuild-page {
+  appearance: none; border: 1px solid #d0d7de; background: #f6f8fa;
+  cursor: pointer; border-radius: 6px; padding: .25rem .65rem;
+  font-size: .8rem; line-height: 1.2; font-family: inherit;
+  font-weight: 600; color: #57606a;
+}
+.rebuild-page:hover:not(:disabled) { background: #ddf4ff; color: #0969da; border-color: #54aeff; }
+.rebuild-page:disabled { opacity: .45; cursor: wait; }
 .delete-page {
   appearance: none; border: 1px solid #ff8182; background: #ffebe9;
   cursor: pointer; border-radius: 6px; padding: .25rem .65rem;
   font-size: .8rem; line-height: 1.2; font-family: inherit;
-  font-weight: 600; color: #cf222e; margin-left: auto;
+  font-weight: 600; color: #cf222e;
 }
 .delete-page:hover:not(:disabled) { background: #ffd7d5; }
 .delete-page:disabled { opacity: .45; cursor: wait; }
@@ -879,6 +891,49 @@ _DELETE_PAGE_SCRIPT = """
       })
       .catch(function () {
         btn.disabled = false;
+        window.alert("無法連線主程式，請確認主程式正在執行。");
+      });
+  });
+})();
+""".strip()
+
+_REBUILD_PAGE_SCRIPT = """
+(function () {
+  var btn = document.querySelector("button.rebuild-page");
+  if (!btn) return;
+  btn.addEventListener("click", function () {
+    if (window.location.protocol === "file:") {
+      window.alert("無法重新產生報告：請從主程式的「報告列表」開啟此頁（需本機服務）。");
+      return;
+    }
+    var runId = btn.getAttribute("data-run-id") || "";
+    if (!runId) {
+      window.alert("缺少資料夾資訊。");
+      return;
+    }
+    btn.disabled = true;
+    var deleteBtn = document.querySelector("button.delete-page");
+    if (deleteBtn) deleteBtn.disabled = true;
+    fetch("/api/runs/" + encodeURIComponent(runId) + "/rebuild", { method: "POST" })
+      .then(function (response) {
+        return response.json().then(function (payload) {
+          return { ok: response.ok && payload && payload.ok, payload: payload || {} };
+        }).catch(function () {
+          return { ok: false, payload: {} };
+        });
+      })
+      .then(function (result) {
+        if (!result.ok) {
+          btn.disabled = false;
+          if (deleteBtn) deleteBtn.disabled = false;
+          window.alert((result.payload && result.payload.error) || "重新產生報告失敗");
+          return;
+        }
+        window.location.reload();
+      })
+      .catch(function () {
+        btn.disabled = false;
+        if (deleteBtn) deleteBtn.disabled = false;
         window.alert("無法連線主程式，請確認主程式正在執行。");
       });
   });
@@ -6428,6 +6483,7 @@ _WINDOW_VERIFY_LABELS: dict[str, str] = {
     "caret": "插入點",
     "focused": "焦點元素",
     "scroll": "捲動位置",
+    "combo_value": "下拉選單值",
 }
 
 
@@ -6505,6 +6561,12 @@ def _format_window_verify_value(key: str, value: Any) -> str | None:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return None
         return escape(f"{float(value):.1f}%")
+    if key == "combo_value":
+        text = "" if value is None else str(value).strip()
+        if not text:
+            return None
+        preview = text if len(text) <= 120 else f"{text[:117]}..."
+        return f'<span class="mono">{escape(preview)}</span>'
     return None
 
 
@@ -8157,16 +8219,28 @@ def _render_report_page_nav(
     run_id: str,
     kind_label: str,
     run_label: str | None = None,
+    include_rebuild: bool = False,
 ) -> str:
-    """Back link plus delete-this-folder control for session/recording pages."""
+    """Back link plus optional rebuild and delete-this-folder controls."""
     label = run_label if run_label is not None else run_id
     run_id_attr = escape(run_id, quote=True)
     label_attr = escape(label, quote=True)
     kind_attr = escape(kind_label, quote=True)
     href_attr = escape(nav_href, quote=True)
+    rebuild = ""
+    if include_rebuild:
+        rebuild = (
+            f'<button type="button" class="rebuild-page" '
+            f'data-run-id="{run_id_attr}" '
+            f'title="依目前分析重新產生報告頁" '
+            f'aria-label="重新產生報告">'
+            f"重新產生報告</button>"
+        )
     return (
         '<p class="nav">'
-        f'<a href="{nav_href}">← 報告列表</a>'
+        f'<a href="{href_attr}">← 報告列表</a>'
+        f'<span class="nav-actions">'
+        f"{rebuild}"
         f'<button type="button" class="delete-page" '
         f'data-run-id="{run_id_attr}" '
         f'data-run-label="{label_attr}" '
@@ -8175,6 +8249,7 @@ def _render_report_page_nav(
         f'title="刪除{escape(kind_label)}" '
         f'aria-label="刪除{escape(kind_label)} {escape(label)}">'
         f"🗑 刪除{escape(kind_label)}</button>"
+        f"</span>"
         "</p>\n"
     )
 
@@ -9373,6 +9448,7 @@ def write_recording_html_from_run(run_root: Path, *, update_index: bool = True) 
         run_id=run_root.name,
         kind_label="錄製",
         run_label=_resolve_recording_title(run_root),
+        include_rebuild=True,
     )
     profile_body = _render_recording_time_profile_html(run_root, events, manifest)
     playback_body = _render_recording_playback_html(
@@ -9405,7 +9481,8 @@ def write_recording_html_from_run(run_root: Path, *, update_index: bool = True) 
         f"{body}\n"
         f"{_recording_add_dialog_html()}\n"
         f"<script>\n{_PAGE_TABS_SCRIPT}\n{_DELETE_PAGE_SCRIPT}\n"
-        f"{_RECORDING_SCRIPT}\n{_RECORDING_PLAYBACK_SCRIPT}\n</script>\n"
+        f"{_REBUILD_PAGE_SCRIPT}\n{_RECORDING_SCRIPT}\n{_RECORDING_PLAYBACK_SCRIPT}\n"
+        f"</script>\n"
         "</body>\n</html>\n"
     )
 

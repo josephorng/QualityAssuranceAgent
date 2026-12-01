@@ -23,6 +23,7 @@ from src.common.runs_report_server import (
     delete_run_report_folder,
     ensure_runs_report_server,
     pick_recording_event_target,
+    rebuild_recording_html_report,
     rename_recording_folder,
     rerun_recording_event_yolo_ocr,
     resolve_deletable_run_folder,
@@ -1827,6 +1828,38 @@ def test_apply_recording_event_verify_conditions_persists_unchecked(
         )
 
 
+def test_apply_recording_event_verify_conditions_toggles_scroll_and_combo(
+    tmp_path: Path,
+) -> None:
+    runs_root = tmp_path / "runs"
+    run_root = _make_recording_landmark_run(runs_root, "recording_verify_scroll_combo")
+    analysis_path = run_root / "analysis" / "event_001.json"
+    analysis = json.loads(analysis_path.read_text(encoding="utf-8"))
+    analysis["window_verify"] = {
+        "scroll": 28.0,
+        "combo_value": "非隨插即用驅動程式",
+    }
+    analysis_path.write_text(json.dumps(analysis, ensure_ascii=False), encoding="utf-8")
+
+    result = apply_recording_event_verify_conditions(
+        runs_root,
+        "recording_verify_scroll_combo",
+        1,
+        disabled=["combo_value"],
+    )
+
+    assert result == {"disabled": ["combo_value"]}
+    saved = json.loads(analysis_path.read_text(encoding="utf-8"))
+    assert saved["window_verify_disabled"] == ["combo_value"]
+    html = (run_root / "recording_steps.html").read_text(encoding="utf-8")
+    assert "捲動位置" in html
+    assert "28.0%" in html
+    assert 'data-verify-key="scroll" checked' in html
+    assert "下拉選單值" in html
+    assert "非隨插即用驅動程式" in html
+    assert 'data-verify-key="combo_value">' in html
+
+
 def test_apply_recording_event_verify_conditions_allows_tool_args_click_window(
     tmp_path: Path,
 ) -> None:
@@ -2410,6 +2443,30 @@ def test_rename_recording_folder_moves_and_rejects_illegal(tmp_path: Path) -> No
     with pytest.raises(ValueError, match="already exists"):
         _make_recording_landmark_run(runs_root, "other")
         rename_recording_folder(runs_root, "開啟神網", "other")
+
+
+def test_rebuild_recording_html_report_rewrites_page(tmp_path: Path) -> None:
+    runs_root = tmp_path / "runs"
+    run_root = _make_recording_landmark_run(runs_root, "recording_rebuild_html")
+    stale = run_root / "recording_steps.html"
+    stale.write_text("<html>stale</html>", encoding="utf-8")
+
+    result = rebuild_recording_html_report(runs_root, "recording_rebuild_html")
+    assert result == {"html": "recording_steps.html"}
+    html = stale.read_text(encoding="utf-8")
+    assert "stale" not in html
+    assert 'class="rebuild-page"' in html
+    assert "重新產生報告" in html
+    assert 'class="delete-page"' in html
+    assert html.index('class="rebuild-page"') < html.index('class="delete-page"')
+
+    with pytest.raises(ValueError, match="run folder not found"):
+        rebuild_recording_html_report(runs_root, "missing_recording")
+    report_only = runs_root / "task_session_only"
+    report_only.mkdir(parents=True)
+    (report_only / "session_steps.html").write_text("<html></html>", encoding="utf-8")
+    with pytest.raises(ValueError, match="not a recording"):
+        rebuild_recording_html_report(runs_root, "task_session_only")
 
 
 def test_resolve_deletable_run_folder_accepts_unicode(tmp_path: Path) -> None:

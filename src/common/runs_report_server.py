@@ -20,6 +20,7 @@ Recording step fail-policy edits POST to ``/api/runs/<id>/events/<n>/step_fail_p
 Recording YOLO/OCR retry POST to ``/api/runs/<id>/events/<n>/yolo_ocr``.
 Recording click-target pick POST to ``/api/runs/<id>/events/<n>/pick_target``.
 Recording folder rename POST to ``/api/runs/<id>/rename``.
+Recording HTML rebuild POST to ``/api/runs/<id>/rebuild``.
 """
 
 from __future__ import annotations
@@ -137,6 +138,7 @@ _RUN_ID_MAX_LEN = 191
 _DELETE_PATH_RE = re.compile(r"^/api/runs/([^/]+)/delete/?$")
 _BUG_PATH_RE = re.compile(r"^/api/runs/([^/]+)/bug/?$")
 _RENAME_PATH_RE = re.compile(r"^/api/runs/([^/]+)/rename/?$")
+_REBUILD_PATH_RE = re.compile(r"^/api/runs/([^/]+)/rebuild/?$")
 _LANDMARKS_PATH_RE = re.compile(
     r"^/api/runs/([^/]+)/events/(\d+)/landmarks/?$"
 )
@@ -454,6 +456,22 @@ def rename_recording_folder(
     source.rename(dest)
     write_recording_html_from_run(dest, update_index=True)
     return {"old_id": run_id, "new_id": cleaned}
+
+
+def rebuild_recording_html_report(
+    runs_root: Path,
+    run_id: str,
+) -> dict[str, Any]:
+    """Rewrite ``recording_steps.html`` from the recording's current analysis.
+
+    Returns ``{"html": "recording_steps.html"}``.
+    """
+    run_dir = resolve_deletable_run_folder(runs_root, run_id)
+    events_dir = run_dir / "events"
+    if not events_dir.is_dir():
+        raise ValueError("not a recording folder")
+    path = write_recording_html_from_run(run_dir, update_index=False)
+    return {"html": path.name}
 
 
 def _hints_from_selected_payload(raw: Any) -> list[NearbyHint]:
@@ -2387,6 +2405,20 @@ def _make_handler(runs_root: Path) -> type[SimpleHTTPRequestHandler]:
                     result = rename_recording_folder(
                         root, run_id, body.get("name")
                     )
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                    return
+                except OSError as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
+                    return
+                self._send_json(200, {"ok": True, **result})
+                return
+
+            rebuild_match = _REBUILD_PATH_RE.fullmatch(path)
+            if rebuild_match is not None:
+                run_id = rebuild_match.group(1)
+                try:
+                    result = rebuild_recording_html_report(root, run_id)
                 except ValueError as exc:
                     self._send_json(400, {"ok": False, "error": str(exc)})
                     return

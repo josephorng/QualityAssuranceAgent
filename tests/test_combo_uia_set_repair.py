@@ -16,6 +16,7 @@ from src.brain.module import (
 from src.common.models import ScriptStepVerifyResult
 from src.recorder.verify_signals import (
     _combo_verify_field,
+    capture_slow_signals,
     focused_values_match,
     predicate_has_signal_assertions,
     signal_assertions_satisfied,
@@ -58,6 +59,34 @@ def _combo_miss() -> ScriptStepVerifyResult:
         clearly_unmet=True,
         reason="window verify missed combo_value",
     )
+
+
+def test_capture_slow_signals_requests_want_combo(monkeypatch) -> None:
+    """Settle cache must sample combo_value so sealed click after can promote it."""
+    calls: list[dict] = []
+
+    def _fake_read_uia_fields(**kwargs: object) -> dict:
+        calls.append(dict(kwargs))
+        return {"combo_value": "Taipei", "focused": {"name": "", "value": "Taipei"}}
+
+    monkeypatch.setattr(
+        "src.recorder.verify_signals.read_uia_fields",
+        _fake_read_uia_fields,
+    )
+    monkeypatch.setattr(
+        "src.recorder.verify_signals._read_clipboard",
+        lambda: None,
+    )
+
+    sample = capture_slow_signals(cursor_xy=(10, 20))
+    assert sample.get("combo_value") == "Taipei"
+    assert calls and calls[0].get("want_combo") is True
+    assert calls[0].get("want_focused") is True
+    assert calls[0].get("cursor_xy") == (10, 20)
+
+    calls.clear()
+    capture_slow_signals(cursor_xy=None)
+    assert calls and calls[0].get("want_combo") is False
 
 
 def test_reason_is_combo_value_miss_gating() -> None:

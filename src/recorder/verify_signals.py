@@ -414,6 +414,7 @@ def capture_slow_signals(
                 want_control=cursor_xy is not None,
                 want_focused=True,
                 want_scroll=cursor_xy is not None,
+                want_combo=cursor_xy is not None,
             )
         )
     except Exception:
@@ -2400,6 +2401,37 @@ def read_scroll_sample(
     except Exception:
         return {}
     return result if isinstance(result, dict) else {}
+
+
+def read_combo_sample(
+    *,
+    cursor_xy: tuple[int, int] | None = None,
+) -> dict[str, Any]:
+    """Read ``combo_value`` / ``combo_name`` under ``cursor_xy`` (pin / pointer)."""
+    point = (
+        cursor_xy
+        if cursor_xy is not None
+        else (last_combo_pin_xy() or _cursor_xy())
+    )
+    if point is None:
+        return {}
+    fields = read_uia_fields(
+        cursor_xy=point,
+        want_control=False,
+        want_focused=False,
+        want_scroll=False,
+        want_combo=True,
+    )
+    if not isinstance(fields, dict):
+        return {}
+    out: dict[str, Any] = {}
+    value = fields.get("combo_value")
+    if isinstance(value, str):
+        out["combo_value"] = value
+    name = fields.get("combo_name")
+    if isinstance(name, str) and name.strip():
+        out["combo_name"] = name
+    return out
 
 
 def read_scroll_percents(

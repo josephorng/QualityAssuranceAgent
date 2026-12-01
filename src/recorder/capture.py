@@ -42,12 +42,14 @@ from src.recorder.models import (
     write_event_json,
 )
 from src.recorder.verify_signals import (
+    CLICK_KINDS,
     SCROLL_POSITION_KINDS,
     canonicalize_scroll_percents,
     capture_fast_signals,
     capture_slow_signals,
     capture_step_signals,
     identity_from_click_window,
+    read_combo_sample,
     read_scroll_percents,
     read_scroll_sample,
     read_uia_for_kind,
@@ -1030,8 +1032,8 @@ def _apply_next_before_to_debug(
 
     ``point_window`` stays from this gesture's own after sample so
     ``click_window`` still names the window that received this click.
-    ``scroll`` is kept from the settled after when the seal sample has none
-    (stop uses ``capture_fast_signals``, which never reads UIA scroll).
+    ``scroll`` / ``combo_value`` are kept from the settled after when the seal
+    sample has none (stop/settle seals may omit those UIA fields).
     """
     if windows is not None:
         debug["windows_after"] = _windows_debug_list(list(windows))
@@ -1046,6 +1048,10 @@ def _apply_next_before_to_debug(
             merged["point_window"] = existing["point_window"]
         if "scroll" not in merged and "scroll" in existing:
             merged["scroll"] = existing["scroll"]
+        if "combo_value" not in merged and "combo_value" in existing:
+            merged["combo_value"] = existing["combo_value"]
+        if "combo_name" not in merged and "combo_name" in existing:
+            merged["combo_name"] = existing["combo_name"]
     debug["signals_after"] = merged
 
 
@@ -1062,6 +1068,42 @@ def _scroll_pin_xy_for_event(event: RecordedEvent) -> tuple[int, int] | None:
     ):
         return int(cursor[0]), int(cursor[1])
     return None
+
+
+def _click_pin_xy_for_event(event: RecordedEvent) -> tuple[int, int] | None:
+    """Press point for combo-owned click re-sample on seal/stop."""
+    if event.kind not in CLICK_KINDS:
+        return None
+    cursor = event.cursor_xy
+    if (
+        isinstance(cursor, (list, tuple))
+        and len(cursor) >= 2
+        and cursor[0] is not None
+        and cursor[1] is not None
+    ):
+        return int(cursor[0]), int(cursor[1])
+    return None
+
+
+def _merge_combo_into_signals(
+    signals: dict[str, Any] | None,
+    sample: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Attach ``combo_value`` / ``combo_name`` from a combo sample onto signals."""
+    if not isinstance(sample, dict):
+        return signals
+    value = sample.get("combo_value")
+    name = sample.get("combo_name")
+    if not isinstance(value, str) and not (
+        isinstance(name, str) and name.strip()
+    ):
+        return signals
+    out = dict(signals) if isinstance(signals, dict) else {}
+    if isinstance(value, str):
+        out["combo_value"] = value
+    if isinstance(name, str) and name.strip():
+        out["combo_name"] = name
+    return out
 
 
 def _normalize_scroll_axes(scroll: Any) -> dict[str, float]:
@@ -2747,6 +2789,7 @@ class RecordingSession:
 
         For drag/scroll, also re-read UIA ScrollPercent at the press pin so
         stop's fast FG/windows seal does not drop the scrollbar after-sample.
+        For clicks, re-read combo ValuePattern at the press pin the same way.
         """
         with self._lock:
             owner = self._after_owner_index
@@ -2783,6 +2826,15 @@ class RecordingSession:
                 scroll_source=str(source) if isinstance(source, str) else None,
             )
             signals = _canonicalize_signals_scroll(signals, cursor_xy=pin_xy)
+        click_pin = (
+            _click_pin_xy_for_event(owner_event) if owner_event is not None else None
+        )
+        if click_pin is not None:
+            try:
+                combo_sample = read_combo_sample(cursor_xy=click_pin)
+            except Exception:
+                combo_sample = {}
+            signals = _merge_combo_into_signals(signals, combo_sample)
         if not windows and not signals:
             return
         seal = (
@@ -2838,6 +2890,17 @@ class RecordingSession:
                 seal_signals = _canonicalize_signals_scroll(
                     seal_signals, cursor_xy=pin_xy
                 )
+            click_pin = (
+                _click_pin_xy_for_event(owner_event)
+                if owner_event is not None
+                else None
+            )
+            if click_pin is not None:
+                try:
+                    combo_sample = read_combo_sample(cursor_xy=click_pin)
+                except Exception:
+                    combo_sample = {}
+                seal_signals = _merge_combo_into_signals(seal_signals, combo_sample)
         if not windows and not seal_signals:
             return
         seal = (
@@ -6216,6 +6279,28 @@ class RecordingSession:
             # instead of enumerating windows now.
             windows_after = list(item.windows_after or [])
             signals_after = dict(item.signals_after or {})
+            # Settle seal often omits combo_value; re-sample at the press pin
+            # (same backstop as scroll retry below for unsealed drag/scroll).
+            if item.kind in CLICK_KINDS and "combo_value" not in signals_after:
+                pin_xy = (
+                    (int(item.cursor_xy[0]), int(item.cursor_xy[1]))
+                    if (
+                        isinstance(item.cursor_xy, (list, tuple))
+                        and len(item.cursor_xy) >= 2
+                        and item.cursor_xy[0] is not None
+                        and item.cursor_xy[1] is not None
+                    )
+                    else None
+                )
+                if pin_xy is not None:
+                    try:
+                        combo_sample = read_combo_sample(cursor_xy=pin_xy)
+                    except Exception:
+                        combo_sample = {}
+                    signals_after = (
+                        _merge_combo_into_signals(signals_after, combo_sample)
+                        or signals_after
+                    )
         else:
             self._sleep_remaining_window_settle(item)
             windows_after = []

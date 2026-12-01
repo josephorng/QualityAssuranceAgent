@@ -17,6 +17,7 @@ from src.recorder.capture import (
     _WH_MOUSE_LL,
     _apply_next_before_to_debug,
     _finalize_drag_end_screenshot,
+    _merge_combo_into_signals,
     _probe_low_level_hook,
 )
 from src.recorder.focus_point import TypingFocus
@@ -2825,6 +2826,39 @@ def test_apply_next_before_preserves_scroll_when_seal_lacks_it() -> None:
     assert debug["signals_after"]["foreground"]["title"] == "new"
 
 
+def test_merge_combo_into_signals_copies_value_and_name() -> None:
+    merged = _merge_combo_into_signals(
+        {"foreground": {"title": "App"}},
+        {"combo_value": "音訊輸出與輸入", "combo_name": "Device"},
+    )
+    assert merged["combo_value"] == "音訊輸出與輸入"
+    assert merged["combo_name"] == "Device"
+    assert merged["foreground"]["title"] == "App"
+    assert _merge_combo_into_signals({"a": 1}, {}) == {"a": 1}
+    assert _merge_combo_into_signals(None, None) is None
+
+
+def test_apply_next_before_preserves_combo_when_seal_lacks_it() -> None:
+    """Next-before settle seal must not wipe combo_value from a live click sample."""
+    debug = {
+        "signals_after": {
+            "combo_value": "音訊輸出與輸入",
+            "combo_name": "ist_DeviceClass",
+            "point_window": {"class_name": "ComboLBox"},
+            "foreground": {"title": "old"},
+        }
+    }
+    _apply_next_before_to_debug(
+        debug,
+        None,
+        {"foreground": {"title": "new"}},
+    )
+    assert debug["signals_after"]["combo_value"] == "音訊輸出與輸入"
+    assert debug["signals_after"]["combo_name"] == "ist_DeviceClass"
+    assert debug["signals_after"]["point_window"]["class_name"] == "ComboLBox"
+    assert debug["signals_after"]["foreground"]["title"] == "new"
+
+
 def test_stop_seals_last_drag_rereads_scroll_at_press_pin(tmp_path) -> None:
     """Last drag stop seal re-reads ScrollPercent at press xy, not release xy."""
     session = RecordingSession(runs_root=tmp_path)
@@ -4308,6 +4342,72 @@ def test_drag_emit_merges_scroll_into_signals_before(tmp_path, monkeypatch) -> N
     assert getattr(item, "signals_before", None) is not None
     assert item.signals_before["scroll"] == {"vertical": 470.0}
     assert item.signals_before["scroll_source"] == "range_value"
+
+
+def test_resolve_window_change_sealed_click_resamples_missing_combo() -> None:
+    """Sealed click after (next-before settle) re-samples combo_value at press pin."""
+    from src.recorder.capture import RecordingSession, _QueuedEvent
+    from src.recorder.verify_signals import signal_verify_fields
+
+    session = RecordingSession(runs_root=Path("."))
+    before = (
+        WindowInfo(
+            hwnd=1,
+            title="App",
+            pid=1,
+            left=0,
+            top=0,
+            width=100,
+            height=100,
+            is_minimized=False,
+            is_maximized=False,
+        ),
+    )
+    signals_before = {
+        "point_window": {
+            "class_name": "ComboLBox",
+            "title": "",
+            "process_name": "WM7Ldr.exe",
+        },
+        "combo_value": "Old",
+    }
+    item = _QueuedEvent(
+        kind="click",
+        cursor_xy=(424, 245),
+        event_index=2,
+        timestamp_utc="t",
+        windows_before=before,
+        signals_before=signals_before,
+        window_after_sealed=True,
+        windows_after=before,
+        signals_after={"foreground": {"title": "App"}},
+        click_window=ClickWindowInfo(
+            hwnd=2,
+            title="",
+            process_name="WM7Ldr.exe",
+            left=290,
+            top=94,
+            width=268,
+            height=338,
+            is_maximized=False,
+            class_name="ComboLBox",
+        ),
+    )
+
+    with patch(
+        "src.recorder.capture.read_combo_sample",
+        return_value={"combo_value": "音訊輸出與輸入", "combo_name": "Device"},
+    ):
+        _change, _title, debug = session._resolve_window_change(item)
+
+    assert debug is not None
+    assert debug["signals_after"]["combo_value"] == "音訊輸出與輸入"
+    fields = signal_verify_fields(
+        debug["signals_before"],
+        debug["signals_after"],
+        kind="click",
+    )
+    assert fields.get("combo_value") == "音訊輸出與輸入"
 
 
 def test_resolve_window_change_drag_retries_scroll_after_uia_timeout() -> None:

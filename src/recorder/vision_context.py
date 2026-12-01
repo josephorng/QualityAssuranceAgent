@@ -3945,38 +3945,78 @@ def _usable_snapshot_text_contains_point(
     return False
 
 
+def _press_scrollbar_screen_xyxy_from_efp(
+    event: RecordedEvent,
+) -> tuple[int, int, int, int] | None:
+    """Screen xyxy of the ScrollBar parent under a press EFP thumb/track.
+
+    Drag recording skips FindAll, so ``uia_snapshot["scrollbars"]`` is often
+    absent. The press EFP still carries the parent track bbox; use it so
+    same-monitor off-track releases can arm ``forced_scrollbar_bbox`` and
+    keep ``vision_path=uia`` via cross-axis snap.
+    """
+    if event.cursor_xy is None:
+        return None
+    efp = event.element_from_point
+    if not isinstance(efp, dict):
+        return None
+    from src.recorder.uia_probe import (
+        efp_payload_is_scrollbar_part,
+        efp_scrollbar_parent_bbox_xywh,
+        is_winforms_scrollbar_thumb_efp_name,
+    )
+
+    name = str(efp.get("name") or "").strip()
+    if not (
+        efp_payload_is_scrollbar_part(efp)
+        or is_winforms_scrollbar_thumb_efp_name(name)
+    ):
+        return None
+    parent = efp_scrollbar_parent_bbox_xywh(efp)
+    if parent is None:
+        return None
+    sx, sy, sw, sh = (int(v) for v in parent[:4])
+    if sw <= 0 or sh <= 0:
+        return None
+    x, y = int(event.cursor_xy[0]), int(event.cursor_xy[1])
+    # Press must own the bar at mouse-down (thumb sits inside the parent track).
+    if not point_in_rect_xywh(x, y, (sx, sy, sw, sh)):
+        return None
+    return (sx, sy, sx + sw, sy + sh)
+
+
 def press_scrollbar_screen_xyxy(
     event: RecordedEvent,
 ) -> tuple[int, int, int, int] | None:
     """Screen xyxy of the scrollbar under the press, when no usable text is there.
 
     A press on usable text stays a text target, so the release is not forced
-    onto a bar. The smallest containing scrollbar wins.
+    onto a bar. The smallest containing FindAll scrollbar wins. When FindAll
+    bars are missing (typical drag path), fall back to the press EFP ScrollBar
+    parent so off-track releases can still snap.
     """
     if event.cursor_xy is None:
         return None
-    snapshot = event.uia_snapshot
-    if not isinstance(snapshot, dict):
-        return None
     x, y = int(event.cursor_xy[0]), int(event.cursor_xy[1])
-    if _usable_snapshot_text_contains_point(snapshot, x, y):
-        return None
-    bars = snapshot.get("scrollbars")
-    if not isinstance(bars, list):
-        return None
-    best: tuple[int, tuple[int, int, int, int]] | None = None
-    for item in bars:
-        if not isinstance(item, (list, tuple)) or len(item) != 4:
-            continue
-        box = (int(item[0]), int(item[1]), int(item[2]), int(item[3]))
-        if not _screen_xyxy_contains_point(x, y, box):
-            continue
-        area = (box[2] - box[0]) * (box[3] - box[1])
-        if best is None or area < best[0]:
-            best = (area, box)
-    if best is None:
-        return None
-    return best[1]
+    snapshot = event.uia_snapshot
+    if isinstance(snapshot, dict):
+        if _usable_snapshot_text_contains_point(snapshot, x, y):
+            return None
+        bars = snapshot.get("scrollbars")
+        if isinstance(bars, list):
+            best: tuple[int, tuple[int, int, int, int]] | None = None
+            for item in bars:
+                if not isinstance(item, (list, tuple)) or len(item) != 4:
+                    continue
+                box = (int(item[0]), int(item[1]), int(item[2]), int(item[3]))
+                if not _screen_xyxy_contains_point(x, y, box):
+                    continue
+                area = (box[2] - box[0]) * (box[3] - box[1])
+                if best is None or area < best[0]:
+                    best = (area, box)
+            if best is not None:
+                return best[1]
+    return _press_scrollbar_screen_xyxy_from_efp(event)
 
 
 def owning_scrollbar_screen_xyxy(

@@ -1782,6 +1782,56 @@ def test_press_scrollbar_screen_xyxy_skips_text_hit() -> None:
     assert _drag_ends_share_monitor(other_monitor) is False
 
 
+def test_press_scrollbar_screen_xyxy_falls_back_to_efp_parent_without_findall() -> None:
+    """Drag has no FindAll snapshot; press EFP parent still arms the forced bar."""
+    parent_xywh = (1736, 90, 17, 314)
+    efp = {
+        "name": "Position",
+        "value": "",
+        "control_type": "thumb",
+        "bbox": [1737, 108, 15, 139],
+        "parents": [
+            {
+                "control_type": "scrollbar",
+                "name": "Vertical scrollbar",
+                "bbox": list(parent_xywh),
+            }
+        ],
+    }
+    event = RecordedEvent(
+        index=1,
+        timestamp_utc="t",
+        kind="drag",
+        cursor_xy=(1744, 146),
+        end_xy=(1756, 266),
+        monitor_index=0,
+        end_monitor_index=0,
+        element_from_point=efp,
+        # Intentionally no uia_snapshot — drag path skips FindAll.
+    )
+    sx, sy, sw, sh = parent_xywh
+    assert press_scrollbar_screen_xyxy(event) == (sx, sy, sx + sw, sy + sh)
+
+    # Non-scrollbar EFP must not invent a forced bar.
+    other = RecordedEvent(
+        index=2,
+        timestamp_utc="t",
+        kind="drag",
+        cursor_xy=(1744, 146),
+        end_xy=(1756, 266),
+        monitor_index=0,
+        end_monitor_index=0,
+        element_from_point={
+            "name": "儲存",
+            "value": "",
+            "control_type": "button",
+            "bbox": [1737, 108, 15, 20],
+            "parents": [],
+        },
+    )
+    assert press_scrollbar_screen_xyxy(other) is None
+
+
 def test_select_click_primary_prefers_grid_icon_over_ocr_ci() -> None:
     """OCR「此」 must lose to overlapping 網格檢視 control icon."""
     click_xy = [262, 30]

@@ -3045,6 +3045,42 @@ def test_write_recording_html_renders_scroll_and_combo_verify_conditions(
     assert 'data-verify-key="combo_value" checked' in html
 
 
+def test_write_recording_html_renders_absolute_scroll_without_percent(
+    tmp_path: Path,
+) -> None:
+    from src.common.session_html import window_verify_check_rows
+
+    run_root = tmp_path / "recording_20260721_120000_000032scabs"
+    _write_recording_fixture(run_root)
+    (run_root / "analysis" / "event_001.json").write_text(
+        json.dumps(
+            {
+                "event_index": 1,
+                "instruction": "（UIA）從滾動條的值1563處拖到值424處",
+                "use_expected_outcome": False,
+                "window_verify": {
+                    "scroll": {"horizontal": 424.0},
+                    "scroll_source": "value_pattern",
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    analysis = json.loads(
+        (run_root / "analysis" / "event_001.json").read_text(encoding="utf-8")
+    )
+    rows = window_verify_check_rows(analysis)
+    by_key = {key: (label, value, enabled) for key, _i, label, value, enabled in rows}
+    assert by_key["scroll"] == ("捲動位置", "水平 424.0", True)
+
+    html = write_recording_html_from_run(run_root).read_text(encoding="utf-8")
+    assert "水平 424.0" in html
+    assert "水平 424.0%" not in html
+    assert 'data-verify-key="scroll" checked' in html
+
+
 def test_write_recording_html_renders_cached_tool_calls(tmp_path: Path) -> None:
     run_root = tmp_path / "recording_20260721_120000_000033"
     _write_recording_fixture(run_root)

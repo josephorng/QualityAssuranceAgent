@@ -6547,7 +6547,38 @@ def _format_window_verify_identity(entry: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
-def _format_window_verify_value(key: str, value: Any) -> str | None:
+def _format_scroll_verify_value(
+    value: Any,
+    *,
+    scroll_source: str | None = None,
+) -> str | None:
+    """Format recorded scroll for the verify checklist.
+
+    ``scroll_pattern`` values are percents; ``range_value`` / ``value_pattern``
+    are absolute SetValue numbers and must not get a ``%`` suffix.
+    """
+    from src.recorder.verify_signals import scroll_source_uses_absolute_value
+
+    suffix = "" if scroll_source_uses_absolute_value(scroll_source) else "%"
+    if isinstance(value, dict) and value:
+        parts: list[str] = []
+        for axis, label in (("vertical", "垂直"), ("horizontal", "水平")):
+            raw = value.get(axis)
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                continue
+            parts.append(f"{label} {float(raw):.1f}{suffix}")
+        return escape(" / ".join(parts)) if parts else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return escape(f"{float(value):.1f}{suffix}")
+
+
+def _format_window_verify_value(
+    key: str,
+    value: Any,
+    *,
+    scroll_source: str | None = None,
+) -> str | None:
     if key in {"appeared", "disappeared", "state"}:
         if not isinstance(value, list):
             return None
@@ -6596,17 +6627,7 @@ def _format_window_verify_value(key: str, value: Any) -> str | None:
             f'<span class="mono">{escape(", ".join(parts))}</span>' if parts else None
         )
     if key == "scroll":
-        if isinstance(value, dict) and value:
-            parts: list[str] = []
-            for axis, label in (("vertical", "垂直"), ("horizontal", "水平")):
-                raw = value.get(axis)
-                if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-                    continue
-                parts.append(f"{label} {float(raw):.1f}%")
-            return escape(" / ".join(parts)) if parts else None
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return None
-        return escape(f"{float(value):.1f}%")
+        return _format_scroll_verify_value(value, scroll_source=scroll_source)
     if key == "combo_value":
         text = "" if value is None else str(value).strip()
         if not text:
@@ -6628,6 +6649,12 @@ def _window_verify_condition_rows(
 
     if not isinstance(predicate, dict) or not predicate:
         return []
+    scroll_source_raw = predicate.get("scroll_source")
+    scroll_source = (
+        scroll_source_raw.strip()
+        if isinstance(scroll_source_raw, str) and scroll_source_raw.strip()
+        else None
+    )
     rows: list[tuple[str, int | None, str, str, bool]] = []
     for key, label in _WINDOW_VERIFY_LABELS.items():
         if key not in predicate:
@@ -6655,7 +6682,11 @@ def _window_verify_condition_rows(
                     )
                 )
             continue
-        formatted = _format_window_verify_value(key, value)
+        formatted = _format_window_verify_value(
+            key,
+            value,
+            scroll_source=scroll_source if key == "scroll" else None,
+        )
         if not formatted:
             continue
         rows.append(

@@ -18,9 +18,13 @@ from src.recorder.verify_signals import (
     _combo_verify_field,
     capture_slow_signals,
     focused_values_match,
+    last_committed_combo_value,
+    note_committed_combo_from_signals,
     predicate_has_signal_assertions,
+    remember_committed_combo_value,
     signal_assertions_satisfied,
     signal_verify_fields,
+    strip_combo_if_combolbox,
 )
 
 
@@ -77,9 +81,19 @@ def test_capture_slow_signals_requests_want_combo(monkeypatch) -> None:
         "src.recorder.verify_signals._read_clipboard",
         lambda: None,
     )
+    monkeypatch.setattr(
+        "src.recorder.verify_signals._point_identity",
+        lambda _xy: {
+            "class_name": "Form",
+            "title": "App",
+            "process_name": "app.exe",
+        },
+    )
 
+    remember_committed_combo_value(None)
     sample = capture_slow_signals(cursor_xy=(10, 20))
     assert sample.get("combo_value") == "Taipei"
+    assert last_committed_combo_value() == "Taipei"
     assert calls and calls[0].get("want_combo") is True
     assert calls[0].get("want_focused") is True
     assert calls[0].get("cursor_xy") == (10, 20)
@@ -87,6 +101,51 @@ def test_capture_slow_signals_requests_want_combo(monkeypatch) -> None:
     calls.clear()
     capture_slow_signals(cursor_xy=None)
     assert calls and calls[0].get("want_combo") is False
+
+
+def test_capture_slow_signals_strips_combo_under_combolbox(monkeypatch) -> None:
+    """Open ComboLBox settle must not keep hover combo_value."""
+    monkeypatch.setattr(
+        "src.recorder.verify_signals.read_uia_fields",
+        lambda **_kwargs: {"combo_value": "HoveredRow", "combo_name": "x"},
+    )
+    monkeypatch.setattr(
+        "src.recorder.verify_signals._read_clipboard",
+        lambda: None,
+    )
+    monkeypatch.setattr(
+        "src.recorder.verify_signals._point_identity",
+        lambda _xy: {
+            "class_name": "ComboLBox",
+            "title": "",
+            "process_name": "app.exe",
+        },
+    )
+    remember_committed_combo_value("CommittedOld")
+    sample = capture_slow_signals(cursor_xy=(1, 2))
+    assert "combo_value" not in sample
+    assert "combo_name" not in sample
+    assert last_committed_combo_value() == "CommittedOld"
+
+
+def test_strip_combo_if_combolbox() -> None:
+    kept = {
+        "combo_value": "A",
+        "point_window": {"class_name": "Form"},
+    }
+    assert strip_combo_if_combolbox(kept) is kept
+    stripped = strip_combo_if_combolbox(
+        {
+            "combo_value": "Hover",
+            "combo_name": "n",
+            "point_window": {"class_name": "ComboLBox"},
+            "foreground": {"title": "x"},
+        }
+    )
+    assert stripped is not None
+    assert "combo_value" not in stripped
+    assert "combo_name" not in stripped
+    assert stripped["foreground"]["title"] == "x"
 
 
 def test_reason_is_combo_value_miss_gating() -> None:
@@ -98,21 +157,53 @@ def test_reason_is_combo_value_miss_gating() -> None:
     assert _reason_is_combo_value_miss("") is False
 
 
-def test_combo_verify_field_requires_before_context() -> None:
+def test_combo_verify_field_only_combolbox_list_picks() -> None:
+    remember_committed_combo_value(None)
     before = {
         "point_window": {"class_name": "ComboLBox", "title": "", "process_name": "app"},
         "combo_value": "Old",
     }
     after = {"combo_value": "Taipei"}
     assert _combo_verify_field(before, after) == "Taipei"
-    assert _combo_verify_field({"combo_value": "Old"}, {"combo_value": "New"}) == "New"
-    assert _combo_verify_field({"combo_value": "Same"}, {"combo_value": "Same"}) is None
-    # Focused combo without before combo context must not promote.
-    assert _combo_verify_field({}, {"combo_value": "Taipei"}) is None
+    # Chrome / sealed delta without ComboLBox before must not promote (event 003).
+    assert _combo_verify_field({"combo_value": "Old"}, {"combo_value": "New"}) is None
     assert _combo_verify_field(
-        {"point_window": {"class_name": "ComboLBox"}},
-        {"combo_value": "Taipei"},
-    ) == "Taipei"
+        {
+            "point_window": {"class_name": "Form"},
+            "combo_value": "Old",
+        },
+        {"combo_value": "New"},
+    ) is None
+    assert _combo_verify_field(
+        {
+            "point_window": {"class_name": "ComboLBox"},
+            "combo_value": "Same",
+        },
+        {"combo_value": "Same"},
+    ) is None
+    # Missing before combo_value: use committed cache.
+    remember_committed_combo_value("CommittedOld")
+    assert (
+        _combo_verify_field(
+            {"point_window": {"class_name": "ComboLBox"}},
+            {"combo_value": "Taipei"},
+        )
+        == "Taipei"
+    )
+    assert (
+        _combo_verify_field(
+            {"point_window": {"class_name": "ComboLBox"}},
+            {"combo_value": "CommittedOld"},
+        )
+        is None
+    )
+    note_committed_combo_from_signals(
+        {
+            "combo_value": "ClosedHost",
+            "point_window": {"class_name": "Form"},
+        }
+    )
+    assert last_committed_combo_value() == "ClosedHost"
 
 
 def test_signal_verify_fields_promotes_combo_value_for_clicks() -> None:

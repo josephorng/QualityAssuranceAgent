@@ -402,6 +402,9 @@ def capture_slow_signals(
 
     Clipboard owners and UI Automation providers can stall, so this stays off
     the mouse hook and off the window-list refresh.
+
+    Open ``ComboLBox`` samples never keep ``combo_value`` (hover would poison
+    the next list-pick before and the previous step's sealed after).
     """
     sample: dict[str, Any] = {}
     text = _read_clipboard()
@@ -419,6 +422,12 @@ def capture_slow_signals(
         )
     except Exception:
         pass
+    if cursor_xy is not None:
+        point = _point_identity(cursor_xy)
+        if isinstance(point, dict) and point:
+            sample["point_window"] = point
+    sample = strip_combo_if_combolbox(sample) or sample
+    note_committed_combo_from_signals(sample)
     return sample
 
 
@@ -441,6 +450,8 @@ def capture_step_signals(
             extra = {}
         if isinstance(extra, dict):
             sample.update(extra)
+    sample = strip_combo_if_combolbox(sample) or sample
+    note_committed_combo_from_signals(sample)
     return sample
 
 
@@ -858,6 +869,8 @@ def scrollbar_drag_scroll_percent_instruction(
 _last_scroll_pin_xy: tuple[int, int] | None = None
 # Last combo host / list-pick pin for settle/repair SetValue.
 _last_combo_pin_xy: tuple[int, int] | None = None
+# Last combo ValuePattern sampled outside an open ComboLBox (committed host).
+_last_committed_combo_value: str | None = None
 
 
 def remember_scroll_pin(cursor_xy: tuple[int, int] | None) -> None:
@@ -888,6 +901,59 @@ def last_combo_pin_xy() -> tuple[int, int] | None:
     return _last_combo_pin_xy
 
 
+def remember_committed_combo_value(value: str | None) -> None:
+    """Store the last combo value sampled on a closed host (not ComboLBox)."""
+    global _last_committed_combo_value
+    if value is None:
+        _last_committed_combo_value = None
+        return
+    _last_committed_combo_value = str(value)
+
+
+def last_committed_combo_value() -> str | None:
+    """Return the last committed combo value, if any."""
+    return _last_committed_combo_value
+
+
+def point_window_is_combolbox(sample: dict[str, Any] | None) -> bool:
+    """True when ``point_window.class_name`` is the Win32 combo dropdown."""
+    if not isinstance(sample, dict):
+        return False
+    point = sample.get("point_window")
+    if not isinstance(point, dict):
+        return False
+    return str(point.get("class_name") or "").strip() == _COMBOBOX_WINDOW_CLASS
+
+
+def strip_combo_if_combolbox(
+    signals: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Drop ``combo_value`` / ``combo_name`` when under an open ComboLBox.
+
+    Hover/highlight under the dropdown must not become a list-pick before or a
+    previous step's sealed after.
+    """
+    if not isinstance(signals, dict):
+        return signals
+    if not point_window_is_combolbox(signals):
+        return signals
+    if "combo_value" not in signals and "combo_name" not in signals:
+        return signals
+    out = dict(signals)
+    out.pop("combo_value", None)
+    out.pop("combo_name", None)
+    return out
+
+
+def note_committed_combo_from_signals(signals: dict[str, Any] | None) -> None:
+    """Update the committed combo cache from a non-ComboLBox sample."""
+    if not isinstance(signals, dict) or point_window_is_combolbox(signals):
+        return
+    value = signals.get("combo_value")
+    if isinstance(value, str):
+        remember_committed_combo_value(value)
+
+
 def _has_combo_value_assertion(value: Any) -> bool:
     return isinstance(value, str)
 
@@ -896,25 +962,26 @@ def _combo_verify_field(
     before: dict[str, Any] | None,
     after: dict[str, Any] | None,
 ) -> str | None:
-    """After combo ValuePattern value when the pick changed a combo-owned field."""
+    """After combo value when a ComboLBox list pick changed the committed host.
+
+    Only combo-owned list picks (before ``point_window`` is ComboLBox) promote.
+    When settle omitted before ``combo_value`` (stripped under the open list),
+    use :func:`last_committed_combo_value` as the effective before.
+    """
     if not isinstance(after, dict) or not isinstance(before, dict):
         return None
     after_value = after.get("combo_value")
     if not isinstance(after_value, str):
         return None
+    if not point_window_is_combolbox(before):
+        return None
     before_value = before.get("combo_value")
+    if not isinstance(before_value, str):
+        committed = last_committed_combo_value()
+        before_value = committed if isinstance(committed, str) else None
     if isinstance(before_value, str) and before_value == after_value:
         return None
-    before_point = before.get("point_window")
-    before_combolbox = (
-        isinstance(before_point, dict)
-        and str(before_point.get("class_name") or "").strip() == _COMBOBOX_WINDOW_CLASS
-    )
-    # Require before-context so a focused ComboBox on unrelated clicks does not
-    # become a verify assertion.
-    if isinstance(before_value, str) or before_combolbox:
-        return after_value
-    return None
+    return after_value
 
 
 def _range_value_absolute_from_percent(

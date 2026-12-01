@@ -2838,6 +2838,23 @@ def test_merge_combo_into_signals_copies_value_and_name() -> None:
     assert _merge_combo_into_signals(None, None) is None
 
 
+def test_merge_combo_into_signals_strips_under_combolbox() -> None:
+    """Next-before ComboLBox hover must not attach combo_value onto the seal."""
+    host = {
+        "point_window": {"class_name": "ComboLBox", "title": "", "process_name": "app"},
+        "combo_value": "HoverPoison",
+        "foreground": {"title": "App"},
+    }
+    merged = _merge_combo_into_signals(
+        host,
+        {"combo_value": "StillHover", "combo_name": "x"},
+    )
+    assert merged is not None
+    assert "combo_value" not in merged
+    assert "combo_name" not in merged
+    assert merged["foreground"]["title"] == "App"
+
+
 def test_apply_next_before_preserves_combo_when_seal_lacks_it() -> None:
     """Next-before settle seal must not wipe combo_value from a live click sample."""
     debug = {

@@ -49,10 +49,12 @@ from src.recorder.verify_signals import (
     capture_slow_signals,
     capture_step_signals,
     identity_from_click_window,
+    note_committed_combo_from_signals,
     read_combo_sample,
     read_scroll_percents,
     read_scroll_sample,
     read_uia_for_kind,
+    strip_combo_if_combolbox,
 )
 from src.recorder.window_snapshot import (
     ClickWindowInfo,
@@ -1089,20 +1091,30 @@ def _merge_combo_into_signals(
     signals: dict[str, Any] | None,
     sample: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
-    """Attach ``combo_value`` / ``combo_name`` from a combo sample onto signals."""
+    """Attach ``combo_value`` / ``combo_name`` from a combo sample onto signals.
+
+    Never keeps combo fields when ``point_window`` is an open ComboLBox.
+    """
+    from src.recorder.verify_signals import point_window_is_combolbox
+
+    host = strip_combo_if_combolbox(signals) if isinstance(signals, dict) else signals
+    if point_window_is_combolbox(host if isinstance(host, dict) else None):
+        return host
     if not isinstance(sample, dict):
-        return signals
+        return host
     value = sample.get("combo_value")
     name = sample.get("combo_name")
     if not isinstance(value, str) and not (
         isinstance(name, str) and name.strip()
     ):
-        return signals
-    out = dict(signals) if isinstance(signals, dict) else {}
+        return host
+    out = dict(host) if isinstance(host, dict) else {}
     if isinstance(value, str):
         out["combo_value"] = value
     if isinstance(name, str) and name.strip():
         out["combo_name"] = name
+    out = strip_combo_if_combolbox(out) or out
+    note_committed_combo_from_signals(out)
     return out
 
 
@@ -2713,7 +2725,8 @@ class RecordingSession:
                 self._last_settle_windows = windows
                 merged = dict(self._last_settle_signals or {})
                 merged.update(signals)
-                self._last_settle_signals = merged
+                # Opening ComboLBox must drop a prior closed-host combo_value.
+                self._last_settle_signals = strip_combo_if_combolbox(merged) or merged
 
     def _refresh_slow_verify_signals(self) -> None:
         """Refresh clipboard and UI Automation at most once a second.
@@ -2748,6 +2761,8 @@ class RecordingSession:
                 return
             merged = dict(self._last_settle_signals or {})
             merged.update(slow)
+            merged = strip_combo_if_combolbox(merged) or merged
+            note_committed_combo_from_signals(merged)
             self._last_settle_signals = merged
 
     def _cached_windows_before(self) -> tuple[WindowInfo, ...] | None:
@@ -2835,6 +2850,9 @@ class RecordingSession:
             except Exception:
                 combo_sample = {}
             signals = _merge_combo_into_signals(signals, combo_sample)
+        signals = strip_combo_if_combolbox(signals) if isinstance(signals, dict) else signals
+        if isinstance(signals, dict):
+            note_committed_combo_from_signals(signals)
         if not windows and not signals:
             return
         seal = (
@@ -2901,6 +2919,14 @@ class RecordingSession:
                 except Exception:
                     combo_sample = {}
                 seal_signals = _merge_combo_into_signals(seal_signals, combo_sample)
+            # Next-before under an open ComboLBox must not poison prior after.
+            seal_signals = (
+                strip_combo_if_combolbox(seal_signals)
+                if isinstance(seal_signals, dict)
+                else seal_signals
+            )
+            if isinstance(seal_signals, dict):
+                note_committed_combo_from_signals(seal_signals)
         if not windows and not seal_signals:
             return
         seal = (
@@ -6279,8 +6305,9 @@ class RecordingSession:
             # instead of enumerating windows now.
             windows_after = list(item.windows_after or [])
             signals_after = dict(item.signals_after or {})
+            signals_after = strip_combo_if_combolbox(signals_after) or signals_after
             # Settle seal often omits combo_value; re-sample at the press pin
-            # (same backstop as scroll retry below for unsealed drag/scroll).
+            # when after is not still an open ComboLBox (hover text is stripped).
             if item.kind in CLICK_KINDS and "combo_value" not in signals_after:
                 pin_xy = (
                     (int(item.cursor_xy[0]), int(item.cursor_xy[1]))
@@ -6301,6 +6328,10 @@ class RecordingSession:
                         _merge_combo_into_signals(signals_after, combo_sample)
                         or signals_after
                     )
+                    signals_after = (
+                        strip_combo_if_combolbox(signals_after) or signals_after
+                    )
+                    note_committed_combo_from_signals(signals_after)
         else:
             self._sleep_remaining_window_settle(item)
             windows_after = []

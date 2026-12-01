@@ -360,29 +360,73 @@ def test_efp_structural_thumb_injects_scrollbar_peer() -> None:
     assert efp.bbox == (1423, 145, 17, 695)
 
 
-def test_efp_position_skipped_when_findall_scrollbar_covers_press() -> None:
+def test_efp_position_promotes_covering_scrollbar_without_parent_bbox() -> None:
+    """Covering track is promoted to uia_efp when parent bbox is missing."""
+    track = (2289, 137, 23, 468)
     existing = [
         _detection_from_bbox(
-            (2289, 137, 23, 468),
+            track,
             YOLO_CLASS_SCROLLBAR,
             text=None,
-            source="uia",
+            source="yolo",
         )
     ]
-    assert (
-        _efp_peer_detection_from_payload(
-            {
-                "name": "Position",
-                "value": "",
-                "bbox": [2289, 162, 23, 251],
-            },
-            monitor_offset=(0, 0),
-            local_x=2296,
-            local_y=258,
-            existing=existing,
-        )
-        is None
+    timing: dict = {}
+    peer = _efp_peer_detection_from_payload(
+        {
+            "name": "Position",
+            "value": "",
+            "bbox": [2289, 162, 23, 251],
+        },
+        monitor_offset=(0, 0),
+        local_x=2296,
+        local_y=258,
+        existing=existing,
+        timing_out=timing,
     )
+    assert peer is not None
+    assert peer.bbox == track
+    assert peer.source == "uia_efp"
+    assert timing.get("efp_peer_bbox_source") == "covering_scrollbar"
+
+
+def test_efp_position_parent_bbox_wins_over_covering_yolo() -> None:
+    """Parent ScrollBar bbox is preferred even when YOLO already covers the click."""
+    parent = (1734, 455, 17, 384)
+    yolo_track = (1737, 453, 19, 385)
+    existing = [
+        _detection_from_bbox(
+            yolo_track,
+            YOLO_CLASS_SCROLLBAR,
+            text=None,
+            source="yolo",
+        )
+    ]
+    timing: dict = {}
+    peer = _efp_peer_detection_from_payload(
+        {
+            "name": "Position",
+            "value": "",
+            "control_type": "thumb",
+            "bbox": [1735, 473, 15, 8],
+            "parents": [
+                {
+                    "control_type": "scrollbar",
+                    "name": "Vertical scrollbar",
+                    "bbox": list(parent),
+                }
+            ],
+        },
+        monitor_offset=(0, 0),
+        local_x=1744,
+        local_y=477,
+        existing=existing,
+        timing_out=timing,
+    )
+    assert peer is not None
+    assert peer.bbox == parent
+    assert peer.source == "uia_efp"
+    assert timing.get("efp_peer_bbox_source") == "scrollbar_parent"
 
 
 def test_efp_peer_dedupes_matching_findall_label() -> None:
@@ -754,6 +798,54 @@ def test_uia_first_miss_reaches_yolo_path_gate() -> None:
     assert chosen is None
     # Without hub_source=uia_efp / recorded EFP identity, UIA-first is skipped.
     assert reason == "no_efp_identity"
+
+
+def test_position_thumb_with_covering_yolo_keeps_uia_path(monkeypatch) -> None:
+    """Scrollbar EFP + covering YOLO track must stay vision_path=uia."""
+    import numpy as np
+
+    from src.recorder.vision_context import _detect_recording_mouse_targets
+
+    bgr = np.zeros((900, 1920, 3), dtype=np.uint8)
+    yolo_track = _detection_from_bbox(
+        (1737, 453, 19, 385),
+        YOLO_CLASS_SCROLLBAR,
+        source="yolo",
+    )
+
+    def fake_detect(*_a, **_k):
+        return [yolo_track]
+
+    monkeypatch.setattr(
+        "src.recorder.vision_context._detect_mouse_targets_from_bgr",
+        fake_detect,
+    )
+    efp = {
+        "name": "Position",
+        "value": "",
+        "control_type": "thumb",
+        "bbox": [1735, 473, 15, 8],
+        "parents": [
+            {
+                "control_type": "scrollbar",
+                "name": "Vertical scrollbar",
+                "bbox": [1734, 455, 17, 384],
+            }
+        ],
+    }
+    detections, timing = _detect_recording_mouse_targets(
+        bgr,
+        local_x=1744,
+        local_y=477,
+        element_from_point=efp,
+    )
+    assert timing.get("vision_path") == "uia"
+    assert timing.get("recording_uia_sufficient") is True
+    assert timing.get("efp_peer_injected") is True
+    assert timing.get("efp_peer_bbox_source") == "scrollbar_parent"
+    assert detections
+    assert detections[0].source == "uia_efp"
+    assert detections[0].bbox == (1734, 455, 17, 384)
 
 
 def test_efp_data_item_before_gate_opens_uia_path_over_covering_scrollbar(

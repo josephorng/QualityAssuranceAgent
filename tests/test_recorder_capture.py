@@ -4230,6 +4230,86 @@ def test_resolve_window_change_records_failure_reasons() -> None:
     )
 
 
+def test_merge_scroll_into_signals_accepts_float_range_value() -> None:
+    from src.recorder.capture import _merge_scroll_into_signals, _normalize_scroll_axes
+
+    assert _normalize_scroll_axes(470.0) == {"vertical": 470.0}
+    assert _normalize_scroll_axes({"horizontal": 12.5}) == {"horizontal": 12.5}
+    merged = _merge_scroll_into_signals(
+        {"foreground": {"title": "App"}},
+        890.0,
+        scroll_source="range_value",
+    )
+    assert merged is not None
+    assert merged["scroll"] == {"vertical": 890.0}
+    assert merged["scroll_source"] == "range_value"
+
+
+def test_drag_emit_merges_scroll_into_signals_before(tmp_path, monkeypatch) -> None:
+    """Drag press pin scroll is attached to signals_before before persist."""
+    from src.recorder.capture import RecordingSession, _DeferredCaptureJob
+
+    session = RecordingSession(runs_root=tmp_path)
+    captured: list[object] = []
+
+    def _fake_persist(item: object) -> None:
+        captured.append(item)
+
+    monkeypatch.setattr(session, "_persist_queued_event", _fake_persist)
+    monkeypatch.setattr(
+        "src.recorder.capture.read_scroll_sample",
+        lambda **_k: {
+            "scroll": {"vertical": 470.0},
+            "scroll_source": "range_value",
+        },
+    )
+    monkeypatch.setattr(
+        "src.recorder.capture._finalize_screenshot",
+        lambda *_a, **_k: ("shot.jpeg", 1, (0, 0)),
+    )
+    monkeypatch.setattr(
+        "src.recorder.capture._finalize_drag_end_screenshot",
+        lambda *_a, **_k: ("end.jpeg", 1, (0, 0)),
+    )
+    monkeypatch.setattr(
+        "src.recorder.capture._release_monitor_index",
+        lambda *_a, **_k: 1,
+    )
+    monkeypatch.setattr(
+        "src.recorder.capture._copy_mouse_down_screenshot_as_drag_end",
+        lambda *_a, **_k: ("end.jpeg", 1, (0, 0)),
+    )
+
+    with session._lock:
+        session._run_dir = tmp_path
+        session._left_press_seq = 1
+        session._left_press_captures[1] = (None, None)
+        session._left_press_signals[1] = {"foreground": {"title": "App"}}
+        session._left_press_click_windows[1] = None
+        session._left_press_efp[1] = {
+            "name": "Position",
+            "control_type": "thumb",
+        }
+
+    session._worker_emit_left_gesture(
+        _DeferredCaptureJob(
+            action="emit_left_gesture",
+            kind="drag",
+            cursor_xy=(1744, 477),
+            end_xy=(1741, 619),
+            event_index=1,
+            timestamp_utc="t",
+            press_seq=1,
+        )
+    )
+
+    assert len(captured) == 1
+    item = captured[0]
+    assert getattr(item, "signals_before", None) is not None
+    assert item.signals_before["scroll"] == {"vertical": 470.0}
+    assert item.signals_before["scroll_source"] == "range_value"
+
+
 def test_resolve_window_change_drag_retries_scroll_after_uia_timeout() -> None:
     """Timed-out window-step UIA still recovers scroll via read_scroll_sample."""
     from src.recorder.capture import RecordingSession, _QueuedEvent

@@ -1064,17 +1064,38 @@ def _scroll_pin_xy_for_event(event: RecordedEvent) -> tuple[int, int] | None:
     return None
 
 
+def _normalize_scroll_axes(scroll: Any) -> dict[str, float]:
+    """Normalize a scroll sample to ``{vertical|horizontal: float}``.
+
+    Accepts an axis dict or a legacy bare number (mapped to ``vertical``).
+    """
+    if isinstance(scroll, dict):
+        out: dict[str, float] = {}
+        for axis in ("vertical", "horizontal"):
+            raw = scroll.get(axis)
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+                out[axis] = float(raw)
+        return out
+    if isinstance(scroll, (int, float)) and not isinstance(scroll, bool):
+        return {"vertical": float(scroll)}
+    return {}
+
+
 def _merge_scroll_into_signals(
     signals: dict[str, Any] | None,
-    scroll: dict[str, float],
+    scroll: Any,
     *,
     scroll_source: str | None = None,
 ) -> dict[str, Any] | None:
-    """Attach non-empty axis values onto a fast/seal signal sample."""
-    if not scroll:
+    """Attach non-empty axis values onto a fast/seal signal sample.
+
+    ``scroll`` may be an axis dict or a legacy float/int RangeValue sample.
+    """
+    axes = _normalize_scroll_axes(scroll)
+    if not axes:
         return signals
     out = dict(signals) if isinstance(signals, dict) else {}
-    out["scroll"] = {axis: float(value) for axis, value in scroll.items()}
+    out["scroll"] = axes
     if isinstance(scroll_source, str) and scroll_source.strip():
         out["scroll_source"] = scroll_source.strip()
     return out
@@ -2756,12 +2777,11 @@ class RecordingSession:
             source = (
                 sample.get("scroll_source") if isinstance(sample, dict) else None
             )
-            if isinstance(scroll, dict):
-                signals = _merge_scroll_into_signals(
-                    signals,
-                    scroll,
-                    scroll_source=str(source) if isinstance(source, str) else None,
-                )
+            signals = _merge_scroll_into_signals(
+                signals,
+                scroll,
+                scroll_source=str(source) if isinstance(source, str) else None,
+            )
             signals = _canonicalize_signals_scroll(signals, cursor_xy=pin_xy)
         if not windows and not signals:
             return
@@ -2808,14 +2828,13 @@ class RecordingSession:
                 source = (
                     sample.get("scroll_source") if isinstance(sample, dict) else None
                 )
-                if isinstance(scroll, dict):
-                    seal_signals = _merge_scroll_into_signals(
-                        seal_signals,
-                        scroll,
-                        scroll_source=(
-                            str(source) if isinstance(source, str) else None
-                        ),
-                    )
+                seal_signals = _merge_scroll_into_signals(
+                    seal_signals,
+                    scroll,
+                    scroll_source=(
+                        str(source) if isinstance(source, str) else None
+                    ),
+                )
                 seal_signals = _canonicalize_signals_scroll(
                     seal_signals, cursor_xy=pin_xy
                 )
@@ -5469,6 +5488,24 @@ class RecordingSession:
             pending_windows = self._start_windows_before()
         if not signals_before:
             signals_before = self._start_signals_before()
+        # Drag press pin → RangeValue / ScrollPercent for signals_before so
+        # Value instructions and window_verify.scroll have a before sample.
+        if job.kind == "drag" and job.cursor_xy is not None:
+            pin_xy = (int(job.cursor_xy[0]), int(job.cursor_xy[1]))
+            try:
+                sample = read_scroll_sample(cursor_xy=pin_xy)
+            except Exception:
+                sample = {}
+            if isinstance(sample, dict):
+                signals_before = _merge_scroll_into_signals(
+                    signals_before,
+                    sample.get("scroll"),
+                    scroll_source=(
+                        str(sample["scroll_source"])
+                        if isinstance(sample.get("scroll_source"), str)
+                        else None
+                    ),
+                )
         self._log_before_shot_finalize(
             run_dir,
             event_index=job.event_index,
@@ -6241,17 +6278,16 @@ class RecordingSession:
                         if isinstance(sample, dict)
                         else None
                     )
-                    if isinstance(scroll, dict):
-                        signals_after = _merge_scroll_into_signals(
-                            signals_after if isinstance(signals_after, dict) else {},
-                            scroll,
-                            scroll_source=(
-                                str(source) if isinstance(source, str) else None
-                            ),
-                        )
-                        signals_after = _canonicalize_signals_scroll(
-                            signals_after, cursor_xy=pin_xy
-                        ) or signals_after
+                    signals_after = _merge_scroll_into_signals(
+                        signals_after if isinstance(signals_after, dict) else {},
+                        scroll,
+                        scroll_source=(
+                            str(source) if isinstance(source, str) else None
+                        ),
+                    )
+                    signals_after = _canonicalize_signals_scroll(
+                        signals_after, cursor_xy=pin_xy
+                    ) or signals_after
         change: dict[str, Any] | None = None
         title: str | None = None
         debug: dict[str, Any] = {}

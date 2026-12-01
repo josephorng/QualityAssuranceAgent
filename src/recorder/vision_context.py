@@ -3749,6 +3749,7 @@ VISION_PATH_REPAIR_REASON = "重播修復改為 UIA"
 VISION_PATH_UIA_NOT_UNIQUE_REASON = "UIA 地標無法唯一鎖定目標"
 VISION_PATH_WEAK_EFP_OCR_DISAGREE_REASON = "弱 EFP 且 OCR 與 UIA 目標不一致"
 VISION_PATH_EFP_MISS_REASON = "沒有可用的 EFP"
+VISION_PATH_SCROLLBAR_EFP_NO_TRACK_REASON = "滾動條 EFP 無可用軌道"
 _VISION_PATHS = frozenset({"uia", "yolo_ocr"})
 
 
@@ -4532,7 +4533,7 @@ def _detect_recording_mouse_targets(
         )
         # Labeled leaves keep empty ``existing`` so FindAll cannot suppress the
         # EFP hub. Scrollbar thumbs pass YOLO/UIA detections so a covering track
-        # can suppress a leaf-thumb peer (parent bbox preferred when recorded).
+        # can be promoted when parent bbox is missing (parent bbox preferred).
         from src.recorder.uia_probe import (
             efp_payload_is_scrollbar_part,
             is_winforms_scrollbar_thumb_efp_name,
@@ -4562,7 +4563,23 @@ def _detect_recording_mouse_targets(
         return [efp_peer, *detections], vision_timing
 
     vision_timing["vision_path"] = "yolo_ocr"
-    vision_timing["vision_path_reason"] = VISION_PATH_EFP_MISS_REASON
+    if opens_uia and element_from_point is not None:
+        from src.recorder.uia_probe import (
+            efp_payload_is_scrollbar_part,
+            is_winforms_scrollbar_thumb_efp_name,
+        )
+
+        efp_name = str(element_from_point.get("name") or "").strip()
+        if efp_payload_is_scrollbar_part(
+            element_from_point
+        ) or is_winforms_scrollbar_thumb_efp_name(efp_name):
+            vision_timing["vision_path_reason"] = (
+                VISION_PATH_SCROLLBAR_EFP_NO_TRACK_REASON
+            )
+        else:
+            vision_timing["vision_path_reason"] = VISION_PATH_EFP_MISS_REASON
+    else:
+        vision_timing["vision_path_reason"] = VISION_PATH_EFP_MISS_REASON
     vision_timing["recording_uia_sufficient"] = False
     return detections, vision_timing
 
@@ -4945,26 +4962,43 @@ def _efp_peer_detection_from_payload(
         is_winforms_scrollbar_thumb_efp_name(name) and control_type is None
     )
     if is_scrollbar_peer:
-        for det in existing:
-            if str(det.class_name or "").strip() != "scrollbar":
-                continue
-            if point_in_rect_xywh(int(local_x), int(local_y), det.bbox):
-                # Covering FindAll/YOLO track already in pool — skip thumb leaf.
-                return None
         origin_x, origin_y = int(monitor_offset[0]), int(monitor_offset[1])
         parent_box = efp_scrollbar_parent_bbox_xywh(element_from_point)
         if parent_box is not None:
             sx, sy, sw, sh = parent_box
             local_bbox = (sx - origin_x, sy - origin_y, sw, sh)
-            if not point_in_rect_xywh(int(local_x), int(local_y), local_bbox):
-                return None
+            if point_in_rect_xywh(int(local_x), int(local_y), local_bbox):
+                if isinstance(timing_out, dict):
+                    timing_out["efp_peer_bbox_source"] = "scrollbar_parent"
+                return _detection_from_bbox(
+                    local_bbox,
+                    YOLO_CLASS_SCROLLBAR,
+                    text=None,
+                    source="uia_efp",
+                )
+        # No usable parent track: promote the tightest covering YOLO/FindAll
+        # scrollbar so vision_path stays UIA (never invent a lone thumb track).
+        covering: UiDetection | None = None
+        covering_area: int | None = None
+        for det in existing:
+            if str(det.class_name or "").strip() != "scrollbar":
+                continue
+            if not point_in_rect_xywh(int(local_x), int(local_y), det.bbox):
+                continue
+            area = max(0, int(det.bbox[2])) * max(0, int(det.bbox[3]))
+            if covering is None or covering_area is None or area < covering_area:
+                covering = det
+                covering_area = area
+        if covering is not None:
             if isinstance(timing_out, dict):
-                timing_out["efp_peer_bbox_source"] = "scrollbar_parent"
+                timing_out["efp_peer_bbox_source"] = "covering_scrollbar"
             return _detection_from_bbox(
-                local_bbox,
+                covering.bbox,
                 YOLO_CLASS_SCROLLBAR,
-                text=None,
+                text=covering.text,
+                icons=list(covering.icons) if covering.icons else None,
                 source="uia_efp",
+                uia_control_type=covering.uia_control_type,
             )
         # No parent track bbox and no covering scrollbar in ``existing``: do not
         # inject the thumb leaf as a track (wrong % / orientation).

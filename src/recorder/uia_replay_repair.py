@@ -1082,6 +1082,7 @@ def attempt_uia_replay_repair(
         hit.label == "輸入欄"
         or hit.source == "uia_input"
         or hit.control_type == "input"
+        or hit.control_type == "combo_box"
     )
     track_percent = _recorded_track_percent(write_request) if is_scrollbar else None
     repair_snapshot = build_repair_uia_snapshot(
@@ -1951,11 +1952,11 @@ def _candidate(
         if source == "uia_efp":
             out["source"] = "uia_efp"
         return out
-    if label == "輸入欄" or token == "input":
+    if label == "輸入欄" or token in {"input", "combo_box"}:
         from cua_mcp.yolo_onnx import YOLO_CLASS_INPUT
 
-        # Named field hosts (EFP Edit Name) keep text for 「…」文字所在的輸入欄.
-        # Bare class-only 輸入欄 stays unlabeled geometry.
+        # Named field hosts (EFP Edit/ComboBox Name) keep text for
+        # 「…」文字所在的輸入欄. Bare class-only 輸入欄 stays unlabeled geometry.
         named = None if label == "輸入欄" else (label or None)
         out = {
             "bbox": [x, y, w, h],

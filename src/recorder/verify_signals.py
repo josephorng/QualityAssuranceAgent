@@ -49,6 +49,7 @@ _SCROLL_TOLERANCE_PERCENT = 0.0
 _SCROLL_CHANGE_PERCENT = 0.5
 _UIA_PARENT_WALK_CONTROL = 4
 _UIA_PARENT_WALK_SCROLL = 8
+_UIA_PARENT_WALK_COMBO = 12
 
 # IUIAutomation vtable indexes (IUnknown is 0..2).
 _UIA_GET_RAW_VIEW_WALKER = 16
@@ -66,12 +67,17 @@ _UIA_RANGE_VALUE_PATTERN = 10003
 _UIA_SCROLL_PATTERN = 10004
 # Official UIA id (Inspect 0xC35E): ScrollBar control type.
 _UIA_SCROLLBAR_CONTROL_TYPE_ID = 50014
+_UIA_COMBOBOX_CONTROL_TYPE_ID = 50003
+_UIA_LIST_CONTROL_TYPE_ID = 50008
+_UIA_LISTITEM_CONTROL_TYPE_ID = 50007
 _UIA_GET_CURRENT_CONTROL_TYPE = 21
 
 # Pattern getters sit after the mutating methods on each interface.
 _UIA_TOGGLE_GET_STATE = 4
+_UIA_SELECTION_SELECT = 3
 _UIA_SELECTION_GET_IS_SELECTED = 6
 _UIA_EXPAND_GET_STATE = 5
+_UIA_VALUE_SET_VALUE = 3
 _UIA_VALUE_GET_CURRENT = 4
 _UIA_RANGE_SET_VALUE = 3
 _UIA_RANGE_GET_VALUE = 4
@@ -86,6 +92,7 @@ _UIA_SCROLL_NO_SCROLL = -1.0
 
 SCROLL_SOURCE_RANGE_VALUE = "range_value"
 SCROLL_SOURCE_SCROLL_PATTERN = "scroll_pattern"
+_COMBOBOX_WINDOW_CLASS = "ComboLBox"
 
 _TOGGLE_LABELS = {0: "unchecked", 1: "checked", 2: "indeterminate"}
 _EXPAND_LABELS = {0: "collapsed", 1: "expanded", 2: "partial"}
@@ -446,6 +453,7 @@ def read_uia_for_kind(
             want_control=True,
             want_focused=False,
             want_scroll=False,
+            want_combo=True,
         )
     if kind in TYPE_KINDS:
         return read_uia_fields(
@@ -490,7 +498,10 @@ def capture_replay_after_signals(
     need_caret = _caret_verify_identity(recorded.get("caret")) is not None
     need_focused = isinstance(recorded.get("focused"), dict) and bool(recorded["focused"])
     need_scroll = _has_scroll_assertion(recorded.get("scroll"))
-    cursor = _cursor_xy() if need_scroll else None
+    need_combo = _has_combo_value_assertion(recorded.get("combo_value"))
+    cursor = _cursor_xy() if (need_scroll or need_combo) else None
+    if need_combo and cursor is None:
+        cursor = last_combo_pin_xy()
     sample: dict[str, Any] = {}
     if need_foreground or need_caret:
         sample.update(
@@ -506,13 +517,14 @@ def capture_replay_after_signals(
         text = _read_clipboard()
         if text is not None:
             sample["clipboard"] = text
-    if need_focused or need_scroll:
+    if need_focused or need_scroll or need_combo:
         sample.update(
             read_uia_fields(
                 cursor_xy=cursor,
                 want_control=False,
                 want_focused=need_focused,
                 want_scroll=need_scroll,
+                want_combo=need_combo,
             )
         )
     return sample
@@ -532,6 +544,8 @@ def predicate_has_signal_assertions(predicate: dict[str, Any] | None) -> bool:
     if isinstance(predicate.get("focused"), dict) and predicate["focused"]:
         return True
     if _has_scroll_assertion(predicate.get("scroll")):
+        return True
+    if _has_combo_value_assertion(predicate.get("combo_value")):
         return True
     return False
 
@@ -841,6 +855,8 @@ def scrollbar_drag_scroll_percent_instruction(
 
 # Last drag pin (track center) for settle/repair — same ElementFromPoint as act.
 _last_scroll_pin_xy: tuple[int, int] | None = None
+# Last combo host / list-pick pin for settle/repair SetValue.
+_last_combo_pin_xy: tuple[int, int] | None = None
 
 
 def remember_scroll_pin(cursor_xy: tuple[int, int] | None) -> None:
@@ -855,6 +871,49 @@ def remember_scroll_pin(cursor_xy: tuple[int, int] | None) -> None:
 def last_scroll_pin_xy() -> tuple[int, int] | None:
     """Return the pin from the most recent scrollbar ScrollPercent drag, if any."""
     return _last_scroll_pin_xy
+
+
+def remember_combo_pin(cursor_xy: tuple[int, int] | None) -> None:
+    """Store the screen point used to find the owning ComboBox for this pick."""
+    global _last_combo_pin_xy
+    if cursor_xy is None:
+        _last_combo_pin_xy = None
+        return
+    _last_combo_pin_xy = (int(cursor_xy[0]), int(cursor_xy[1]))
+
+
+def last_combo_pin_xy() -> tuple[int, int] | None:
+    """Return the pin from the most recent combo-owned list pick, if any."""
+    return _last_combo_pin_xy
+
+
+def _has_combo_value_assertion(value: Any) -> bool:
+    return isinstance(value, str)
+
+
+def _combo_verify_field(
+    before: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+) -> str | None:
+    """After combo ValuePattern value when the pick changed a combo-owned field."""
+    if not isinstance(after, dict) or not isinstance(before, dict):
+        return None
+    after_value = after.get("combo_value")
+    if not isinstance(after_value, str):
+        return None
+    before_value = before.get("combo_value")
+    if isinstance(before_value, str) and before_value == after_value:
+        return None
+    before_point = before.get("point_window")
+    before_combolbox = (
+        isinstance(before_point, dict)
+        and str(before_point.get("class_name") or "").strip() == _COMBOBOX_WINDOW_CLASS
+    )
+    # Require before-context so a focused ComboBox on unrelated clicks does not
+    # become a verify assertion.
+    if isinstance(before_value, str) or before_combolbox:
+        return after_value
+    return None
 
 
 def _range_value_absolute_from_percent(
@@ -987,6 +1046,11 @@ def signal_verify_fields(
     # replay assertion: after a flyout closes, ElementFromPoint often hits a
     # different window under the same cursor and the state is noise.
 
+    if kind in CLICK_KINDS:
+        combo_value = _combo_verify_field(before, after)
+        if combo_value is not None:
+            fields["combo_value"] = combo_value
+
     if kind in SCROLL_POSITION_KINDS:
         scroll_field = _scroll_verify_field(before, after)
         if scroll_field is not None:
@@ -1062,6 +1126,14 @@ def signal_assertions_satisfied(
             scroll_source=str(source) if isinstance(source, str) else None,
         ):
             return False, "window verify missed scroll"
+
+    if _has_combo_value_assertion(recorded.get("combo_value")):
+        live_combo = live_after.get("combo_value")
+        if not isinstance(live_combo, str) or not focused_values_match(
+            str(recorded.get("combo_value") or ""),
+            live_combo,
+        ):
+            return False, "window verify missed combo_value"
 
     return True, ""
 
@@ -1247,28 +1319,131 @@ def _uia_control_state(element: ctypes.c_void_p) -> str | None:
     return None
 
 
+def _uia_value_pattern_current(element: ctypes.c_void_p) -> str | None:
+    """Read ValuePattern CurrentValue, or ``None`` when the pattern is absent."""
+    pattern = _uia_get_pattern(element, _UIA_VALUE_PATTERN)
+    if not pattern:
+        return None
+    try:
+        getter = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        )(_com_vtable(pattern, _UIA_VALUE_GET_CURRENT + 1)[_UIA_VALUE_GET_CURRENT])
+        bstr = ctypes.c_void_p()
+        if getter(pattern, ctypes.byref(bstr)) != _S_OK:
+            return ""
+        return _bstr_to_str(bstr)
+    finally:
+        _com_release(pattern)
+
+
+def _uia_value_pattern_set(element: ctypes.c_void_p, value: str) -> bool:
+    """Call ValuePattern.SetValue with a BSTR."""
+    pattern = _uia_get_pattern(element, _UIA_VALUE_PATTERN)
+    if not pattern:
+        return False
+    oleaut32 = ctypes.windll.oleaut32
+    oleaut32.SysAllocString.argtypes = [wintypes.LPCWSTR]
+    oleaut32.SysAllocString.restype = ctypes.c_void_p
+    bstr = oleaut32.SysAllocString(wintypes.LPCWSTR(str(value)))
+    if not bstr:
+        _com_release(pattern)
+        return False
+    try:
+        setter = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        )(_com_vtable(pattern, _UIA_VALUE_SET_VALUE + 1)[_UIA_VALUE_SET_VALUE])
+        return setter(pattern, bstr) == _S_OK
+    finally:
+        try:
+            oleaut32.SysFreeString(ctypes.c_void_p(int(bstr)))
+        except Exception:
+            pass
+        _com_release(pattern)
+
+
+def _uia_selection_item_select(element: ctypes.c_void_p) -> bool:
+    """Call SelectionItem.Select on ``element``."""
+    pattern = _uia_get_pattern(element, _UIA_SELECTION_ITEM_PATTERN)
+    if not pattern:
+        return False
+    try:
+        select = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+        )(_com_vtable(pattern, _UIA_SELECTION_SELECT + 1)[_UIA_SELECTION_SELECT])
+        return select(pattern) == _S_OK
+    finally:
+        _com_release(pattern)
+
+
 def _uia_focused_value(element: ctypes.c_void_p) -> dict[str, str] | None:
     try:
         name = _uia_current_bstr(element, _UIA_GET_CURRENT_NAME)
     except Exception:
         name = ""
-    value = ""
-    pattern = _uia_get_pattern(element, _UIA_VALUE_PATTERN)
-    if pattern:
-        try:
-            getter = ctypes.WINFUNCTYPE(
-                ctypes.HRESULT,
-                ctypes.c_void_p,
-                ctypes.POINTER(ctypes.c_void_p),
-            )(_com_vtable(pattern, _UIA_VALUE_GET_CURRENT + 1)[_UIA_VALUE_GET_CURRENT])
-            bstr = ctypes.c_void_p()
-            if getter(pattern, ctypes.byref(bstr)) == _S_OK:
-                value = _bstr_to_str(bstr)
-        finally:
-            _com_release(pattern)
+    value = _uia_value_pattern_current(element)
+    if value is None:
+        value = ""
     if not name and not value:
         return None
     return {"name": name, "value": value}
+
+
+def _combo_fields_from_element(element: ctypes.c_void_p) -> dict[str, str]:
+    """Read ``combo_value`` / ``combo_name`` from a ComboBox element."""
+    if _uia_control_type_id(element) != _UIA_COMBOBOX_CONTROL_TYPE_ID:
+        return {}
+    value = _uia_value_pattern_current(element)
+    if value is None:
+        return {}
+    out: dict[str, str] = {"combo_value": value}
+    try:
+        name = _uia_current_bstr(element, _UIA_GET_CURRENT_NAME)
+    except Exception:
+        name = ""
+    if name:
+        out["combo_name"] = name
+    return out
+
+
+def _collect_combo_fields(
+    point_element: ctypes.c_void_p | None,
+    walker: ctypes.c_void_p | None,
+    focused: ctypes.c_void_p | None,
+) -> dict[str, str]:
+    """Find owning ComboBox ValuePattern fields from point walk and/or focus.
+
+    Nested ComboBox under the point wins. Win32 ``ComboLBox`` popups and
+    post-close settle fall back to a focused ComboBox. ``signal_verify_fields``
+    still gates promotion on before-context so unrelated focused combos do not
+    become assertions.
+    """
+    if point_element is not None:
+        current: ctypes.c_void_p | None = point_element
+        owned = False
+        try:
+            for _ in range(max(1, _UIA_PARENT_WALK_COMBO)):
+                if current is None:
+                    break
+                fields = _combo_fields_from_element(current)
+                if fields:
+                    return fields
+                parent = _uia_parent(walker, current) if walker is not None else None
+                if owned:
+                    _com_release(current)
+                current = parent
+                owned = True
+        finally:
+            if owned and current is not None:
+                _com_release(current)
+
+    if focused is not None:
+        return _combo_fields_from_element(focused)
+    return {}
 
 
 def _uia_pattern_double(
@@ -1708,9 +1883,12 @@ def _read_uia_fields_impl(
     want_control: bool,
     want_focused: bool,
     want_scroll: bool,
+    want_combo: bool = False,
 ) -> dict[str, Any]:
     """One automation object for the fields this step asked for. Empty on failure."""
-    if os.name != "nt" or not (want_control or want_focused or want_scroll):
+    if os.name != "nt" or not (
+        want_control or want_focused or want_scroll or want_combo
+    ):
         return {}
     ole32 = ctypes.windll.ole32
     initialized_here = False
@@ -1740,14 +1918,15 @@ def _read_uia_fields_impl(
             return {}
         automation = automation_ptr
 
-        if (want_control or want_scroll) and cursor_xy is not None:
+        need_point = want_control or want_scroll or want_combo
+        if need_point and cursor_xy is not None:
             from src.recorder.uia_probe import _element_from_point
 
             point_element = _element_from_point(
                 automation, int(cursor_xy[0]), int(cursor_xy[1])
             )
 
-        if want_focused:
+        if want_focused or want_combo:
             get_focused = ctypes.WINFUNCTYPE(
                 ctypes.HRESULT,
                 ctypes.c_void_p,
@@ -1762,7 +1941,7 @@ def _read_uia_fields_impl(
             if hr == _S_OK and focused_ptr:
                 focused = focused_ptr
 
-        if point_element is not None and (want_control or want_scroll):
+        if point_element is not None and (want_control or want_scroll or want_combo):
             get_walker = ctypes.WINFUNCTYPE(
                 ctypes.HRESULT,
                 ctypes.c_void_p,
@@ -1802,6 +1981,12 @@ def _read_uia_fields_impl(
                 fields["scroll"] = collected
                 if scroll_source:
                     fields["scroll_source"] = scroll_source
+        if want_combo:
+            combo_fields = _collect_combo_fields(point_element, walker, focused)
+            if combo_fields:
+                fields.update(combo_fields)
+                if cursor_xy is not None:
+                    remember_combo_pin(cursor_xy)
         if want_focused:
             focused_value = None
             if focused is not None:
@@ -1828,6 +2013,7 @@ def read_uia_fields(
     want_control: bool,
     want_focused: bool,
     want_scroll: bool,
+    want_combo: bool = False,
 ) -> dict[str, Any]:
     """Marshal UIA field reads onto the dedicated UIA worker thread."""
     from src.recorder.uia_thread import uia_call
@@ -1839,6 +2025,7 @@ def read_uia_fields(
             want_control=want_control,
             want_focused=want_focused,
             want_scroll=want_scroll,
+            want_combo=want_combo,
             timeout_s=2.5,
         )
     except Exception:
@@ -1954,6 +2141,202 @@ def set_scroll_percents(
             vertical=vertical,
             horizontal=horizontal,
             absolute_range_value=absolute_range_value,
+            timeout_s=2.5,
+        )
+    except Exception:
+        return False
+    return bool(result)
+
+
+def _apply_combo_value_set(
+    point_element: ctypes.c_void_p | None,
+    walker: ctypes.c_void_p | None,
+    focused: ctypes.c_void_p | None,
+    value: str,
+) -> bool:
+    """Walk point/focus for a ComboBox and call ValuePattern.SetValue."""
+    if point_element is not None:
+        current: ctypes.c_void_p | None = point_element
+        owned = False
+        try:
+            for _ in range(max(1, _UIA_PARENT_WALK_COMBO)):
+                if current is None:
+                    break
+                if _uia_control_type_id(current) == _UIA_COMBOBOX_CONTROL_TYPE_ID:
+                    if _uia_value_pattern_set(current, value):
+                        return True
+                parent = _uia_parent(walker, current) if walker is not None else None
+                if owned:
+                    _com_release(current)
+                current = parent
+                owned = True
+        finally:
+            if owned and current is not None:
+                _com_release(current)
+    if focused is not None and (
+        _uia_control_type_id(focused) == _UIA_COMBOBOX_CONTROL_TYPE_ID
+    ):
+        return _uia_value_pattern_set(focused, value)
+    return False
+
+
+def _select_list_item_by_name(
+    point_element: ctypes.c_void_p | None,
+    walker: ctypes.c_void_p | None,
+    list_item_name: str,
+) -> bool:
+    """SelectionItem.Select on a list_item under the point whose Name matches."""
+    target = str(list_item_name or "").strip()
+    if not target or point_element is None:
+        return False
+    current: ctypes.c_void_p | None = point_element
+    owned = False
+    try:
+        for _ in range(max(1, _UIA_PARENT_WALK_COMBO)):
+            if current is None:
+                break
+            if _uia_control_type_id(current) == _UIA_LISTITEM_CONTROL_TYPE_ID:
+                try:
+                    name = str(
+                        _uia_current_bstr(current, _UIA_GET_CURRENT_NAME) or ""
+                    ).strip()
+                except Exception:
+                    name = ""
+                if name == target or focused_values_match(target, name):
+                    return _uia_selection_item_select(current)
+            parent = _uia_parent(walker, current) if walker is not None else None
+            if owned:
+                _com_release(current)
+            current = parent
+            owned = True
+    finally:
+        if owned and current is not None:
+            _com_release(current)
+    return False
+
+
+def _set_combo_value_impl(
+    *,
+    cursor_xy: tuple[int, int],
+    value: str,
+    list_item_name: str | None = None,
+) -> bool:
+    """ElementFromPoint + parent/focus walk, then ValuePattern.SetValue / Select."""
+    if os.name != "nt":
+        return False
+    ole32 = ctypes.windll.ole32
+    initialized_here = False
+    hr = ole32.CoInitializeEx(None, _COINIT_MULTITHREADED)
+    if hr == _S_OK:
+        initialized_here = True
+    elif hr not in (_S_OK, _S_FALSE) and (hr & 0xFFFFFFFF) != 0x80010106:
+        return False
+
+    automation: ctypes.c_void_p | None = None
+    walker: ctypes.c_void_p | None = None
+    point_element: ctypes.c_void_p | None = None
+    focused: ctypes.c_void_p | None = None
+    try:
+        clsid = _guid_from_string(_CLSID_CUIAutomation)
+        iid = _guid_from_string(_IID_IUIAutomation)
+        automation_ptr = ctypes.c_void_p()
+        hr = ole32.CoCreateInstance(
+            ctypes.byref(clsid),
+            None,
+            _CLSCTX_INPROC_SERVER,
+            ctypes.byref(iid),
+            ctypes.byref(automation_ptr),
+        )
+        if hr != _S_OK or not automation_ptr:
+            return False
+        automation = automation_ptr
+
+        from src.recorder.uia_probe import _element_from_point
+
+        point_element = _element_from_point(
+            automation, int(cursor_xy[0]), int(cursor_xy[1])
+        )
+
+        get_focused = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        )(
+            _com_vtable(automation, _UIA_GET_FOCUSED_ELEMENT_INDEX + 1)[
+                _UIA_GET_FOCUSED_ELEMENT_INDEX
+            ]
+        )
+        focused_ptr = ctypes.c_void_p()
+        hr = get_focused(automation, ctypes.byref(focused_ptr))
+        if hr == _S_OK and focused_ptr:
+            focused = focused_ptr
+
+        if point_element is not None:
+            get_walker = ctypes.WINFUNCTYPE(
+                ctypes.HRESULT,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_void_p),
+            )(
+                _com_vtable(automation, _UIA_GET_RAW_VIEW_WALKER + 1)[
+                    _UIA_GET_RAW_VIEW_WALKER
+                ]
+            )
+            walker_ptr = ctypes.c_void_p()
+            hr = get_walker(automation, ctypes.byref(walker_ptr))
+            if hr == _S_OK and walker_ptr:
+                walker = walker_ptr
+
+        if _apply_combo_value_set(point_element, walker, focused, value):
+            return True
+        if list_item_name:
+            return _select_list_item_by_name(
+                point_element, walker, str(list_item_name)
+            )
+        return False
+    except Exception:
+        return False
+    finally:
+        _com_release(focused)
+        _com_release(point_element)
+        _com_release(walker)
+        _com_release(automation)
+        if initialized_here:
+            try:
+                ole32.CoUninitialize()
+            except Exception:
+                pass
+
+
+def set_combo_value(
+    *,
+    cursor_xy: tuple[int, int] | None = None,
+    value: str | None = None,
+    list_item_name: str | None = None,
+) -> bool:
+    """Set the owning ComboBox ValuePattern value (Select fallback).
+
+    ``cursor_xy`` defaults to the last combo pin, then the current pointer.
+    Prefers ValuePattern.SetValue on the ComboBox host; on failure tries
+    SelectionItem.Select on a matching list_item under the pin when
+    ``list_item_name`` is provided.
+    """
+    if value is None:
+        return False
+    point = (
+        cursor_xy
+        if cursor_xy is not None
+        else (last_combo_pin_xy() or _cursor_xy())
+    )
+    if point is None:
+        return False
+    from src.recorder.uia_thread import uia_call
+
+    try:
+        result = uia_call(
+            _set_combo_value_impl,
+            cursor_xy=point,
+            value=str(value),
+            list_item_name=list_item_name,
             timeout_s=2.5,
         )
     except Exception:

@@ -39,11 +39,13 @@ from src.recorder.uia_probe import (
     efp_payload_belongs_to_flyout,
     efp_payload_is_behind_flyout_fallthrough,
     efp_payload_is_child_hosting_container,
+    efp_payload_is_combo_list_part,
     efp_payload_is_scrollbar_part,
     efp_payload_is_usable_labeled_leaf,
     efp_payload_opens_uia_hub,
     flyout_hwnd_at_point,
     is_child_hosting_container_control_type,
+    is_input_host_control_type,
     select_efp_point_child_promotee,
     filter_uia_input_rects,
     filter_uia_scrollbar_rects,
@@ -78,7 +80,7 @@ def test_uia_input_control_type_ids_include_combobox_and_pane() -> None:
 
 def test_control_type_token_from_id_maps_edit_hosts_to_input() -> None:
     assert control_type_token_from_id(_UIA_EDIT_CONTROL_TYPE_ID) == "input"
-    assert control_type_token_from_id(_UIA_COMBOBOX_CONTROL_TYPE_ID) == "input"
+    assert control_type_token_from_id(_UIA_COMBOBOX_CONTROL_TYPE_ID) == "combo_box"
     assert control_type_token_from_id(_UIA_BUTTON_CONTROL_TYPE_ID) == "button"
     assert control_type_token_from_id(_UIA_TEXT_CONTROL_TYPE_ID) == "text"
     assert control_type_token_from_id(None) == ""
@@ -1463,6 +1465,43 @@ def test_efp_payload_is_usable_labeled_leaf() -> None:
     assert not efp_payload_is_usable_labeled_leaf(
         {"name": "Position", "value": "50", "bbox": [1, 1, 10, 10]}
     )
+
+
+def test_is_input_host_control_type() -> None:
+    assert is_input_host_control_type("input")
+    assert is_input_host_control_type("combo_box")
+    assert is_input_host_control_type("INPUT")
+    assert not is_input_host_control_type("list_item")
+    assert not is_input_host_control_type(None)
+
+
+def test_efp_payload_is_combo_list_part() -> None:
+    assert efp_payload_is_combo_list_part(
+        {
+            "control_type": "list_item",
+            "name": "Option A",
+            "parents": [
+                {"control_type": "list", "name": "Items"},
+                {"control_type": "combo_box", "name": "City"},
+            ],
+        }
+    )
+    assert efp_payload_is_combo_list_part(
+        {
+            "control_type": "list",
+            "parents": [{"control_type": "combo_box"}],
+        }
+    )
+    assert not efp_payload_is_combo_list_part(
+        {
+            "control_type": "list_item",
+            "parents": [{"control_type": "list"}, {"control_type": "input"}],
+        }
+    )
+    assert not efp_payload_is_combo_list_part(
+        {"control_type": "button", "parents": [{"control_type": "combo_box"}]}
+    )
+    assert not efp_payload_is_combo_list_part(None)
 
 
 def test_efp_payload_is_scrollbar_part() -> None:

@@ -334,6 +334,41 @@ def efp_payload_is_scrollbar_part(payload: dict[str, Any] | None) -> bool:
     return any(_efp_parent_signature_is_scrollbar(item) for item in parents)
 
 
+def is_input_host_control_type(control_type: str | None) -> bool:
+    """True for Edit ``input`` and ComboBox ``combo_box`` field-host tokens.
+
+    FindAll/OCR/YOLO still treat ComboBox as an input host; the recorded EFP
+    token stays distinct so parents can detect combo-owned list picks.
+    """
+    token = str(control_type or "").strip().casefold()
+    return token in {"input", "combo_box"}
+
+
+def _efp_parent_signature_is_combo_box(signature: Any) -> bool:
+    """True when a parent fingerprint is a ComboBox host."""
+    if not isinstance(signature, dict):
+        return False
+    return str(signature.get("control_type") or "").strip().casefold() == "combo_box"
+
+
+def efp_payload_is_combo_list_part(payload: dict[str, Any] | None) -> bool:
+    """True when press EFP is a list/list_item under a ComboBox ancestor.
+
+    Structural only: leaf ``list`` / ``list_item`` with any ``parents[]``
+    ``control_type=combo_box``. Win32 ``ComboLBox`` popups often omit that
+    ancestor — callers should also gate on ``click_window.class_name``.
+    """
+    if not isinstance(payload, dict):
+        return False
+    control_type = str(payload.get("control_type") or "").strip().casefold()
+    if control_type not in {"list", "list_item"}:
+        return False
+    parents = payload.get("parents")
+    if not isinstance(parents, list):
+        return False
+    return any(_efp_parent_signature_is_combo_box(item) for item in parents)
+
+
 def efp_payload_looks_like_scrollbar(payload: dict[str, Any] | None) -> bool:
     """True when idle EFP should also probe ScrollPattern / RangeValue percent.
 
@@ -558,10 +593,11 @@ def canonicalize_uia_shell_status_label(text: str | None) -> str:
 def control_type_token_from_id(control_type_id: int | None) -> str:
     """Stable token for a UIA control type, or ``""`` when unmapped.
 
-    Edit/ComboBox map to ``\"input\"`` (field hosts). Pane/Document/Tree/Group/
-    List keep distinct tokens so empty-background container clicks can avoid
-    leaf-center snap. FindAll still enumerates Pane/Document via
-    ``_UIA_INPUT_CONTROL_TYPE_IDS``.
+    Edit maps to ``\"input\"``; ComboBox maps to ``\"combo_box\"`` (still an
+    input host via :func:`is_input_host_control_type` / FindAll ids).
+    Pane/Document/Tree/Group/List keep distinct tokens so empty-background
+    container clicks can avoid leaf-center snap. FindAll still enumerates
+    Pane/Document/ComboBox via ``_UIA_INPUT_CONTROL_TYPE_IDS``.
     """
     if control_type_id is None:
         return ""
@@ -586,7 +622,7 @@ def control_type_token_from_id(control_type_id: int | None) -> str:
         _UIA_HEADERITEM_CONTROL_TYPE_ID: "header_item",
         _UIA_EDIT_CONTROL_TYPE_ID: "input",
         _UIA_DOCUMENT_CONTROL_TYPE_ID: "document",
-        _UIA_COMBOBOX_CONTROL_TYPE_ID: "input",
+        _UIA_COMBOBOX_CONTROL_TYPE_ID: "combo_box",
         _UIA_PANE_CONTROL_TYPE_ID: "pane",
         _UIA_THUMB_CONTROL_TYPE_ID: "thumb",
         _UIA_SCROLLBAR_CONTROL_TYPE_ID: "scrollbar",
@@ -784,6 +820,7 @@ _EFP_USABLE_LABELED_LEAF_CONTROL_TYPES = frozenset(
         "header",
         "header_item",
         "input",
+        "combo_box",
     }
 )
 
@@ -5699,6 +5736,7 @@ def control_type_id_from_token(token: str | None) -> int | None:
         "header_item": _UIA_HEADERITEM_CONTROL_TYPE_ID,
         "document": _UIA_DOCUMENT_CONTROL_TYPE_ID,
         "pane": _UIA_PANE_CONTROL_TYPE_ID,
+        "combo_box": _UIA_COMBOBOX_CONTROL_TYPE_ID,
         "scrollbar": _UIA_SCROLLBAR_CONTROL_TYPE_ID,
         "thumb": _UIA_THUMB_CONTROL_TYPE_ID,
     }.get(key)

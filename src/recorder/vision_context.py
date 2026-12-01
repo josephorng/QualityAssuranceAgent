@@ -1326,7 +1326,7 @@ def _uia_text_may_name_containing_input(candidate: dict[str, Any]) -> bool:
     if len(_visible_text(candidate.get("text"))) <= 1:
         return False
     leaf_type = str(candidate.get("uia_control_type") or "").strip()
-    # Empty (legacy EFP) or ``input`` (Edit/Document/ComboBox/Pane) may promote.
+    # Empty (legacy EFP) or ``input``/``combo_box`` field hosts may promote.
     # Labeled non-input leaves (list_item, button, FindAll Text, …) stay text.
     if leaf_type in _NON_INPUT_UIA_LEAF_TYPES:
         return False
@@ -4866,7 +4866,9 @@ def _efp_peer_local_bbox(
             if point_in_rect_xywh(int(local_x), int(local_y), focused_local):
                 return focused_local, "focused_element"
 
-    if control_type == "input":
+    from src.recorder.uia_probe import is_input_host_control_type
+
+    if is_input_host_control_type(control_type):
         return None
     half = int(_EFP_CLICK_LOCAL_PEER_HALF_PX)
     return (
@@ -4889,8 +4891,9 @@ def _efp_peer_detection_from_payload(
 
     Control-type split matches FindAll channels:
 
-    - ``input`` → named input peer (or Name copied onto an overlapping FindAll
-      Edit, returning ``None`` so a second same-box peer is not injected)
+    - ``input`` / ``combo_box`` → named input peer (or Name copied onto an
+      overlapping FindAll Edit/ComboBox, returning ``None`` so a second
+      same-box peer is not injected)
     - structural scrollbar part (leaf ``thumb``/``scrollbar`` or ScrollBar
       parent) or legacy WinForms Name ``Position`` → scrollbar peer using the
       parent ScrollBar ``bbox`` when recorded (skipped when a covering
@@ -4917,6 +4920,7 @@ def _efp_peer_detection_from_payload(
         UIA_CONTROL_TYPE_SUFFIX,
         efp_payload_is_scrollbar_part,
         efp_scrollbar_parent_bbox_xywh,
+        is_input_host_control_type,
         is_usable_uia_landmark_label,
         is_weak_efp_hub_label,
         is_winforms_scrollbar_thumb_efp_name,
@@ -5006,8 +5010,8 @@ def _efp_peer_detection_from_payload(
     if isinstance(timing_out, dict):
         timing_out["efp_peer_bbox_source"] = bbox_source
 
-    if control_type == "input":
-        # Prefer naming an existing FindAll Edit over a duplicate same-box peer.
+    if is_input_host_control_type(control_type):
+        # Prefer naming an existing FindAll Edit/ComboBox over a duplicate peer.
         hit_i = _efp_name_overlapping_input(
             existing,
             local_bbox=local_bbox,

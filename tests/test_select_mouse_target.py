@@ -7617,6 +7617,7 @@ def test_hub_is_input_or_scrollbar_named_input_and_scrollbar() -> None:
         anchor="滾動條",
         control_type_token="scrollbar",
     )
+    assert _hub_is_input_or_scrollbar(control_type_token="combo_box")
     assert not _hub_is_input_or_scrollbar(
         instruction="（UIA）「文件1」文字",
         anchor="「文件1」文字",

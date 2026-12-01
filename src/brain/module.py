@@ -73,6 +73,7 @@ from src.recorder.verify_signals import (
     predicate_has_ready_assertions,
     predicate_has_signal_assertions,
     recorded_scroll_axis_targets,
+    set_combo_value,
     set_scroll_percents,
     signal_assertions_satisfied,
     split_window_verify_ready,
@@ -116,6 +117,12 @@ def _reason_is_scroll_miss(reason: str | None) -> bool:
     return isinstance(reason, str) and reason.startswith("window verify missed scroll")
 
 
+def _reason_is_combo_value_miss(reason: str | None) -> bool:
+    return isinstance(reason, str) and reason.startswith(
+        "window verify missed combo_value"
+    )
+
+
 def _predicate_has_disappeared(recorded: dict[str, Any]) -> bool:
     disappeared = recorded.get("disappeared")
     return isinstance(disappeared, list) and bool(disappeared)
@@ -130,11 +137,11 @@ def _close_retry_due(
     if last_close_elapsed is None:
         return True
     return (elapsed - last_close_elapsed) + 1e-9 >= interval
-# Signal asserts (foreground, click_window, clipboard, caret, focused, scroll)
-# share the same short floor: Start/SearchHost and similar focus changes often
-# lag the click by tens–hundreds of ms, and a tiny recording settle must not
-# collapse to a single immediate sample. Kept under ``_SETTLE_POLL_MULTI_MIN_SECONDS``
-# so the deadline stays 1.0x (1s), not 2.0x (4s).
+# Signal asserts (foreground, click_window, clipboard, caret, focused, scroll,
+# combo_value) share the same short floor: Start/SearchHost and similar focus
+# changes often lag the click by tens–hundreds of ms, and a tiny recording
+# settle must not collapse to a single immediate sample. Kept under
+# ``_SETTLE_POLL_MULTI_MIN_SECONDS`` so the deadline stays 1.0x (1s), not 2.0x (4s).
 _SIGNAL_POLL_MIN_SECONDS = 1.0
 
 
@@ -1946,6 +1953,17 @@ class BrainModule:
                 deferred.recorded,
                 log_result=True,
             )
+        if miss is not None and _reason_is_combo_value_miss(miss.reason):
+            set_ok = await self._retry_set_recorded_combo(deferred.recorded)
+            self.manager.log_info(
+                f"Script step {script_step_index + 1} deferred combo UIA set "
+                f"{'ok' if set_ok else 'failed'}; re-checking verify"
+            )
+            miss, _windows_after = await self._window_verify_observation(
+                deferred.windows_before,
+                deferred.recorded,
+                log_result=True,
+            )
         if miss is not None:
             self.manager.log_info(
                 f"Script step {script_step_index + 1} deferred verify still unmet "
@@ -2323,6 +2341,36 @@ class BrainModule:
             self.manager.log_info(f"scroll UIA set failed: {exc}")
             return False
 
+    async def _retry_set_recorded_combo(self, recorded: dict[str, Any]) -> bool:
+        """Set UIA ComboBox ValuePattern to the recorded after-value.
+
+        Prefers the last combo pin so settle/repair hits the owning host (or
+        still-open list item for SelectionItem.Select fallback).
+        """
+        value = recorded.get("combo_value")
+        if not isinstance(value, str):
+            return False
+        try:
+            from src.recorder.verify_signals import last_combo_pin_xy
+
+            pin = last_combo_pin_xy()
+            list_item_name = recorded.get("combo_list_item_name")
+            return bool(
+                await asyncio.to_thread(
+                    set_combo_value,
+                    cursor_xy=pin,
+                    value=value,
+                    list_item_name=(
+                        str(list_item_name)
+                        if isinstance(list_item_name, str)
+                        else None
+                    ),
+                )
+            )
+        except Exception as exc:
+            self.manager.log_info(f"combo UIA set failed: {exc}")
+            return False
+
     async def _poll_window_verify(
         self,
         windows_before: list[WindowInfo] | None,
@@ -2379,6 +2427,7 @@ class BrainModule:
         last_close_elapsed: float | None = None
         last_miss: ScriptStepVerifyResult | None = None
         scroll_set_attempted = False
+        combo_set_attempted = False
         while True:
             miss, windows_after = await self._window_verify_observation(
                 windows_before,
@@ -2420,6 +2469,17 @@ class BrainModule:
                 set_ok = await self._retry_set_recorded_scroll(recorded)
                 self.manager.log_info(
                     f"Script step {script_step_index + 1} scroll UIA set "
+                    f"{'ok' if set_ok else 'failed'} after verify miss; "
+                    "continuing poll"
+                )
+            elif (
+                not combo_set_attempted
+                and _reason_is_combo_value_miss(miss.reason)
+            ):
+                combo_set_attempted = True
+                set_ok = await self._retry_set_recorded_combo(recorded)
+                self.manager.log_info(
+                    f"Script step {script_step_index + 1} combo UIA set "
                     f"{'ok' if set_ok else 'failed'} after verify miss; "
                     "continuing poll"
                 )

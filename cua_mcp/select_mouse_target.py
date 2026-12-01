@@ -3735,7 +3735,7 @@ def _hub_is_input_or_scrollbar(
     not a container that needs an in-pane YOLO leaf.
     """
     token = (control_type_token or "").strip().lower()
-    if token in ("input", "scrollbar"):
+    if token in ("input", "combo_box", "scrollbar"):
         return True
     for phrase in (anchor, instruction):
         suffix = _anchor_type_suffix(phrase or "")

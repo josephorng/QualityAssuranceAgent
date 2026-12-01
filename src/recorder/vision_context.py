@@ -1229,6 +1229,30 @@ def _candidate_usable_non_decorative_icon(candidate: dict[str, Any]) -> bool:
     return not _icons_are_decorative_only(icons)
 
 
+def _hits_include_uia_non_input_leaf(hits: list[dict[str, Any]]) -> bool:
+    """True when hits include a UIA multi-char leaf that should own the click.
+
+    Field Name leaves (``_uia_text_may_name_containing_input``) may share the
+    Input hit set; nested chrome icons still win over those. Concrete non-input
+    leaves (button, list_item, …) must not lose to hallucinated OCR icons.
+    """
+    for candidate in hits:
+        if not isinstance(candidate, dict):
+            continue
+        if str(candidate.get("class_name") or "").strip() != "text":
+            continue
+        if len(_visible_text(candidate.get("text"))) <= 1:
+            continue
+        source = str(candidate.get("source") or "").strip().lower()
+        if not _is_uia_family_source(source):
+            continue
+        # Field Name leaves may share the Input hit set; nested chrome still wins.
+        if _uia_text_may_name_containing_input(candidate):
+            continue
+        return True
+    return False
+
+
 def _prefer_nested_icon_over_containing_input(
     hits: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
@@ -1238,8 +1262,13 @@ def _prefer_nested_icon_over_containing_input(
     clicks are not absorbed into ``「…」文字所在的輸入欄``. Input may carry
     Name/Value text; the cursor must still be on the icon (both are in ``hits``).
 
+    Skips when a concrete UIA non-input leaf (e.g. EFP button) also contains the
+    click so normal ranking can prefer that leaf over a hallucinated OCR icon.
+
     Returns ``(icon, input)`` when a pair qualifies.
     """
+    if _hits_include_uia_non_input_leaf(hits):
+        return None
     inputs = [
         c for c in hits if str(c.get("class_name") or "").strip() == "input"
     ]

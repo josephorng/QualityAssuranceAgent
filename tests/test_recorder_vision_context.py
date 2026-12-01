@@ -557,6 +557,38 @@ def test_select_click_primary_prefers_nested_icon_over_named_input() -> None:
     assert promoted[1] is inp
 
 
+def test_select_click_primary_prefers_efp_button_over_nested_hallucinated_icon() -> None:
+    """Combo dropdown: EFP button leaf beats OCR icon hallucinated as LINE/無限."""
+    inp = {
+        "bbox": [290, 76, 267, 17],
+        "center": [423, 84],
+        "class_name": "input",
+        "text": None,
+        "source": "yolo",
+    }
+    icon = {
+        "bbox": [535, 76, 23, 22],
+        "center": [546, 87],
+        "class_name": "element",
+        "text": "\ue013",
+        "icons": [{"chinese_id": "LINE"}],
+        "source": "ocr",
+    }
+    efp_button = {
+        "bbox": [542, 75, 15, 18],
+        "center": [549, 84],
+        "class_name": "text",
+        "text": "開啟",
+        "source": "uia_efp",
+        "uia_control_type": "button",
+    }
+    candidates = [icon, inp, efp_button]
+    primary = select_click_primary_candidate(candidates, 546, 86)
+    assert primary is efp_button
+    promoted = promote_click_primary_candidates(candidates, 546, 86)
+    assert promoted[0] is efp_button
+
+
 def test_select_click_primary_named_input_body_keeps_input_not_side_icon() -> None:
     """Click on named field body (not on icon) keeps Input as primary."""
     inp = {

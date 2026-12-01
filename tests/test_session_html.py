@@ -2134,6 +2134,16 @@ def test_write_recording_html_renders_events_and_instructions(tmp_path: Path) ->
     assert "button.rebuild-page" in html
     assert html.index('class="rebuild-page"') < html.index('class="delete-page"')
     assert "/rebuild" in html
+    assert 'class="instruction-summary-top"' in html
+    assert 'class="instruction-summary-main"' in html
+    assert 'class="instruction-summary-actions"' in html
+    assert html.index('class="instruction-summary-top"') < html.index(
+        'class="instruction-summary-text"'
+    )
+    assert html.index('class="select-step"') < html.index('class="instruction-title"')
+    assert html.index('class="instruction-badges"') < html.index(
+        'class="instruction-title"'
+    )
     assert "游標" in html
 
 

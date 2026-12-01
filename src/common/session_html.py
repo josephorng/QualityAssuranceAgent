@@ -109,25 +109,31 @@ h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
   box-shadow: 0 1px 2px rgba(0,0,0,.04);
 }
 .instruction-group > summary {
-  display: flex; align-items: center; justify-content: space-between; gap: .75rem;
+  display: flex; align-items: flex-start; gap: .75rem;
   cursor: pointer; user-select: none; list-style: none;
   padding: 1rem 1.5rem; font-size: 1.05rem; font-weight: 600;
 }
 .instruction-group > summary::-webkit-details-marker { display: none; }
 .instruction-group > summary::before {
   content: "▶"; flex: 0 0 auto; font-size: .7rem; color: #57606a;
-  transition: transform .15s ease;
+  transition: transform .15s ease; margin-top: .35rem;
 }
 .instruction-group[open] > summary::before { transform: rotate(90deg); }
+.instruction-group > summary .instruction-summary-main {
+  flex: 1 1 auto; min-width: 0;
+  display: flex; flex-direction: column; gap: .4rem;
+}
+.instruction-group > summary .instruction-summary-top {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .55rem;
+}
 .instruction-group > summary .instruction-number {
   flex: 0 0 auto; color: #57606a; font-variant-numeric: tabular-nums;
 }
-.instruction-group > summary .instruction-title { flex: 1 1 auto; min-width: 0; }
-.instruction-group > summary .instruction-summary-text {
-  flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: .2rem;
+.instruction-group > summary .instruction-title {
+  display: block; min-width: 0; line-height: 1.4; word-break: break-word;
 }
-.instruction-group > summary .instruction-summary-text .instruction-title {
-  flex: 0 1 auto;
+.instruction-group > summary .instruction-summary-text {
+  display: flex; flex-direction: column; gap: .2rem; min-width: 0;
 }
 .instruction-group > summary .instruction-expected {
   font-size: .82rem; font-weight: 500; color: #57606a; line-height: 1.35;
@@ -142,7 +148,11 @@ h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
   color: #8c959f; font-style: italic;
 }
 .instruction-group > summary .instruction-badges {
-  display: inline-flex; flex-wrap: wrap; gap: .35rem; flex: 0 0 auto;
+  display: inline-flex; flex-wrap: wrap; gap: .35rem; align-items: center;
+}
+.instruction-group > summary .instruction-summary-actions {
+  display: inline-flex; flex-wrap: wrap; gap: .35rem; align-items: center;
+  margin-left: auto;
 }
 .instruction-group[open] > summary { border-bottom: 1px solid #d0d7de; }
 .copy-instruction {
@@ -226,6 +236,11 @@ h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
   margin: 0; cursor: pointer;
 }
 .instruction-group > summary .verify-step:hover { color: #1f2328; }
+@media (max-width: 720px) {
+  .instruction-group > summary .instruction-summary-actions {
+    margin-left: 0; width: 100%;
+  }
+}
 .copy-all-instructions {
   appearance: none; border: 1px solid #d0d7de; background: #f6f8fa;
   cursor: pointer; border-radius: 6px; padding: .35rem .75rem;
@@ -5176,6 +5191,40 @@ def _vision_mode_summary_badges(recording_target: dict[str, Any] | None) -> str:
     return one("", "")
 
 
+def _render_instruction_summary_html(
+    *,
+    controls: str,
+    step_label: str,
+    title: str,
+    text_extra: str = "",
+    badges: str = "",
+    actions: str = "",
+) -> str:
+    """Collapsed-step header: controls/badges on row 1, instruction text below."""
+    badges_html = (
+        f'<span class="instruction-badges">{badges}</span>' if badges else ""
+    )
+    actions_html = (
+        f'<span class="instruction-summary-actions">{actions}</span>' if actions else ""
+    )
+    return (
+        "<summary>"
+        '<div class="instruction-summary-main">'
+        '<div class="instruction-summary-top">'
+        f"{controls}"
+        f'<span class="instruction-number">{step_label}</span>'
+        f"{badges_html}"
+        f"{actions_html}"
+        "</div>"
+        '<span class="instruction-summary-text">'
+        f'<span class="instruction-title">{title}</span>'
+        f"{text_extra}"
+        "</span>"
+        "</div>"
+        "</summary>"
+    )
+
+
 def _render_instruction_group_html(
     *,
     run_root: Path,
@@ -5210,13 +5259,9 @@ def _render_instruction_group_html(
     else:
         primary_badge = count_label
 
-    badges = (
-        f'<span class="instruction-badges">'
-        f'<span class="badge {summary_badge_class}">{primary_badge}</span>'
-    )
+    badges = f'<span class="badge {summary_badge_class}">{primary_badge}</span>'
     if primary_badge != count_label:
         badges += f'<span class="badge neutral">{count_label}</span>'
-    badges += "</span>"
 
     if has_expected:
         expected_summary = (
@@ -5349,22 +5394,17 @@ def _render_instruction_group_html(
             _yolo_ocr_twin_instruction(twin_analysis, primary=title_text)
         )
 
+    summary = _render_instruction_summary_html(
+        controls=verify_label,
+        step_label=step_label,
+        title=escape(title_text),
+        text_extra=f"{twin_summary}{expected_summary}{miss_summary}",
+        badges=f"{badges}{recording_badges}{vision_badges}",
+        actions=summary_actions,
+    )
     return (
         f'<details class="instruction-group" id="step-{step_number}"{edit_attrs}>'
-        f"<summary>"
-        f"{verify_label}"
-        f'<span class="instruction-number">{step_label}</span>'
-        f'<span class="instruction-summary-text">'
-        f'<span class="instruction-title">{escape(title_text)}</span>'
-        f"{twin_summary}"
-        f"{expected_summary}"
-        f"{miss_summary}"
-        f"</span>"
-        f"{badges}"
-        f"{recording_badges}"
-        f"{vision_badges}"
-        f"{summary_actions}"
-        f"</summary>"
+        f"{summary}"
         f"{verify_panel}"
         f"{conditions_panel}"
         f"{editor_panels}"
@@ -7615,29 +7655,32 @@ def _render_recording_event_html(
     add_wait_html = editor["add_wait_html"]
     copy_button_html = editor["copy_button_html"]
 
+    select_html = (
+        f'<input type="checkbox" class="select-step" '
+        f'aria-label="選取步驟 {step_label}" title="選取步驟">'
+    )
+    summary = _render_instruction_summary_html(
+        controls=f"{select_html}{editor['verify_label']}",
+        step_label=step_label,
+        title=escape(title),
+        text_extra=f"{twin_summary}{expected_summary}",
+        badges=(
+            f'<span class="badge neutral">{kind_badge}</span>'
+            f"{_vision_mode_summary_badges({'recording': run_root, 'event': event})}"
+            f"{tool_cache_badge}"
+        ),
+        actions=(
+            f"{copy_button_html}{add_wait_html}"
+            f'<button type="button" class="add-instruction" '
+            f'title="在此步驟後新增" aria-label="新增步驟">新增</button>'
+            f'<button type="button" class="delete-instruction" '
+            f'title="刪除指令" aria-label="刪除指令">刪除</button>'
+        ),
+    )
     return (
         f'<details class="instruction-group" id="event-{index}" data-run-id="{run_id}" '
         f'data-event-index="{index}" data-kind="{escape(kind, quote=True)}">'
-        f"<summary>"
-        f'<input type="checkbox" class="select-step" '
-        f'aria-label="選取步驟 {step_label}" title="選取步驟">'
-        f'{editor["verify_label"]}'
-        f'<span class="instruction-number">{step_label}</span>'
-        f'<span class="instruction-summary-text">'
-        f'<span class="instruction-title">{escape(title)}</span>'
-        f"{twin_summary}"
-        f"{expected_summary}"
-        f"</span>"
-        f'<span class="badge neutral">{kind_badge}</span>'
-        f"{_vision_mode_summary_badges({'recording': run_root, 'event': event})}"
-        f"{tool_cache_badge}"
-        f"{copy_button_html}"
-        f"{add_wait_html}"
-        f'<button type="button" class="add-instruction" '
-        f'title="在此步驟後新增" aria-label="新增步驟">新增</button>'
-        f'<button type="button" class="delete-instruction" '
-        f'title="刪除指令" aria-label="刪除指令">刪除</button>'
-        f"</summary>"
+        f"{summary}"
         f'<div class="meta" style="padding: 1rem 1.5rem 0;"><dl>{meta_html}</dl></div>'
         f'<div class="instruction-edit-panels">{instruction_html}{expected_outcome_html}</div>'
         f"{verify_conditions_html}"

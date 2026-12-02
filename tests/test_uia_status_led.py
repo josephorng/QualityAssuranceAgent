@@ -595,6 +595,117 @@ def test_recording_uia_status_overlay_place_cursor_ring() -> None:
     assert overlay._ring_window.lifted is True
 
 
+def test_suspend_recording_hud_hides_only_when_affinity_misses() -> None:
+    from src.recorder import stop_overlay as so
+
+    class _Hud:
+        def __init__(self, *, excluded: bool) -> None:
+            self._destroyed = False
+            self._capture_hidden = False
+            self.excluded = excluded
+            self.hides = 0
+            self.shows = 0
+
+        def _excluded_by_display_affinity(self) -> bool:
+            return self.excluded
+
+        def _hide_now(self) -> None:
+            self.hides += 1
+            self._capture_hidden = True
+
+        def _show_now(self) -> None:
+            self.shows += 1
+            self._capture_hidden = False
+
+    visible = _Hud(excluded=False)
+    excluded = _Hud(excluded=True)
+    so._register_recording_hud(visible)
+    so._register_recording_hud(excluded)
+    try:
+        with so._suspend_recording_hud_for_capture():
+            assert visible.hides == 1
+            assert visible.shows == 0
+            assert excluded.hides == 0
+            with so._suspend_recording_hud_for_capture():
+                assert visible.hides == 1
+        assert visible.shows == 1
+        assert excluded.shows == 0
+        assert visible._capture_hidden is False
+    finally:
+        so._unregister_recording_hud(visible)
+        so._unregister_recording_hud(excluded)
+
+
+def test_mss_grab_guard_suspends_hud(monkeypatch) -> None:
+    from mss.base import MSSBase
+
+    from src.recorder import stop_overlay as so
+
+    entered = {"n": 0}
+
+    class _Hud:
+        def __init__(self) -> None:
+            self._destroyed = False
+
+        def _excluded_by_display_affinity(self) -> bool:
+            return False
+
+        def _hide_now(self) -> None:
+            entered["n"] += 1
+
+        def _show_now(self) -> None:
+            entered["n"] += 10
+
+    def fake_grab(self, monitor, /):
+        return ("grabbed", monitor)
+
+    monkeypatch.setattr(MSSBase, "grab", fake_grab)
+    monkeypatch.setattr(so, "_mss_grab_wrapped", False)
+    so._install_mss_grab_guard()
+    hud = _Hud()
+    so._register_recording_hud(hud)
+    try:
+        shot = MSSBase.grab(object(), {"left": 0, "top": 0, "width": 1, "height": 1})
+    finally:
+        so._unregister_recording_hud(hud)
+    assert shot[0] == "grabbed"
+    assert entered["n"] == 11
+
+
+def test_pin_window_topmost_stays_hidden_during_capture() -> None:
+    from src.recorder import stop_overlay as so
+
+    calls: list[tuple] = []
+    hidden: list[int] = []
+
+    class _FakeUser32:
+        def SetWindowPos(self, *args: object) -> int:
+            calls.append(args)
+            return 1
+
+        def ShowWindow(self, hwnd: int, cmd: int) -> int:
+            if cmd == so._SW_HIDE:
+                hidden.append(int(hwnd))
+            return 1
+
+    class _FakeWin:
+        def attributes(self, key: str, value: object = None) -> None:
+            return None
+
+    so._capture_hidden_hwnds.add(42)
+    try:
+        with patch.object(so, "_toplevel_hwnd", return_value=42), patch.object(
+            so.ctypes, "windll", create=True
+        ) as windll:
+            windll.user32 = _FakeUser32()
+            assert so._pin_window_topmost(_FakeWin(), x=1, y=2, width=3, height=4)
+    finally:
+        so._capture_hidden_hwnds.discard(42)
+    _hwnd, _after, _x, _y, _w, _h, flags = calls[0]
+    assert not (flags & so._SWP_SHOWWINDOW)
+    assert hidden == [42]
+
+
 def test_pin_window_topmost_moves_and_pins() -> None:
     from src.recorder import stop_overlay as so
 

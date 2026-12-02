@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ctypes
 import os
+import threading
+from contextlib import contextmanager
 from typing import Any, Callable
 
 import customtkinter as ctk
@@ -16,7 +18,11 @@ from src.recorder.hotkey import RECORDING_HOTKEY_DISPLAY
 # Windows: keep recording HUD out of BitBlt/mss screenshots (Win10 2004+).
 # Skip on RDP / Enhanced Session / VM guests — those view paths treat the
 # affinity as "not on a monitor", so the UIA LED + EFP strip vanish.
+# While affinity is off, mss grabs hide the LED and cursor ring for the
+# BitBlt itself so the recording still does not contain them.
 _WDA_EXCLUDEFROMCAPTURE = 0x00000011
+_SW_HIDE = 0
+_SW_SHOWNA = 8
 _GWL_EXSTYLE = -20
 _WS_EX_LAYERED = 0x00080000
 _WS_EX_TRANSPARENT = 0x00000020
@@ -672,6 +678,97 @@ def _apply_exclude_from_capture(win: Any) -> None:
         pass
 
 
+# HWNDs hidden for an in-flight mss grab. Pin/show paths must not reveal them.
+_capture_hidden_hwnds: set[int] = set()
+_live_recording_huds: list[Any] = []
+_hud_registry_lock = threading.Lock()
+_hud_capture_lock = threading.RLock()
+_hud_capture_depth = 0
+_mss_grab_wrapped = False
+
+
+def _display_affinity_excludes(hwnd: int) -> bool:
+    """True when ``hwnd`` is already omitted from BitBlt/mss captures."""
+    if os.name != "nt" or int(hwnd) <= 0:
+        return False
+    affinity = ctypes.c_uint(0)
+    try:
+        ok = ctypes.windll.user32.GetWindowDisplayAffinity(int(hwnd), ctypes.byref(affinity))
+    except Exception:
+        return False
+    return bool(ok) and int(affinity.value) == _WDA_EXCLUDEFROMCAPTURE
+
+
+def _install_mss_grab_guard() -> None:
+    """Hide a visible recording HUD for the duration of each mss grab."""
+    global _mss_grab_wrapped
+    if _mss_grab_wrapped:
+        return
+    from mss.base import MSSBase
+
+    original_grab = MSSBase.grab
+
+    def grab(self: Any, monitor: Any, /) -> Any:
+        with _suspend_recording_hud_for_capture():
+            return original_grab(self, monitor)
+
+    MSSBase.grab = grab  # type: ignore[method-assign]
+    _mss_grab_wrapped = True
+
+
+def _register_recording_hud(hud: Any) -> None:
+    with _hud_registry_lock:
+        if hud not in _live_recording_huds:
+            _live_recording_huds.append(hud)
+    if os.name == "nt":
+        try:
+            _install_mss_grab_guard()
+        except Exception:
+            pass
+
+
+def _unregister_recording_hud(hud: Any) -> None:
+    with _hud_registry_lock:
+        _live_recording_huds[:] = [item for item in _live_recording_huds if item is not hud]
+
+
+@contextmanager
+def _suspend_recording_hud_for_capture():
+    """Drop the LED and cursor ring out of one BitBlt when affinity cannot."""
+    with _hud_registry_lock:
+        huds = [hud for hud in _live_recording_huds if not getattr(hud, "_destroyed", False)]
+    needs_hide: list[Any] = []
+    for hud in huds:
+        try:
+            excluded = bool(hud._excluded_by_display_affinity())
+        except Exception:
+            excluded = False
+        if not excluded:
+            needs_hide.append(hud)
+    if not needs_hide:
+        yield
+        return
+    global _hud_capture_depth
+    with _hud_capture_lock:
+        _hud_capture_depth += 1
+        if _hud_capture_depth == 1:
+            for hud in needs_hide:
+                try:
+                    hud._hide_now()
+                except Exception:
+                    pass
+        try:
+            yield
+        finally:
+            _hud_capture_depth -= 1
+            if _hud_capture_depth == 0:
+                for hud in needs_hide:
+                    try:
+                        hud._show_now()
+                    except Exception:
+                        pass
+
+
 def _apply_click_through(win: Any) -> None:
     hwnd = _toplevel_hwnd(win)
     if hwnd <= 0:
@@ -707,6 +804,8 @@ def _pin_window_topmost(
     if hwnd <= 0:
         return False
     flags = _SWP_NOACTIVATE | _SWP_SHOWWINDOW | _SWP_NOOWNERZORDER
+    if hwnd in _capture_hidden_hwnds:
+        flags &= ~_SWP_SHOWWINDOW
     ox = 0 if x is None else int(x)
     oy = 0 if y is None else int(y)
     ow = 0 if width is None else int(width)
@@ -731,6 +830,12 @@ def _pin_window_topmost(
         return False
     if not ok:
         return False
+    if hwnd in _capture_hidden_hwnds:
+        try:
+            ctypes.windll.user32.ShowWindow(hwnd, _SW_HIDE)
+        except Exception:
+            pass
+        return True
     try:
         win.attributes("-topmost", True)
     except Exception:
@@ -767,7 +872,12 @@ class RecordingUiaStatusOverlay:
         self._last_width = _UIA_STATUS_MIN_WIDTH
         self._last_height = _UIA_STATUS_MIN_HEIGHT
         self._efp_text = "—"
+        self._capture_hidden = False
+        self._led_hwnd = 0
+        self._ring_hwnd = 0
+        self._hidden_hwnds: list[int] = []
         self._build(master)
+        _register_recording_hud(self)
 
     def _build(self, master: Any) -> None:
         win = ctk.CTkToplevel(master)
@@ -822,6 +932,7 @@ class RecordingUiaStatusOverlay:
         self.ensure_visible(force=True)
         self._schedule_poll()
         self._schedule_ring_poll()
+        self._remember_hwnds()
         # hwnd is valid after map; apply capture-exclude + click-through.
         try:
             win.after(50, lambda: self._harden_window(win))
@@ -907,6 +1018,7 @@ class RecordingUiaStatusOverlay:
             self._place_cursor_ring(xy[0], xy[1])
         else:
             _pin_window_topmost(win)
+        self._remember_hwnds()
 
     def _cursor_xy(self) -> tuple[int, int] | None:
         try:
@@ -1001,6 +1113,9 @@ class RecordingUiaStatusOverlay:
         else:
             mon = _monitor_for_point(xy[0], xy[1]) or _fallback_monitor(win)
         self._place_on_monitor(mon, force=force, cursor=xy)
+        if getattr(self, "_capture_hidden", False):
+            self._force_hidden()
+            return
         try:
             win.deiconify()
             win.lift()
@@ -1038,11 +1153,12 @@ class RecordingUiaStatusOverlay:
             mon = _monitor_for_point(xy[0], xy[1])
             if mon is not None:
                 moved = self._place_on_monitor(mon, cursor=xy)
-                if moved:
+                if moved and not getattr(self, "_capture_hidden", False):
                     try:
                         self._window.attributes("-topmost", True)
                     except Exception:
                         pass
+        self._remember_hwnds()
         self._schedule_poll()
 
     def _place_cursor_ring(self, x: int, y: int) -> None:
@@ -1054,6 +1170,9 @@ class RecordingUiaStatusOverlay:
         oy = int(y) - size // 2
         # Win32 pin+move every tick so context menus cannot bury the ring.
         if _pin_window_topmost(ring, x=ox, y=oy, width=size, height=size):
+            return
+        if getattr(self, "_capture_hidden", False):
+            self._force_hidden()
             return
         try:
             ring.geometry(f"{size}x{size}+{ox}+{oy}")
@@ -1092,6 +1211,7 @@ class RecordingUiaStatusOverlay:
             self._place_cursor_ring(xy[0], xy[1])
         else:
             _pin_window_topmost(self._ring_window)
+        self._remember_hwnds()
         self._schedule_ring_poll()
 
     def _harden_window(self, win: Any) -> None:
@@ -1105,6 +1225,7 @@ class RecordingUiaStatusOverlay:
         ring = self._ring_window
         if ring is not None:
             self._harden_ring_window(ring)
+        self._remember_hwnds()
 
     def set_state(self, state: str) -> None:
         if self._destroyed:
@@ -1276,10 +1397,81 @@ class RecordingUiaStatusOverlay:
         except Exception:
             pass
 
+    def _remember_hwnds(self) -> None:
+        """Cache outer HWNDs on the Tk thread for capture-time hide/affinity checks."""
+        if self._destroyed:
+            return
+        try:
+            led = _toplevel_hwnd(self._window) if self._window is not None else 0
+        except Exception:
+            led = 0
+        try:
+            ring = _toplevel_hwnd(self._ring_window) if self._ring_window is not None else 0
+        except Exception:
+            ring = 0
+        self._led_hwnd = int(led)
+        self._ring_hwnd = int(ring)
+
+    def _excluded_by_display_affinity(self) -> bool:
+        """True when both HUD windows are already left out of BitBlt captures."""
+        hwnds = (int(self._led_hwnd), int(self._ring_hwnd))
+        if any(hwnd <= 0 for hwnd in hwnds):
+            return False
+        return all(_display_affinity_excludes(hwnd) for hwnd in hwnds)
+
+    def _hide_now(self) -> None:
+        """Hide the LED and cursor ring. Capture thread; uses cached HWNDs only."""
+        if self._destroyed or self._capture_hidden:
+            return
+        hwnds = [hwnd for hwnd in (int(self._led_hwnd), int(self._ring_hwnd)) if hwnd > 0]
+        if not hwnds:
+            return
+        for hwnd in hwnds:
+            _capture_hidden_hwnds.add(hwnd)
+        self._hidden_hwnds = hwnds
+        self._capture_hidden = True
+        user32 = ctypes.windll.user32
+        for hwnd in hwnds:
+            try:
+                user32.ShowWindow(hwnd, _SW_HIDE)
+            except Exception:
+                pass
+
+    def _show_now(self) -> None:
+        """Restore the LED and cursor ring after a grab."""
+        hwnds = [int(hwnd) for hwnd in self._hidden_hwnds if int(hwnd) > 0]
+        self._hidden_hwnds = []
+        self._capture_hidden = False
+        for hwnd in hwnds:
+            _capture_hidden_hwnds.discard(hwnd)
+        if self._destroyed:
+            return
+        user32 = ctypes.windll.user32
+        for hwnd in hwnds:
+            try:
+                user32.ShowWindow(hwnd, _SW_SHOWNA)
+            except Exception:
+                pass
+
+    def _force_hidden(self) -> None:
+        if not self._capture_hidden:
+            return
+        user32 = ctypes.windll.user32
+        for hwnd in list(self._hidden_hwnds):
+            try:
+                user32.ShowWindow(int(hwnd), _SW_HIDE)
+            except Exception:
+                pass
+
     def destroy(self) -> None:
         if self._destroyed:
             return
         self._destroyed = True
+        _unregister_recording_hud(self)
+        for hwnd in list(self._hidden_hwnds):
+            _capture_hidden_hwnds.discard(int(hwnd))
+        self._hidden_hwnds = []
+        self._capture_hidden = False
         self._cancel_poll()
         self._cancel_ring_poll()
         self._cancel_pulse()

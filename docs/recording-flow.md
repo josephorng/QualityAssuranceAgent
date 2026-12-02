@@ -142,6 +142,9 @@ flowchart TD
 - **Nearby / `landmark_geometry`:** YOLO+OCR peers only (`existing=[]` when injecting the EFP peer).
 - **Weak-EFP demotion:** after a UIA path is chosen, OCR that clearly disagrees with the EFP hub can demote to `vision_path=yolo_ocr`.
 - Compile stamps `hub_source=uia_efp` only for EFP primaries; emits EFP `name` / `value` / `parents` (never singular `parent` / `hub_parent`).
+- **UIA-sourced target only:** on the UIA path `candidates[0]` is the `uia_efp` hub (or a box carrying its Name). An OCR/YOLO icon nested in an EFP Input no longer takes over (`_prefer_nested_icon_over_containing_input` skips when the hits include a `uia_efp` Input). When the click lands on such a nested icon, the instruction carries the click point as an offset from the field (`「…」文字所在的輸入欄左方18個像素的位置`, `primary_candidate_offset`); plain field-body clicks stay bare.
+- **Primary guard:** if a UIA path still ends up with an OCR/YOLO-labeled primary, `_maybe_demote_uia_path_for_non_uia_primary` demotes the step to `vision_path=yolo_ocr` (`VISION_PATH_UIA_PRIMARY_NOT_UIA_REASON`) so a `（UIA）` line never names a non-UIA target. Unlabeled boxes and YOLO boxes that borrowed the EFP Name are left alone.
+- The nested icon is still named on the YOLO+OCR side: the `yolo_ocr_fallback` twin and pure `yolo_ocr` steps rank YOLO/OCR detections only (no `uia_efp` peer), so the icon stays primary there.
 
 Chrome icons such as `展開節點` are in `_CONTROL_CHROME_ICON_IDS` and can rank as the primary click target over overlapping OCR text when EFP is unusable.
 
@@ -157,7 +160,7 @@ Disk: `yolo_ocr/event_NNN.json` (candidates, `vision_path`, optional nested fall
 |-------|---------|
 | `instruction` | Hub script line (`（UIA）` or `（YOLO+OCR）`) |
 | `tool_calls` | From `compile_tool_calls` (`move_mouse` + `click`, etc.) |
-| `yolo_ocr_fallback` | Twin `{instruction, tool_calls}` when UIA primary kept YOLO detections |
+| `yolo_ocr_fallback` | Twin `{instruction, tool_calls}` when UIA primary kept YOLO detections. It is built from YOLO/OCR only, so a nested icon under an EFP Input is named here (`（YOLO+OCR）…「空心圓圈、單選鈕」圖示…`) while the UIA `instruction` names the EFP field plus an offset |
 | `vision` | Thin: `used_vision`, `candidate_text` (full candidates stay in `yolo_ocr/`) |
 | `window_verify` | Foreground / appear-disappear checks |
 | `landmark_geometry` | Inside `move_mouse` args when nearby / offset / scroll-hover |

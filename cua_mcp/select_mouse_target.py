@@ -5393,6 +5393,24 @@ def _commit_geometry_efp_hit(
     return None, (int(probe_xy[0]), int(probe_xy[1])), "synth_hit"
 
 
+def _offset_synth_lands_on_glyph(
+    det: UiDetection | None,
+    synth: tuple[int, int],
+) -> bool:
+    """True when ``synth`` (hub center + offset) falls inside an ELEMENT glyph.
+
+    Recording names a UIA field hub plus an offset when the click was on an
+    OCR/YOLO icon nested in it. When the replay pool hit is that icon, the
+    offset already points at it, so it must not be added to the icon center.
+    Non-glyph hits (TEXT/INPUT leaf snaps) keep the offset.
+    """
+    if det is None or int(det.class_id) != YOLO_CLASS_ELEMENT:
+        return False
+    x, y, w, h = det.bbox
+    sx, sy = int(synth[0]), int(synth[1])
+    return x <= sx < x + w and y <= sy < y + h
+
+
 def _verify_geometry_candidates_with_efp(
     pool: list[UiDetection],
     *,
@@ -8310,6 +8328,11 @@ async def _find_mouse_point_attempt(
                     if efp_reason == "hit" and efp_det is not None:
                         uia_yolo_subtarget_chosen = efp_det
                         uia_yolo_subtarget_method = "uia_yolo_subtarget_efp"
+                        if _offset_synth_lands_on_glyph(efp_det, offset_synth):
+                            # The hub-relative offset only addresses this
+                            # nested glyph; click its center, not center+offset.
+                            offset_dx = 0
+                            offset_dy = 0
                         detections = _sort_detections_reading_order(
                             [*uia_dets, *yolo_detections, efp_det]
                         )

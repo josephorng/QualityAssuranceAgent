@@ -144,3 +144,50 @@ def test_write_event_analysis_persists_and_preserves_fallback(tmp_path: Path) ->
         saved_again["yolo_ocr_fallback"]["instruction"]
         == saved["yolo_ocr_fallback"]["instruction"]
     )
+
+
+def test_twin_still_names_nested_icon_when_uia_primary_is_efp_input(
+    tmp_path: Path,
+) -> None:
+    """UIA step names the EFP textbox; the YOLO+OCR twin keeps the inner icon."""
+    from src.recorder.analyze import rebuild_pointer_instruction
+    from uia_primary_fixture import EFP_NAME, ICON_LABEL, uia_vision
+
+    event = _click_event()
+    vision = uia_vision()
+    twin = build_yolo_ocr_fallback_from_vision(event, vision)
+    assert twin is not None
+    assert twin["instruction"].startswith("（YOLO+OCR）將滑鼠移到「" + ICON_LABEL + "」圖示")
+    move = next(call for call in twin["tool_calls"] if call["name"] == "move_mouse")
+    assert move["arguments"]["vision_mode"] == "yolo_ocr"
+    assert move["arguments"]["anchor_text"] == ICON_LABEL
+
+    run = tmp_path / "recording"
+    (run / "analysis").mkdir(parents=True)
+    (run / "events").mkdir()
+    (run / "events" / "event_003.json").write_text(
+        json.dumps(event.to_dict(), ensure_ascii=False), encoding="utf-8"
+    )
+    instruction = rebuild_pointer_instruction(event, vision)
+    assert instruction is not None
+    analysis_path = run / "analysis" / "event_003.json"
+    _write_event_analysis(
+        analysis_path,
+        event=event,
+        result={},
+        instruction=instruction,
+        vision=vision,
+        expected_outcome=None,
+        use_expected_outcome=False,
+        elapsed_since_previous=None,
+        text_resolution=None,
+        run_dir=run,
+    )
+    saved = json.loads(analysis_path.read_text(encoding="utf-8"))
+    assert saved["instruction"].startswith("（UIA）")
+    assert EFP_NAME in saved["instruction"]
+    assert ICON_LABEL not in saved["instruction"].split("左方")[0]
+    uia_move = next(c for c in saved["tool_calls"] if c["name"] == "move_mouse")
+    assert uia_move["arguments"]["hub_source"] == "uia_efp"
+    assert saved["yolo_ocr_fallback"]["instruction"].startswith("（YOLO+OCR）")
+    assert ICON_LABEL in saved["yolo_ocr_fallback"]["instruction"]

@@ -10036,3 +10036,115 @@ async def test_ui_change_retry_preserves_ocr_fallback_slot(
     assert calls["attempt"] == 2
     assert seen == [fb1, fb1]
     assert remaining == [fb2]
+
+
+@pytest.mark.asyncio
+async def test_uia_hub_offset_onto_nested_icon_clicks_icon_center_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """EFP textbox hub + offset that lands on the twin's nested icon.
+
+    Recording names the UIA textbox with ``左方18個像素`` (click point on the
+    nested OCR icon) while the YOLO twin names the icon. Replay must click the
+    icon center, not icon center plus the hub-relative offset a second time.
+    """
+    import numpy as np
+
+    from cua_mcp import select_mouse_target as smt
+    from src.recorder.uia_replay_repair import (
+        YoloOcrMoveFallback,
+        bind_yolo_ocr_fallbacks,
+    )
+
+    efp_name = "帳號|Textbox|txt_ID"
+    hub = _detection_from_bbox(
+        (903, 400, 150, 13),
+        YOLO_CLASS_INPUT,
+        text=efp_name,
+        source="uia",
+    )
+    icon = _detection_from_bbox(
+        (949, 398, 22, 22),
+        YOLO_CLASS_ELEMENT,
+        icons=[{"chinese_id": "空心圓圈、單選鈕"}],
+        source="ocr",
+    )
+    assert (hub.cx - 18, hub.cy) == (960, 406)
+
+    def fake_grab(*_a, **_k):
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        return [1], ["shot.png"], [(1, frame)], 0.01
+
+    def fake_finish(*_a, **_k):
+        timing = {
+            "capture_s": 0.01,
+            "yolo_s": 0.05,
+            "line_s": 0.0,
+            "uia_input_s": 0.0,
+            "uia_scrollbar_s": 0.0,
+            "uia_text_s": 0.0,
+            "ocr_s": 0.0,
+            "icon_ocr_retry_s": 0.0,
+            "total_s": 0.05,
+            "_ocr_pending": [],
+            "debug_layers": {"yolo": []},
+        }
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        return [1], ["shot.png"], [(1, frame)], [], timing
+
+    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
+    monkeypatch.setattr(
+        smt, "_uia_only_detections_for_click_window", lambda *_a, **_k: [hub]
+    )
+    monkeypatch.setattr(
+        smt, "_try_uia_first_unique_select", lambda *_a, **_k: (hub, "hit")
+    )
+    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
+    monkeypatch.setattr(
+        smt, "_yolo_boxes_inside_uia_for_classes", lambda *_a, **_k: [icon]
+    )
+    # Live EFP at the icon center reports the textbox (it sits under the icon).
+    monkeypatch.setattr(
+        smt,
+        "_probe_efp_leaf_at",
+        lambda *_a, **_k: (efp_name, "", (903, 400, 150, 13)),
+    )
+    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+
+    fallback = YoloOcrMoveFallback(
+        instruction=(
+            "（YOLO+OCR）將滑鼠移到「空心圓圈、單選鈕」圖示（在輸入欄的裡面），"
+            "並點擊滑鼠一下。"
+        ),
+    )
+    with bind_yolo_ocr_fallbacks([fallback]):
+        found = await smt.find_mouse_point(
+            "（UIA）將滑鼠移到「帳號|Textbox|txt_ID」文字所在的輸入欄"
+            "左方18個像素的位置，並點擊滑鼠一下。",
+            click_window={
+                "hwnd": 5,
+                "title": "登入系統",
+                "process_name": "WM7Ldr.exe",
+                "rect": [827, 359, 264, 153],
+            },
+            vision_mode="uia",
+            anchor_text=efp_name,
+            control_type="input",
+            recorded_efp_name=efp_name,
+            recorded_efp_value="",
+            hub_source="uia_efp",
+        )
+    assert found is not None
+    assert found[0:2] == (icon.cx, icon.cy)
+
+
+def test_offset_synth_lands_on_glyph_only_for_element_boxes() -> None:
+    from cua_mcp import select_mouse_target as smt
+
+    icon = _detection_from_bbox((949, 398, 22, 22), YOLO_CLASS_ELEMENT, source="ocr")
+    text = _detection_from_bbox((949, 398, 22, 22), YOLO_CLASS_TEXT, source="ocr")
+    assert smt._offset_synth_lands_on_glyph(icon, (960, 406))
+    assert not smt._offset_synth_lands_on_glyph(icon, (940, 406))
+    assert not smt._offset_synth_lands_on_glyph(icon, (971, 406))
+    assert not smt._offset_synth_lands_on_glyph(text, (960, 406))
+    assert not smt._offset_synth_lands_on_glyph(None, (960, 406))

@@ -1253,6 +1253,23 @@ def _hits_include_uia_non_input_leaf(hits: list[dict[str, Any]]) -> bool:
     return False
 
 
+def _hits_include_efp_input(hits: list[dict[str, Any]]) -> bool:
+    """True when hits include the injected press-time EFP Input (``uia_efp``).
+
+    Keys on ``source == "uia_efp"`` only (not ``vision_path`` or the wider UIA
+    family) so prefetched ``uia`` inputs on the YOLO+OCR path keep today's
+    nested-icon behavior.
+    """
+    for candidate in hits:
+        if not isinstance(candidate, dict):
+            continue
+        if str(candidate.get("class_name") or "").strip() != "input":
+            continue
+        if str(candidate.get("source") or "").strip().lower() == "uia_efp":
+            return True
+    return False
+
+
 def _prefer_nested_icon_over_containing_input(
     hits: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
@@ -1265,9 +1282,17 @@ def _prefer_nested_icon_over_containing_input(
     Skips when a concrete UIA non-input leaf (e.g. EFP button) also contains the
     click so normal ranking can prefer that leaf over a hallucinated OCR icon.
 
+    Skips when the click is inside an injected EFP Input (``source=uia_efp``):
+    on the UIA path that EFP hub owns the click, so an OCR/YOLO icon nested in
+    it must not become the primary. The icon stays the primary on the YOLO+OCR
+    path and in the ``yolo_ocr_fallback`` twin, whose candidates never carry the
+    EFP peer.
+
     Returns ``(icon, input)`` when a pair qualifies.
     """
     if _hits_include_uia_non_input_leaf(hits):
+        return None
+    if _hits_include_efp_input(hits):
         return None
     inputs = [
         c for c in hits if str(c.get("class_name") or "").strip() == "input"
@@ -3617,6 +3642,44 @@ def candidate_offset_for_instruction(
     return None
 
 
+def _efp_primary_hosts_nested_icon_click(
+    candidates: list[dict[str, Any]],
+    drop_x: int,
+    drop_y: int,
+) -> bool:
+    """True when an EFP Input primary contains a nested icon under the click.
+
+    The UIA primary names the field; the OCR/YOLO icon the user actually hit is
+    only a sub-region. Replay would otherwise aim at the field center, so the
+    click point must be carried as an offset. Plain clicks on the field body
+    (no nested icon under the cursor) keep the bare field hub.
+    """
+    primary = candidates[0]
+    if not isinstance(primary, dict):
+        return False
+    if str(primary.get("source") or "").strip().lower() != "uia_efp":
+        return False
+    if str(primary.get("class_name") or "").strip() != "input":
+        return False
+    pb = _as_bbox_xywh(primary.get("bbox"))
+    if pb is None:
+        return False
+    primary_area = _bbox_area(pb)
+    for candidate in candidates[1:]:
+        if not isinstance(candidate, dict):
+            continue
+        if not _candidate_usable_non_decorative_icon(candidate):
+            continue
+        cb = _as_bbox_xywh(candidate.get("bbox"))
+        if cb is None or _bbox_area(cb) >= primary_area:
+            continue
+        if not _bbox_center_inside(pb, cb):
+            continue
+        if _drop_point_inside_candidate(drop_x, drop_y, candidate):
+            return True
+    return False
+
+
 def primary_candidate_offset(vision: dict[str, Any]) -> str | None:
     """Return relative-pixel offset from the nearest candidate, or None if on-target."""
     candidates = vision.get("candidates") or []
@@ -3627,7 +3690,9 @@ def primary_candidate_offset(vision: dict[str, Any]) -> str | None:
         return None
     drop_x, drop_y = int(local[0]), int(local[1])
     primary = candidates[0]
-    if _drop_point_inside_candidate(drop_x, drop_y, primary):
+    if _drop_point_inside_candidate(
+        drop_x, drop_y, primary
+    ) and not _efp_primary_hosts_nested_icon_click(candidates, drop_x, drop_y):
         return None
     center = _candidate_center(primary)
     if center is None:
@@ -3777,6 +3842,7 @@ def _detection_to_dict(
 VISION_PATH_REPAIR_REASON = "重播修復改為 UIA"
 VISION_PATH_UIA_NOT_UNIQUE_REASON = "UIA 地標無法唯一鎖定目標"
 VISION_PATH_WEAK_EFP_OCR_DISAGREE_REASON = "弱 EFP 且 OCR 與 UIA 目標不一致"
+VISION_PATH_UIA_PRIMARY_NOT_UIA_REASON = "UIA 路徑的點擊目標不是 UIA 來源"
 VISION_PATH_EFP_MISS_REASON = "沒有可用的 EFP"
 VISION_PATH_SCROLLBAR_EFP_NO_TRACK_REASON = "滾動條 EFP 無可用軌道"
 _VISION_PATHS = frozenset({"uia", "yolo_ocr"})
@@ -3840,6 +3906,69 @@ def _maybe_demote_uia_path_for_weak_efp_ocr_disagree(
     vision_timing["vision_path_reason"] = VISION_PATH_WEAK_EFP_OCR_DISAGREE_REASON
     vision_timing["recording_uia_sufficient"] = False
     return True
+
+
+def _detection_meaningful_label(det: UiDetection) -> str:
+    """Visible OCR text, else the first icon label, else empty."""
+    text = _visible_text(det.text)
+    if text:
+        return text
+    for icon in det.icons if isinstance(det.icons, list) else []:
+        if not isinstance(icon, dict):
+            continue
+        label = str(icon.get("chinese_id") or icon.get("id") or "").strip()
+        if label:
+            return label
+    return ""
+
+
+def _uia_primary_is_not_uia_sourced(
+    primary: UiDetection | None,
+    detections: list[UiDetection],
+) -> bool:
+    """True when a UIA-path primary is named by OCR/YOLO rather than UIA.
+
+    A non-UIA primary whose label equals an injected ``uia_efp`` label is a
+    YOLO box that borrowed the EFP Name (``「…」文字所在的輸入欄``) and stays
+    UIA-named. Unlabeled boxes (bare inputs, scrollbar tracks) are not OCR/YOLO
+    names, so they are left alone.
+    """
+    if primary is None:
+        return False
+    if _is_uia_family_source(_detection_source(primary)):
+        return False
+    label = _detection_meaningful_label(primary)
+    if not label:
+        return False
+    efp_labels = {
+        _visible_text(det.text)
+        for det in detections
+        if _detection_source(det) == "uia_efp"
+    }
+    return label not in efp_labels
+
+
+def _maybe_demote_uia_path_for_non_uia_primary(
+    *,
+    vision_timing: dict[str, Any],
+    uia_primary: UiDetection | None,
+    detections: list[UiDetection],
+) -> bool:
+    """Demote UIA→YOLO when the click primary is an OCR/YOLO-named target.
+
+    Keeps ``（UIA）`` instructions from naming a non-UIA target. Mutates
+    ``vision_timing`` in place. Returns True when demoted.
+    """
+    if vision_timing.get("vision_path") != "uia":
+        return False
+    if not _uia_primary_is_not_uia_sourced(uia_primary, detections):
+        return False
+    vision_timing["vision_path"] = "yolo_ocr"
+    vision_timing["vision_path_reason"] = VISION_PATH_UIA_PRIMARY_NOT_UIA_REASON
+    vision_timing["recording_uia_sufficient"] = False
+    return True
+
+
 _VISION_SECONDS_KEYS = (
     "yolo_s",
     "ocr_s",
@@ -5380,6 +5509,10 @@ def build_vision_context_at_point(
             element_from_point=efp_payload,
             uia_primary_text=uia_text,
             yolo_primary_text=yolo_text,
+        ) or _maybe_demote_uia_path_for_non_uia_primary(
+            vision_timing=vision_timing,
+            uia_primary=uia_probe[0] if uia_probe else None,
+            detections=all_detections,
         ):
             all_detections = list(fallback_for_demote)
             vision_timing.pop("yolo_ocr_fallback_detections", None)

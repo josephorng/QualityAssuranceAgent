@@ -5782,3 +5782,20 @@ async def test_analyze_recording_session_keeps_yolo_failure_after_retry(
     assert report["instructions"] == [original]
     html = (run_dir / "recording_steps.html").read_text(encoding="utf-8")
     assert "YOLO/OCR 未偵測到目標" in html
+
+
+def test_rebuild_pointer_instruction_efp_input_with_nested_icon_names_textbox() -> None:
+    """UIA path names the EFP textbox (plus offset), never the OCR icon inside it."""
+    from uia_primary_fixture import EFP_NAME, ICON_LABEL, uia_vision
+
+    event = RecordedEvent(
+        index=2, timestamp_utc="t", kind="click", button="left", click_count=1
+    )
+    instruction = rebuild_pointer_instruction(event, uia_vision(with_twin=False))
+    assert instruction is not None
+    assert instruction.startswith("（UIA）將滑鼠移到「" + EFP_NAME + "」文字所在的輸入欄")
+    assert "左方18個像素的位置" in instruction
+    target_part = instruction.split("（", 2)[-1].split("）", 1)[0]
+    assert ICON_LABEL not in instruction.split("左方18個像素的位置")[0]
+    # The EFP textbox is not listed as a landmark of itself.
+    assert target_part.count(EFP_NAME) == 0

@@ -3449,3 +3449,152 @@ def test_force_drag_onto_press_scrollbar_noops_without_track() -> None:
         is None
     )
     assert "scrollbar_track" not in vision
+
+
+# ---------------------------------------------------------------------------
+# UIA-path targets are UIA-sourced only (EFP input vs nested OCR icon)
+# ---------------------------------------------------------------------------
+
+
+def test_select_click_primary_efp_input_beats_nested_ocr_icon() -> None:
+    """UIA path: the injected EFP Input owns the click, not the OCR icon in it."""
+    from uia_primary_fixture import CLICK_XY, EFP_NAME, uia_candidates
+
+    candidates = uia_candidates()
+    # Raw order with the icon first, as the nested-icon rule used to produce.
+    candidates.insert(0, candidates.pop(1))
+    primary = select_click_primary_candidate(candidates, *CLICK_XY)
+    assert primary is not None
+    assert primary["source"] == "uia_efp"
+    assert primary["text"] == EFP_NAME
+    promoted = promote_click_primary_candidates(candidates, *CLICK_XY)
+    assert promoted[0]["source"] == "uia_efp"
+
+
+def test_select_click_primary_pure_yolo_input_still_yields_nested_icon() -> None:
+    """YOLO+OCR path (no EFP peer): the nested icon stays the primary."""
+    from uia_primary_fixture import CLICK_XY, ICON_LABEL, yolo_ocr_candidates
+
+    candidates = yolo_ocr_candidates()
+    primary = select_click_primary_candidate(candidates, *CLICK_XY)
+    assert primary is not None
+    assert primary["icons"][0]["chinese_id"] == ICON_LABEL
+    promoted = promote_click_primary_candidates(candidates, *CLICK_XY)
+    assert promoted[0]["icons"][0]["chinese_id"] == ICON_LABEL
+    assert promoted[1]["class_name"] == "input"
+
+
+def test_select_click_primary_prefetched_uia_input_still_yields_nested_icon() -> None:
+    """Prefetched ``uia`` Inputs on the YOLO path are not EFP hubs."""
+    from uia_primary_fixture import (
+        CLICK_XY,
+        ICON_LABEL,
+        efp_input_candidate,
+        icon_candidate,
+    )
+
+    inp = efp_input_candidate()
+    inp["source"] = "uia"
+    primary = select_click_primary_candidate([inp, icon_candidate()], *CLICK_XY)
+    assert primary is not None
+    assert primary["icons"][0]["chinese_id"] == ICON_LABEL
+
+
+def test_primary_candidate_offset_efp_input_with_nested_icon() -> None:
+    """EFP Input primary + icon under the click → offset from the field center."""
+    from uia_primary_fixture import CLICK_XY, uia_candidates
+
+    vision = {"candidates": uia_candidates(), "local_cursor": CLICK_XY}
+    # Input center x=978, click x=960 → 18px left; dy=3 is below the threshold.
+    assert primary_candidate_offset(vision) == "左方18個像素"
+
+
+def test_primary_candidate_offset_efp_input_body_click_has_no_offset() -> None:
+    """Click on the field body (no icon under the cursor) keeps the bare hub."""
+    from uia_primary_fixture import uia_candidates
+
+    vision = {"candidates": uia_candidates(), "local_cursor": (1020, 406)}
+    assert primary_candidate_offset(vision) is None
+
+
+def test_uia_primary_guard_demotes_ocr_icon_primary() -> None:
+    from cua_mcp.select_ui_element import UiDetection
+    from src.recorder.vision_context import (
+        VISION_PATH_UIA_PRIMARY_NOT_UIA_REASON,
+        _maybe_demote_uia_path_for_non_uia_primary,
+    )
+
+    icon = UiDetection(
+        bbox=(949, 398, 22, 22),
+        cx=960,
+        cy=409,
+        class_id=YOLO_CLASS_ELEMENT,
+        class_name="element",
+        text="",
+        icons=[{"chinese_id": "空心圓圈、單選鈕"}],
+        source="ocr",
+    )
+    efp = UiDetection(
+        bbox=(903, 400, 150, 13),
+        cx=978,
+        cy=406,
+        class_id=YOLO_CLASS_INPUT,
+        class_name="input",
+        text="帳號|Textbox|txt_ID",
+        source="uia_efp",
+    )
+    timing: dict = {"vision_path": "uia", "recording_uia_sufficient": True}
+    assert _maybe_demote_uia_path_for_non_uia_primary(
+        vision_timing=timing, uia_primary=icon, detections=[efp, icon]
+    )
+    assert timing["vision_path"] == "yolo_ocr"
+    assert timing["vision_path_reason"] == VISION_PATH_UIA_PRIMARY_NOT_UIA_REASON
+    assert timing["recording_uia_sufficient"] is False
+
+
+def test_uia_primary_guard_keeps_uia_named_primaries() -> None:
+    from cua_mcp.select_ui_element import UiDetection
+    from src.recorder.vision_context import (
+        _maybe_demote_uia_path_for_non_uia_primary,
+    )
+
+    efp = UiDetection(
+        bbox=(903, 400, 150, 13),
+        cx=978,
+        cy=406,
+        class_id=YOLO_CLASS_INPUT,
+        class_name="input",
+        text="帳號|Textbox|txt_ID",
+        source="uia_efp",
+    )
+    # YOLO box that borrowed the EFP Name stays UIA-named.
+    borrowed = UiDetection(
+        bbox=(897, 394, 159, 26),
+        cx=976,
+        cy=407,
+        class_id=YOLO_CLASS_INPUT,
+        class_name="input",
+        text="帳號|Textbox|txt_ID",
+        source="yolo",
+    )
+    # Unlabeled YOLO box is not an OCR/YOLO name.
+    bare = UiDetection(
+        bbox=(897, 394, 159, 26),
+        cx=976,
+        cy=407,
+        class_id=YOLO_CLASS_INPUT,
+        class_name="input",
+        text=None,
+        source="yolo",
+    )
+    for primary in (efp, borrowed, bare):
+        timing: dict = {"vision_path": "uia"}
+        assert not _maybe_demote_uia_path_for_non_uia_primary(
+            vision_timing=timing, uia_primary=primary, detections=[efp, primary]
+        )
+        assert timing["vision_path"] == "uia"
+    # Already-YOLO paths are never touched.
+    yolo_timing: dict = {"vision_path": "yolo_ocr"}
+    assert not _maybe_demote_uia_path_for_non_uia_primary(
+        vision_timing=yolo_timing, uia_primary=None, detections=[]
+    )

@@ -806,3 +806,23 @@ def test_rebuild_and_ensure_recording_cache(tmp_path: Path) -> None:
     rebuild_recording_instruction_tool_cache(run_dir)
     assert lookup_tool_calls(instruction, path=cache_path) is None
     assert lookup_tool_calls("輸入「xyz」", path=cache_path) is not None
+
+
+def test_compile_click_efp_input_with_nested_icon_stamps_uia_hub() -> None:
+    from src.recorder.analyze import rebuild_pointer_instruction
+    from uia_primary_fixture import EFP_NAME, uia_vision
+
+    event = _event(kind="click", click_count=1, button="left")
+    vision = uia_vision(with_twin=False)
+    instruction = rebuild_pointer_instruction(event, vision)
+    assert instruction is not None
+    calls = compile_tool_calls(event, instruction, vision=vision)
+    assert calls is not None
+    move = calls[0]["arguments"]
+    assert move["vision_mode"] == "uia"
+    assert move["hub_source"] == "uia_efp"
+    assert move["anchor_text"] == EFP_NAME
+    assert "左方18個像素的位置" in move["instruction"]
+    geometry = move["landmark_geometry"]
+    assert EFP_NAME in geometry["target_label"]
+    assert geometry["target_label"].startswith("（UIA）")

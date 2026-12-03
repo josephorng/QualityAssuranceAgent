@@ -939,9 +939,32 @@ def test_parent_signature_usable_and_agree() -> None:
         + [{"control_type": "input", "name": "Desktop 1"}],
         live_through_window,
     )
-    # Mid-chain under-climb (missing window) still rejects.
+    # Live prefix that stops before the window title still agrees.
     live_before_window = live_through_window[:-1]
-    assert not parents_chains_agree(recorded_excel, live_before_window)
+    assert parents_chains_agree(recorded_excel, live_before_window)
+
+    # Excel Backstage climb often stops after the first named group.
+    recorded_browse = [
+        {"control_type": "group"},
+        {"name": "儲存功能"},
+        {"control_type": "pane"},
+        {
+            "control_type": "group",
+            "name": "儲存功能",
+            "automation_id": "SaveGroup",
+        },
+        {"control_type": "group", "name": "另存新檔"},
+    ]
+    live_browse = [
+        {"control_type": "group"},
+        {"name": "儲存功能"},
+    ]
+    assert parents_chains_agree(recorded_browse, live_browse)
+    assert not parents_chains_agree(
+        recorded_browse,
+        [{"control_type": "group"}, {"name": "其他功能"}],
+    )
+    assert not parents_chains_agree(recorded_browse, [])
 
 
 def test_merge_nested_element_boxes_keeps_larger() -> None:

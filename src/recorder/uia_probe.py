@@ -2185,16 +2185,21 @@ def parent_signatures_agree(recorded: Any, live: Any) -> bool:
 
 
 def parents_chains_agree(recorded: Any, live: Any) -> bool:
-    """True when every usable recorded ancestor soft-agrees with live chain.
+    """True when the live ancestor chain is a prefix of the recorded chain.
 
     Walks recorded and live in lockstep (immediate parent first). Unusable
     chrome nodes in the recorded chain are skipped without consuming a live
     node when the live peer is also unusable; otherwise live advances with
-    recorded. Empty recorded chain never vetoes.
+    recorded. Empty recorded chain never vetoes. A live node that is present
+    and does not soft-agree still rejects; the walk does not skip ahead to a
+    later recorded ancestor.
 
-    When live runs out first, remaining usable recorded ancestors still agree
-    if each is a Desktop/shell root (``桌面 1``, ``Desktop``, …) — ControlView
-    climbs often stop at the top-level window and omit that hop.
+    When a non-empty live chain runs out after agreeing in order, the missing
+    recorded tail is not a veto. ControlView climbs often stop early and omit
+    later groups or the top-level window. An empty live chain is a failed
+    climb (``parents_chain_at_point`` returns ``[]``): remaining usable
+    recorded ancestors still agree only when each is a Desktop/shell root
+    (``桌面 1``, ``Desktop``, …).
     """
     rec_chain = _normalize_parents_chain(recorded)
     liv_chain = _normalize_parents_chain(live)
@@ -2210,8 +2215,10 @@ def parents_chains_agree(recorded: Any, live: Any) -> bool:
                 live_i += 1
             continue
         if live_i >= len(liv_chain):
-            # Live prefix: accept only when every remaining usable recorded
-            # ancestor is Desktop/shell root chrome.
+            # Non-empty live prefix: every returned node already agreed.
+            if liv_chain:
+                return True
+            # Empty climb: accept only a Desktop/shell-root tail.
             for rest in rec_chain[rec_i:]:
                 if not parent_signature_usable(rest):
                     continue

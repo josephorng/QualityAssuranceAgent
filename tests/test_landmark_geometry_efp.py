@@ -1786,6 +1786,66 @@ def test_uia_first_constellation_parents_chain_miss_falls_to_efp_path() -> None:
     assert (chosen.cx, chosen.cy) == (310, 310)
 
 
+def test_uia_first_constellation_parents_prefix_commits() -> None:
+    """A shorter live parent chain that matches in order still commits."""
+    geom = _simple_landmark_geometry(
+        landmark_label="側欄地標",
+        landmark_xy=(50.0, 50.0),
+        target_xy=(200.0, 200.0),
+        scale=100.0,
+    )
+    landmark = _det(50, 50, text="側欄地標", class_name="text")
+    cell = UiDetection(
+        bbox=(190, 190, 20, 20),
+        cx=200,
+        cy=200,
+        class_id=YOLO_CLASS_TEXT,
+        class_name="text",
+        text="K11",
+        source="uia_efp",
+        uia_control_type="data_item",
+    )
+    parents = [
+        {"control_type": "table", "name": "Sheet1"},
+        {"control_type": "window", "name": "活頁簿1 - Excel"},
+    ]
+
+    def probe(x: int, y: int):
+        if abs(x - 200) <= 5 and abs(y - 200) <= 5:
+            return ("K11", (190, 190, 20, 20), "data_item", "K11", "")
+        return ("", None, None, "", "")
+
+    def parents_probe(x: int, y: int):
+        if abs(x - 200) <= 5 and abs(y - 200) <= 5:
+            return [{"control_type": "table", "name": "Sheet1"}]
+        return list(parents)
+
+    def efp_path(*_args, **_kwargs):
+        raise AssertionError("prefix agree must not fall through to efp_path")
+
+    chosen, reason = _try_uia_first_unique_select(
+        [landmark, cell],
+        anchor="K11",
+        nearby_hints=[],
+        nearby_labels=[],
+        nearby_phrases=[],
+        filter_by_control_type=True,
+        control_type_token="data_item",
+        recorded_anchor=True,
+        landmark_geometry=geom,
+        recorded_efp_name="K11",
+        recorded_efp_value="",
+        hub_source="uia_efp",
+        recorded_efp_parents=parents,
+        point_probe_fn=probe,
+        parents_probe_fn=parents_probe,
+        efp_path_lookup_fn=efp_path,
+    )
+    assert reason == "landmark_efp_hit"
+    assert chosen is not None
+    assert (chosen.cx, chosen.cy) == (200, 200)
+
+
 def test_uia_first_uia_efp_hub_source_runs_constellation_efp() -> None:
     """uia_efp hub_source enables hard constellation-EFP (Excel-style cell)."""
     geom = _simple_landmark_geometry(

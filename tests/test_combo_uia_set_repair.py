@@ -424,3 +424,25 @@ async def test_retry_set_recorded_combo_prefers_set_value(monkeypatch) -> None:
             "list_item_name": "Taipei",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_retry_set_recorded_combo_commits_open_popup_with_enter(monkeypatch) -> None:
+    brain = _brain()
+    calls: list[dict] = []
+    pressed: list[str] = []
+
+    def _fake_set(**kwargs: object) -> bool:
+        calls.append(dict(kwargs))
+        return True
+
+    monkeypatch.setattr("src.brain.module.set_combo_value", _fake_set)
+    monkeypatch.setattr("src.brain.module.combo_popup_open_at", lambda _pin: True)
+    monkeypatch.setattr("pyautogui.press", lambda key: pressed.append(key))
+
+    ok = await brain._retry_set_recorded_combo({"combo_value": "Taipei"})
+
+    assert ok is True
+    assert [c.get("select_only", False) for c in calls] == [False, True]
+    assert calls[1]["list_item_name"] == "Taipei"
+    assert pressed == ["enter"]

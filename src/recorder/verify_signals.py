@@ -675,6 +675,13 @@ def capture_replay_after_signals(
                 want_combo=need_combo,
             )
         )
+    # Under an open ComboLBox, UIA ValuePattern reflects the hovered item, not the
+    # committed value (same reason the recorder strips it). Treat as not committed.
+    if need_combo and cursor is not None:
+        live_win = window_at_point(int(cursor[0]), int(cursor[1]))
+        if getattr(live_win, "class_name", None) == _COMBOBOX_WINDOW_CLASS:
+            sample.pop("combo_value", None)
+            sample.pop("combo_name", None)
     return sample
 
 
@@ -2500,6 +2507,7 @@ def _set_combo_value_impl(
     cursor_xy: tuple[int, int],
     value: str,
     list_item_name: str | None = None,
+    select_only: bool = False,
 ) -> bool:
     """ElementFromPoint + parent/focus walk, then ValuePattern.SetValue / Select."""
     if os.name != "nt":
@@ -2566,6 +2574,11 @@ def _set_combo_value_impl(
             if hr == _S_OK and walker_ptr:
                 walker = walker_ptr
 
+        if select_only:
+            return bool(
+                list_item_name
+                and _select_list_item_by_name(point_element, walker, str(list_item_name))
+            )
         if _apply_combo_value_set(point_element, walker, focused, value):
             return True
         if list_item_name:
@@ -2592,6 +2605,7 @@ def set_combo_value(
     cursor_xy: tuple[int, int] | None = None,
     value: str | None = None,
     list_item_name: str | None = None,
+    select_only: bool = False,
 ) -> bool:
     """Set the owning ComboBox ValuePattern value (Select fallback).
 
@@ -2617,6 +2631,7 @@ def set_combo_value(
             cursor_xy=point,
             value=str(value),
             list_item_name=list_item_name,
+            select_only=select_only,
             timeout_s=2.5,
         )
     except Exception:
@@ -2685,6 +2700,17 @@ def read_scroll_sample(
     except Exception:
         return {}
     return result if isinstance(result, dict) else {}
+
+
+def combo_popup_open_at(point: tuple[int, int] | None) -> bool | None:
+    """True when the window under ``point`` is still the ComboLBox popup."""
+    if point is None:
+        return None
+    try:
+        win = window_at_point(int(point[0]), int(point[1]))
+    except Exception:
+        return None
+    return getattr(win, "class_name", None) == _COMBOBOX_WINDOW_CLASS
 
 
 def read_combo_sample(

@@ -70,6 +70,7 @@ from src.common.settings import load_settings
 from src.recorder.verify_signals import (
     CLICK_KINDS,
     capture_replay_after_signals,
+    combo_popup_open_at,
     predicate_has_ready_assertions,
     predicate_has_signal_assertions,
     recorded_scroll_axis_targets,
@@ -2354,7 +2355,7 @@ class BrainModule:
 
             pin = last_combo_pin_xy()
             list_item_name = recorded.get("combo_list_item_name")
-            return bool(
+            _set_result = bool(
                 await asyncio.to_thread(
                     set_combo_value,
                     cursor_xy=pin,
@@ -2366,6 +2367,22 @@ class BrainModule:
                     ),
                 )
             )
+            # ValuePattern.SetValue only changes the text; a WinForms ComboLBox popup
+            # stays open and the app never sees a selection. Highlight the list item
+            # and press Enter so the popup commits the pick like a real click would.
+            if _set_result and combo_popup_open_at(pin):
+                await asyncio.to_thread(
+                    set_combo_value,
+                    cursor_xy=pin,
+                    value=value,
+                    list_item_name=value,
+                    select_only=True,
+                )
+                if combo_popup_open_at(pin):
+                    import pyautogui
+
+                    await asyncio.to_thread(pyautogui.press, "enter")
+            return _set_result
         except Exception as exc:
             self.manager.log_info(f"combo UIA set failed: {exc}")
             return False

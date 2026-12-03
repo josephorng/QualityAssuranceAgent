@@ -49,6 +49,7 @@ from src.recorder.verify_signals import (
     capture_slow_signals,
     capture_step_signals,
     identity_from_click_window,
+    latest_scroll_observation,
     note_committed_combo_from_signals,
     read_combo_sample,
     read_scroll_percents,
@@ -1050,6 +1051,8 @@ def _apply_next_before_to_debug(
             merged["point_window"] = existing["point_window"]
         if "scroll" not in merged and "scroll" in existing:
             merged["scroll"] = existing["scroll"]
+            if "scroll_source" not in merged and "scroll_source" in existing:
+                merged["scroll_source"] = existing["scroll_source"]
         if "combo_value" not in merged and "combo_value" in existing:
             merged["combo_value"] = existing["combo_value"]
         if "combo_name" not in merged and "combo_name" in existing:
@@ -1057,19 +1060,314 @@ def _apply_next_before_to_debug(
     debug["signals_after"] = merged
 
 
-def _scroll_pin_xy_for_event(event: RecordedEvent) -> tuple[int, int] | None:
-    """Press point for the same scrollbar (not release; thumb may leave the track)."""
-    if event.kind not in SCROLL_POSITION_KINDS:
-        return None
-    cursor = event.cursor_xy
+def _xy_pair(value: Any) -> tuple[int, int] | None:
     if (
-        isinstance(cursor, (list, tuple))
-        and len(cursor) >= 2
-        and cursor[0] is not None
-        and cursor[1] is not None
+        isinstance(value, (list, tuple))
+        and len(value) >= 2
+        and value[0] is not None
+        and value[1] is not None
     ):
-        return int(cursor[0]), int(cursor[1])
+        return int(value[0]), int(value[1])
     return None
+
+
+def _without_scroll_fields(signals: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Drop ``scroll`` so a later gesture's bar cannot become this step's after."""
+    if not isinstance(signals, dict):
+        return signals
+    if "scroll" not in signals and "scroll_source" not in signals:
+        return signals
+    out = dict(signals)
+    out.pop("scroll", None)
+    out.pop("scroll_source", None)
+    return out
+
+
+def _known_scroll_axes_for_event(event: Any) -> dict[str, float]:
+    """Axis keys sampled on the dragged bar (press EFP, else signals_before)."""
+    efp = getattr(event, "element_from_point", None)
+    if isinstance(efp, dict):
+        axes = _normalize_scroll_axes(efp.get("scroll"))
+        if axes:
+            return axes
+        # The press can land on a groove button ("Page left") with no scroll
+        # in the payload. Its scrollbar parent still names the axis; do not
+        # fall back to a stale ``signals_before`` from another bar.
+        axis = _efp_scroll_axis(efp)
+        if axis is not None:
+            return {axis: 0.0}
+    signals = getattr(event, "signals_before", None)
+    if isinstance(signals, dict):
+        return _normalize_scroll_axes(signals.get("scroll"))
+    return {}
+
+
+def _efp_scroll_axis(efp: dict[str, Any] | None) -> str | None:
+    """Axis of the scrollbar under a press EFP (parent Name, else bbox shape)."""
+    if not isinstance(efp, dict):
+        return None
+    parents = efp.get("parents")
+    if not isinstance(parents, list):
+        return None
+    for parent in parents:
+        if not isinstance(parent, dict):
+            continue
+        if str(parent.get("control_type") or "") != "scrollbar":
+            continue
+        name = str(parent.get("name") or "").casefold()
+        if "vertical" in name:
+            return "vertical"
+        if "horizontal" in name:
+            return "horizontal"
+        bbox = parent.get("bbox")
+        if isinstance(bbox, (list, tuple)) and len(bbox) >= 4:
+            try:
+                width, height = int(bbox[2]), int(bbox[3])
+            except (TypeError, ValueError):
+                continue
+            if width > 0 and height > 0:
+                return "vertical" if height >= width else "horizontal"
+    return None
+
+
+def _scrollbar_center_from_efp(
+    efp: dict[str, Any] | None,
+    axes: dict[str, float],
+) -> tuple[int, int] | None:
+    """Center of the press-time scrollbar bbox, preferring the known axis."""
+    if not isinstance(efp, dict):
+        return None
+    parents = efp.get("parents")
+    if not isinstance(parents, list):
+        return None
+    preferred: tuple[int, int] | None = None
+    fallback: tuple[int, int] | None = None
+    for parent in parents:
+        if not isinstance(parent, dict):
+            continue
+        if str(parent.get("control_type") or "") != "scrollbar":
+            continue
+        bbox = parent.get("bbox")
+        if not isinstance(bbox, (list, tuple)) or len(bbox) < 4:
+            continue
+        x, y, width, height = (
+            int(bbox[0]),
+            int(bbox[1]),
+            int(bbox[2]),
+            int(bbox[3]),
+        )
+        if width <= 0 or height <= 0:
+            continue
+        center = (x + width // 2, y + height // 2)
+        name = str(parent.get("name") or "").casefold()
+        if "vertical" in axes and "vertical" in name:
+            return center
+        if "horizontal" in axes and "horizontal" in name:
+            return center
+        if preferred is None and (
+            ("vertical" in axes and height >= width)
+            or ("horizontal" in axes and width > height)
+        ):
+            preferred = center
+        if fallback is None:
+            fallback = center
+    return preferred or fallback
+
+
+def _event_targets_scrollbar(event: Any) -> bool:
+    """True when press ElementFromPoint landed on a scrollbar or its thumb."""
+    efp = getattr(event, "element_from_point", None)
+    if not isinstance(efp, dict):
+        return False
+    if str(efp.get("control_type") or "") in {"thumb", "scrollbar"}:
+        return True
+    parents = efp.get("parents")
+    if not isinstance(parents, list):
+        return False
+    return any(
+        isinstance(parent, dict) and str(parent.get("control_type") or "") == "scrollbar"
+        for parent in parents
+    )
+
+
+def _needs_scroll_reread(event: Any) -> bool:
+    """Drag/wheel, or a click whose press hit the bar (track jump)."""
+    kind = getattr(event, "kind", None)
+    if kind in SCROLL_POSITION_KINDS:
+        return True
+    return kind in CLICK_KINDS and _event_targets_scrollbar(event)
+
+
+def _scroll_reread_points(event: Any) -> list[tuple[int, int]]:
+    """Points that can still hit the dragged bar after the thumb moves.
+
+    Press first (release often leaves the track). Then release, where the
+    thumb rests on a completed drag. Then the press-time bar center, for a
+    groove hit when neither endpoint is on the thumb.
+    """
+    if not _needs_scroll_reread(event):
+        return []
+    points: list[tuple[int, int]] = []
+    press = _xy_pair(getattr(event, "cursor_xy", None))
+    if press is not None:
+        points.append(press)
+    release = _xy_pair(getattr(event, "end_xy", None))
+    if release is not None and release not in points:
+        points.append(release)
+    center = _scrollbar_center_from_efp(
+        getattr(event, "element_from_point", None)
+        if isinstance(getattr(event, "element_from_point", None), dict)
+        else None,
+        _known_scroll_axes_for_event(event),
+    )
+    if center is not None and center not in points:
+        points.append(center)
+    return points
+
+
+def _signals_scroll_matches_event(
+    signals: dict[str, Any] | None,
+    event: Any,
+) -> bool:
+    """True when ``signals`` carries scroll on the bar this gesture dragged."""
+    have = _normalize_scroll_axes(
+        signals.get("scroll") if isinstance(signals, dict) else None
+    )
+    if not have:
+        return False
+    known = _known_scroll_axes_for_event(event)
+    if not known:
+        return True
+    return bool(set(known) & set(have))
+
+
+def _event_press_epoch(event: Any) -> float | None:
+    """Wall-clock press time of ``event`` (its ``timestamp_utc``)."""
+    raw = getattr(event, "timestamp_utc", None)
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        from datetime import datetime
+
+        return datetime.fromisoformat(raw).timestamp()
+    except ValueError:
+        return None
+
+
+def _efp_known_scroll_axes(event: Any) -> set[str]:
+    """Axes named by the press ElementFromPoint itself (not the settle cache)."""
+    efp = getattr(event, "element_from_point", None)
+    if not isinstance(efp, dict):
+        return set()
+    axes = _normalize_scroll_axes(efp.get("scroll"))
+    if axes:
+        return set(axes)
+    axis = _efp_scroll_axis(efp)
+    return {axis} if axis else set()
+
+
+_SCROLL_REREAD_MAX_UIA_POINTS = 2
+
+
+def _reread_event_scroll(
+    event: Any,
+    *,
+    allow_uia: bool = True,
+    next_event: Any = None,
+    not_after: float | None = None,
+) -> tuple[dict[str, Any], tuple[int, int] | None]:
+    """Read this gesture's bar. Skip samples that only name another axis.
+
+    Completed reads near the press/release points come first: they cost no
+    UIA call, and the shared UIA queue can be backlogged for seconds. Only
+    then ask UIA again (``allow_uia``), for at most two points.
+
+    With ``next_event`` (a later recorded gesture), only reads from before its
+    press count, and no live UIA call is made: the bar may already have moved.
+    If no such read exists, the next gesture's press-time scroll on the same
+    axis is this gesture's end value.
+
+    Returns ``(sample, point)``. An empty sample means keep any scroll the
+    step already stored, rather than a later gesture's bar.
+    """
+    points = _scroll_reread_points(event)
+    next_press = _event_press_epoch(next_event) if next_event is not None else None
+    if next_press is not None:
+        not_after = next_press if not_after is None else min(not_after, next_press)
+    if not_after is not None:
+        allow_uia = False
+    observed = latest_scroll_observation(
+        points,
+        not_before=_event_press_epoch(event),
+        not_after=not_after,
+        axes=_efp_known_scroll_axes(event) or None,
+    )
+    if observed is None and not_after is not None:
+        next_efp = getattr(next_event, "element_from_point", None)
+        next_axes = _normalize_scroll_axes(
+            next_efp.get("scroll") if isinstance(next_efp, dict) else None
+        )
+        wanted = _efp_known_scroll_axes(event)
+        if next_axes and (not wanted or wanted & set(next_axes)):
+            next_source = next_efp.get("scroll_source")
+            observed = (
+                {a: v for a, v in next_axes.items() if not wanted or a in wanted},
+                next_source if isinstance(next_source, str) else None,
+                None,
+                None,
+            )
+    if observed is not None:
+        obs_axes, obs_source, obs_xy, _obs_target = observed
+        sample: dict[str, Any] = {"scroll": obs_axes}
+        if obs_source:
+            sample["scroll_source"] = obs_source
+        return sample, obs_xy
+    if not allow_uia:
+        return {}, None
+    points = points[:_SCROLL_REREAD_MAX_UIA_POINTS]
+    for point in points:
+        try:
+            sample = read_scroll_sample(cursor_xy=point)
+        except Exception:
+            sample = {}
+        if not isinstance(sample, dict):
+            sample = {}
+        axes = _normalize_scroll_axes(sample.get("scroll"))
+        # Only the press target itself says which bar was dragged; the settle
+        # cache's axis can belong to whatever the pointer hovered earlier.
+        efp_axes = _efp_known_scroll_axes(event)
+        accepted = bool(axes) and not (efp_axes and not (efp_axes & set(axes)))
+        if not accepted:
+            continue
+        return sample, point
+    return {}, None
+
+
+def _replace_scroll_from_reread(
+    signals: dict[str, Any] | None,
+    event: Any,
+    *,
+    allow_uia: bool = True,
+    next_event: Any = None,
+    not_after: float | None = None,
+) -> dict[str, Any] | None:
+    """Attach a same-bar reread. ``signals`` should already lack foreign scroll."""
+    sample, point = _reread_event_scroll(
+        event, allow_uia=allow_uia, next_event=next_event, not_after=not_after
+    )
+    source = sample.get("scroll_source") if isinstance(sample, dict) else None
+    merged = _merge_scroll_into_signals(
+        signals,
+        sample.get("scroll") if isinstance(sample, dict) else None,
+        scroll_source=str(source) if isinstance(source, str) else None,
+    )
+    if (
+        point is not None
+        and isinstance(merged, dict)
+        and "scroll" in merged
+    ):
+        merged = _canonicalize_signals_scroll(merged, cursor_xy=point) or merged
+    return merged
 
 
 def _click_pin_xy_for_event(event: RecordedEvent) -> tuple[int, int] | None:
@@ -1327,6 +1625,13 @@ class RecordingSession:
         self._start_signals: dict[str, Any] | None = None
         self._slow_signal_mono: float = 0.0
         self._left_press_signals: dict[int, dict[str, Any] | None] = {}
+        # Wall time of each left press, so a step's after-read can be bounded by
+        # the next press even before that next step is recorded.
+        self._left_press_walls: list[float] = []
+        # Wall time of each left release. A scroll read taken before the previous
+        # release may predate that gesture's drag, so it is no "before" for the
+        # next press.
+        self._left_release_walls: list[float] = []
         self._right_press_signals: dict[int, dict[str, Any] | None] = {}
         self._pending_signals_before: dict[str, Any] | None = None
         self._pending_right_signals_before: dict[str, Any] | None = None
@@ -1518,6 +1823,8 @@ class RecordingSession:
             self._settle_windows_ready.clear()
             self._slow_signal_mono = 0.0
             self._left_press_signals = {}
+            self._left_press_walls = []
+            self._left_release_walls = []
             self._right_press_signals = {}
             self._pending_signals_before = None
             self._pending_right_signals_before = None
@@ -1763,6 +2070,8 @@ class RecordingSession:
 
         with self._lock:
             events = list(self._events)
+        if run_dir is not None and events:
+            self._chain_missing_scroll_before(run_dir, events)
 
         if run_dir is None or run_id is None or started_at is None:
             with self._lock:
@@ -2803,6 +3112,40 @@ class RecordingSession:
             return None
         return dict(cached)
 
+    def _next_recorded_event(self, event_index: Any) -> Any:
+        """The next recorded gesture after ``event_index``, if it exists yet."""
+        if not isinstance(event_index, int):
+            return None
+        with self._lock:
+            later = [
+                ev
+                for ev in self._events
+                if isinstance(ev.index, int) and ev.index > event_index
+            ]
+        return min(later, key=lambda ev: ev.index) if later else None
+
+    def _after_read_limits(self, event: Any, event_index: Any) -> dict[str, Any]:
+        """Keyword limits for an after-read: nothing from the next gesture on.
+
+        The next step may not be recorded yet, so also bound by the wall time
+        of the next left press.
+        """
+        limits: dict[str, Any] = {
+            "next_event": self._next_recorded_event(event_index)
+        }
+        press = _event_press_epoch(event)
+        if press is not None:
+            with self._lock:
+                walls = sorted(self._left_press_walls)
+            # The hook can run a few hundred ms after the event's own
+            # timestamp, so find this step's own press by proximity, then take
+            # the press after it.
+            if walls:
+                own = min(range(len(walls)), key=lambda i: abs(walls[i] - press))
+                if abs(walls[own] - press) < 5.0 and own + 1 < len(walls):
+                    limits["not_after"] = walls[own + 1]
+        return limits
+
     def _claim_after_owner(self, event_index: int) -> None:
         """This event's after-cache is the 0.25s sample until a later gesture seals it.
 
@@ -2815,6 +3158,97 @@ class RecordingSession:
             owner = self._after_owner_index
             if owner is None or owner == event_index:
                 self._after_owner_index = event_index
+
+    def _fill_missing_last_scroll_after(self, run_dir: Path, last: Any) -> None:
+        """Read the last scrollbar gesture's end value live when it has none.
+
+        Nothing follows the last gesture, so a live read now is its end state.
+        """
+        if not _needs_scroll_reread(last) or not isinstance(last.index, int):
+            return
+        path = event_json_path(run_dir, last.index)
+        raw = read_json(path, None)
+        debug = raw.get("window_snapshot_debug") if isinstance(raw, dict) else None
+        if not isinstance(debug, dict):
+            return
+        debug = hydrate_window_snapshot_debug(run_dir, last.index, debug) or debug
+        existing = debug.get("signals_after")
+        existing = existing if isinstance(existing, dict) else {}
+        if _normalize_scroll_axes(existing.get("scroll")):
+            return
+        merged = _replace_scroll_from_reread(_without_scroll_fields(existing), last)
+        if not isinstance(merged, dict) or not _normalize_scroll_axes(merged.get("scroll")):
+            return
+        with self._event_json_lock():
+            raw = read_json(path, None)
+            if not isinstance(raw, dict) or not isinstance(
+                raw.get("window_snapshot_debug"), dict
+            ):
+                return
+            raw["window_snapshot_debug"] = {**debug, "signals_after": merged}
+            write_event_json(run_dir, raw)
+
+    def _chain_missing_scroll_before(self, run_dir: Path, events: list[Any]) -> None:
+        """Start a bar gesture from the previous gesture's end value.
+
+        A press can land while the UIA queue is backed up, so no read of the bar
+        exists at that time. When the immediately preceding step was a gesture
+        on the same axis, nothing else moved the bar, so its end value is this
+        step's start value.
+        """
+        ordered = sorted(
+            (ev for ev in events if isinstance(getattr(ev, "index", None), int)),
+            key=lambda ev: int(ev.index),
+        )
+        prev_after: dict[str, float] = {}
+        prev_source: str | None = None
+        prev_kind: str | None = None
+        for event in ordered:
+            path = event_json_path(run_dir, int(event.index))
+            raw = read_json(path, None)
+            debug = raw.get("window_snapshot_debug") if isinstance(raw, dict) else None
+            if not isinstance(debug, dict):
+                prev_after, prev_source, prev_kind = {}, None, None
+                continue
+            debug = hydrate_window_snapshot_debug(run_dir, int(event.index), debug) or debug
+            before = debug.get("signals_before")
+            before = before if isinstance(before, dict) else {}
+            after = debug.get("signals_after")
+            after = after if isinstance(after, dict) else {}
+            before_axes = _normalize_scroll_axes(before.get("scroll"))
+            after_axes = _normalize_scroll_axes(after.get("scroll"))
+            if (
+                _needs_scroll_reread(event)
+                and after_axes
+                and prev_kind in {"drag", "click"}
+                and not any(axis in before_axes for axis in after_axes)
+            ):
+                chained = {
+                    axis: prev_after[axis] for axis in after_axes if axis in prev_after
+                }
+                if chained:
+                    merged = _merge_scroll_into_signals(
+                        _without_scroll_fields(before),
+                        chained,
+                        scroll_source=prev_source,
+                    )
+                    with self._event_json_lock():
+                        raw = read_json(path, None)
+                        if isinstance(raw, dict) and isinstance(
+                            raw.get("window_snapshot_debug"), dict
+                        ):
+                            raw["window_snapshot_debug"] = {
+                                **debug,
+                                "signals_before": merged,
+                            }
+                            write_event_json(run_dir, raw)
+            prev_after = after_axes
+            prev_source = (
+                after.get("scroll_source")
+                if isinstance(after.get("scroll_source"), str)
+                else None
+            )
+            prev_kind = event.kind if _needs_scroll_reread(event) else None
 
     def _seal_last_event_after_on_stop(self) -> None:
         """Replace the last event's 0.25s after-cache with a stop-time snapshot.
@@ -2832,6 +3266,11 @@ class RecordingSession:
             owner = self._after_owner_index
             run_dir = self._run_dir
             events = list(self._events)
+        if owner is None and run_dir is not None and events:
+            # A press after the last gesture (the Stop click) already sealed its
+            # after-cache from reads that had completed, with no UIA call on the
+            # press path. If none had, the scroll end value is still missing.
+            self._fill_missing_last_scroll_after(run_dir, events[-1])
         if owner is None or run_dir is None:
             return
         windows: tuple[WindowInfo, ...] | None = None
@@ -2845,24 +3284,13 @@ class RecordingSession:
         except Exception:
             signals = None
         owner_event = next((ev for ev in events if ev.index == owner), None)
-        pin_xy = (
-            _scroll_pin_xy_for_event(owner_event) if owner_event is not None else None
-        )
-        if pin_xy is not None:
-            try:
-                sample = read_scroll_sample(cursor_xy=pin_xy)
-            except Exception:
-                sample = {}
-            scroll = sample.get("scroll") if isinstance(sample, dict) else None
-            source = (
-                sample.get("scroll_source") if isinstance(sample, dict) else None
+        if owner_event is not None and _needs_scroll_reread(owner_event):
+            # Stop's fast sample has no scroll. Reread the dragged bar (press,
+            # then release, then the bar center). Do not keep another axis.
+            signals = _replace_scroll_from_reread(
+                _without_scroll_fields(signals),
+                owner_event,
             )
-            signals = _merge_scroll_into_signals(
-                signals,
-                scroll,
-                scroll_source=str(source) if isinstance(source, str) else None,
-            )
-            signals = _canonicalize_signals_scroll(signals, cursor_xy=pin_xy)
         click_pin = (
             _click_pin_xy_for_event(owner_event) if owner_event is not None else None
         )
@@ -2906,30 +3334,21 @@ class RecordingSession:
         seal_signals = dict(signals) if signals else None
         if owner is not None:
             owner_event = next((ev for ev in events if ev.index == owner), None)
-            pin_xy = (
-                _scroll_pin_xy_for_event(owner_event)
-                if owner_event is not None
-                else None
-            )
-            if pin_xy is not None:
-                try:
-                    sample = read_scroll_sample(cursor_xy=pin_xy)
-                except Exception:
-                    sample = {}
-                scroll = sample.get("scroll") if isinstance(sample, dict) else None
-                source = (
-                    sample.get("scroll_source") if isinstance(sample, dict) else None
+            if owner_event is not None and _needs_scroll_reread(owner_event):
+                # The settle cache may already be the next bar under the
+                # pointer. Drop that scroll and take this drag's bar from reads
+                # that already completed. No UIA call here: this runs on the
+                # press path, and a timed-out call would stall the next press.
+                seal_signals = _replace_scroll_from_reread(
+                    _without_scroll_fields(seal_signals),
+                    owner_event,
+                    allow_uia=False,
                 )
-                seal_signals = _merge_scroll_into_signals(
-                    seal_signals,
-                    scroll,
-                    scroll_source=(
-                        str(source) if isinstance(source, str) else None
-                    ),
-                )
-                seal_signals = _canonicalize_signals_scroll(
-                    seal_signals, cursor_xy=pin_xy
-                )
+            elif owner_event is not None and owner_event.kind in CLICK_KINDS:
+                # The next gesture's scroll was read under the next pointer, so
+                # it can be another window's bar (a dialog the click opened).
+                # Keep this click's own settled scroll instead.
+                seal_signals = _without_scroll_fields(seal_signals)
             click_pin = (
                 _click_pin_xy_for_event(owner_event)
                 if owner_event is not None
@@ -3083,6 +3502,7 @@ class RecordingSession:
         with self._lock:
             self._left_press_seq += 1
             seq = self._left_press_seq
+            self._left_press_walls.append(time.time())
             self._pending_screenshot = None
             self._pending_windows_before = windows_before or None
             self._pending_click_window = click_window
@@ -3103,6 +3523,7 @@ class RecordingSession:
                 action="pending_left_press",
                 cursor_xy=(x, y),
                 press_seq=seq,
+                action_monotonic=time.monotonic(),
                 text_event_index=text_event_index,
                 flush_meta=text_meta,
                 settle_frame=settle_frame,
@@ -5391,6 +5812,156 @@ class RecordingSession:
             )
         return payload if isinstance(payload, dict) else None
 
+    def _latch_press_scroll_before(
+        self,
+        job: _DeferredCaptureJob,
+        efp: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        """Read the pressed scrollbar's value when idle EFP did not latch one.
+
+        The idle probe can miss a fast press (debounce) or land on a groove
+        button, and the settle cache then holds another bar's value. A before
+        on the wrong axis shares no axis with the after-sample, so no scroll
+        assertion is stored. Read the press pin now and replace that stale value.
+        """
+        if job.press_seq is None or job.cursor_xy is None:
+            return efp
+        from src.recorder.uia_probe import efp_payload_looks_like_scrollbar
+
+        looks_scrollbar = isinstance(efp, dict) and efp_payload_looks_like_scrollbar(efp)
+        # A press whose ElementFromPoint timed out has no name/type at all. The
+        # settle cache's scroll then belongs to whatever was hovered earlier.
+        unknown_target = not looks_scrollbar and not (
+            isinstance(efp, dict)
+            and any(
+                efp.get(key)
+                for key in ("name", "value", "control_type", "parents")
+            )
+        )
+        if not looks_scrollbar and not unknown_target:
+            return efp
+        axis = _efp_scroll_axis(efp)
+        with self._lock:
+            held = self._left_press_signals.get(job.press_seq)
+        have = _normalize_scroll_axes(
+            held.get("scroll") if isinstance(held, dict) else None
+        )
+        efp_have = _normalize_scroll_axes(efp.get("scroll")) if isinstance(efp, dict) else {}
+        efp_matches = bool(efp_have) and (axis is None or axis in efp_have)
+        held_matches = bool(have) and looks_scrollbar and (axis is None or axis in have)
+        pin = (int(job.cursor_xy[0]), int(job.cursor_xy[1]))
+        # Reads that completed before the press cost no UIA call. The press
+        # worker can run many seconds late, so bound by the press time.
+        press_wall = (
+            time.time() - (time.monotonic() - job.action_monotonic)
+            if job.action_monotonic is not None
+            else None
+        )
+        # A read taken before the previous release may predate that gesture's
+        # drag (the bar has moved since), so only newer reads can be a before.
+        prior_release: float | None = None
+        if press_wall is not None:
+            with self._lock:
+                recent_releases = [
+                    w
+                    for w in self._left_release_walls
+                    if press_wall - 30.0 < w < press_wall
+                ]
+            prior_release = max(recent_releases) if recent_releases else None
+        observed = latest_scroll_observation(
+            [pin],
+            not_before=(
+                prior_release
+                if prior_release is not None
+                else (press_wall - 30.0) if press_wall is not None else None
+            ),
+            # A read that completes after the mouse-down may have sampled the
+            # thumb mid-drag (the UIA queue delays when a read really runs).
+            not_after=press_wall,
+            axes={axis} if axis else None,
+        )
+        if observed is None and (efp_matches or held_matches) and prior_release is None:
+            # The press payload / settle cache already names this bar, and no
+            # completed read is newer. After a recent gesture they may predate it.
+            return efp
+        if observed is not None:
+            # The idle EFP payload and settle cache can predate the previous
+            # drag of this bar. Every read records an observation, so the
+            # newest one near the press is at least as new as either.
+            sample = {"scroll": observed[0]}
+            if observed[1]:
+                sample["scroll_source"] = observed[1]
+        elif looks_scrollbar:
+            try:
+                sample = read_scroll_sample(cursor_xy=pin)
+            except Exception:
+                sample = {}
+        else:
+            sample = {}
+        axes = _normalize_scroll_axes(
+            sample.get("scroll") if isinstance(sample, dict) else None
+        )
+        usable = bool(axes) and (axis is None or axis in axes)
+        if not looks_scrollbar and not usable:
+            return efp
+        source = sample.get("scroll_source") if isinstance(sample, dict) else None
+        with self._lock:
+            signals = dict(self._left_press_signals.get(job.press_seq) or {})
+            # A held value on another axis is stale; drop it either way.
+            signals = _without_scroll_fields(signals) or {}
+            if usable:
+                signals = (
+                    _merge_scroll_into_signals(
+                        signals,
+                        axes,
+                        scroll_source=str(source) if isinstance(source, str) else None,
+                    )
+                    or signals
+                )
+            self._left_press_signals[job.press_seq] = signals
+            if self._left_press_seq == job.press_seq:
+                self._pending_signals_before = signals
+        if not usable:
+            return efp
+        target = observed[3] if observed is not None else None
+        from src.recorder.uia_probe import efp_scrollbar_parent_bbox_xywh
+
+        bar_bbox = (
+            efp_scrollbar_parent_bbox_xywh(target) if isinstance(target, dict) else None
+        )
+        # The read may have been taken elsewhere along the bar (or on another
+        # bar); only adopt its target when the press is inside that bar.
+        fill_target = (
+            unknown_target
+            and bar_bbox is not None
+            and bar_bbox[0] <= pin[0] <= bar_bbox[0] + bar_bbox[2]
+            and bar_bbox[1] <= pin[1] <= bar_bbox[1] + bar_bbox[3]
+        )
+        if not isinstance(efp, dict) and not fill_target:
+            return efp
+        out = dict(efp) if isinstance(efp, dict) else {}
+        out["scroll"] = axes
+        if isinstance(source, str) and source.strip():
+            out["scroll_source"] = source.strip()
+        if fill_target:
+            # The press EFP timed out, but a completed read near the press
+            # already found the scrollbar part. Use it as the press target so
+            # the step is still a UIA scrollbar drag, not a pixel offset.
+            leaf_bbox = target.get("bbox")
+            on_leaf = (
+                isinstance(leaf_bbox, (list, tuple))
+                and len(leaf_bbox) >= 4
+                and int(leaf_bbox[0]) <= pin[0] <= int(leaf_bbox[0]) + int(leaf_bbox[2])
+                and int(leaf_bbox[1]) <= pin[1] <= int(leaf_bbox[1]) + int(leaf_bbox[3])
+            )
+            for key in ("name", "value", "control_type", "parents"):
+                if target.get(key):
+                    out[key] = target[key]
+            # The hub gate needs a leaf bbox. A groove press is not on the
+            # thumb the read found, so fall back to the bar it sits in.
+            out["bbox"] = list(leaf_bbox) if on_leaf else list(bar_bbox)
+        return out
+
     def _worker_pending_left_press(self, job: _DeferredCaptureJob) -> None:
         if job.press_seq is None or job.cursor_xy is None:
             self._unpin_settle_frame(job.settle_frame)
@@ -5421,6 +5992,7 @@ class RecordingSession:
             cursor_xy=job.cursor_xy,
             uia_snapshot=None,
         )
+        efp = self._latch_press_scroll_before(job, efp)
 
         # Typing OCR/after no longer live-grabs on press; flush adopts the next
         # before (same monitor) or the typing-monitor settle cache (cross-mon).
@@ -6363,6 +6935,16 @@ class RecordingSession:
                         strip_combo_if_combolbox(signals_after) or signals_after
                     )
                     note_committed_combo_from_signals(signals_after)
+            if _needs_scroll_reread(item) and not _signals_scroll_matches_event(
+                signals_after, item
+            ):
+                signals_after = _replace_scroll_from_reread(
+                    _without_scroll_fields(
+                        signals_after if isinstance(signals_after, dict) else {}
+                    ),
+                    item,
+                    **self._after_read_limits(item, item.event_index),
+                ) or signals_after
         else:
             self._sleep_remaining_window_settle(item)
             windows_after = []
@@ -6376,64 +6958,38 @@ class RecordingSession:
                     )
             uia_reader, uia_timed_out = self._uia_reader_or_timeout()
             try:
-                # Drag/scroll: pin the press point so after ScrollPercent is the
-                # same scrollbar as before. Release may leave the track (arrow /
-                # content) and ElementFromPoint would miss or hit another bar.
+                # Drag/scroll: read the press point first. A matching axis is
+                # canonicalized there. A miss, timeout, or other bar is reread
+                # at release and at the press-time bar center.
                 signal_xy = item.cursor_xy
                 signals_after = capture_step_signals(
                     cursor_xy=signal_xy,
                     kind=item.kind,
                     uia_reader=uia_reader,
                 )
-                if item.kind in SCROLL_POSITION_KINDS:
-                    signals_after = _canonicalize_signals_scroll(
-                        signals_after, cursor_xy=signal_xy
-                    ) or signals_after
             except Exception:
                 signals_after = {}
             # Keep the window enum + fast signals even when UIA stalls; only
             # the UIA fields are missing (timed-out reader returned {}).
             uia_after_timed_out = bool(uia_timed_out["value"])
-            # Window-step UIA shares a 1.0s cut; when it times out (or scroll is
-            # missing), retry the short pin→parent scroll walk on its own budget
-            # so drag instructions can still use ScrollPercent / 值N.
-            if item.kind in SCROLL_POSITION_KINDS and (
-                uia_after_timed_out
-                or not isinstance(signals_after, dict)
-                or "scroll" not in signals_after
-            ):
-                pin_xy = (
-                    (int(item.cursor_xy[0]), int(item.cursor_xy[1]))
-                    if (
-                        isinstance(item.cursor_xy, (list, tuple))
-                        and len(item.cursor_xy) >= 2
-                        and item.cursor_xy[0] is not None
-                        and item.cursor_xy[1] is not None
-                    )
-                    else None
-                )
-                if pin_xy is not None:
-                    try:
-                        sample = read_scroll_sample(cursor_xy=pin_xy)
-                    except Exception:
-                        sample = {}
-                    scroll = (
-                        sample.get("scroll") if isinstance(sample, dict) else None
-                    )
-                    source = (
-                        sample.get("scroll_source")
-                        if isinstance(sample, dict)
-                        else None
-                    )
-                    signals_after = _merge_scroll_into_signals(
-                        signals_after if isinstance(signals_after, dict) else {},
-                        scroll,
-                        scroll_source=(
-                            str(source) if isinstance(source, str) else None
-                        ),
-                    )
+            if _needs_scroll_reread(item):
+                same_bar = _signals_scroll_matches_event(signals_after, item)
+                if same_bar and not uia_after_timed_out:
                     signals_after = _canonicalize_signals_scroll(
-                        signals_after, cursor_xy=pin_xy
+                        signals_after, cursor_xy=signal_xy
+                    ) or signals_after
+                else:
+                    # Window-step UIA shares a 1.0s cut. Retry on its own
+                    # budget so drag instructions can still use ScrollPercent
+                    # / 值N from the bar that was dragged.
+                    signals_after = _replace_scroll_from_reread(
+                        _without_scroll_fields(
+                            signals_after
+                            if isinstance(signals_after, dict)
+                            else {}
+                        ),
+                        item,
+                        **self._after_read_limits(item, item.event_index),
                     ) or signals_after
         change: dict[str, Any] | None = None
         title: str | None = None
@@ -6641,7 +7197,34 @@ class RecordingSession:
         with self._event_json_lock():
             with self._lock:
                 seal = self._after_seals.pop(event_index, None)
+                sealed_event = next(
+                    (ev for ev in self._events if ev.index == event_index), None
+                )
             if seal is not None and isinstance(debug, dict):
+                if sealed_event is None:
+                    raw_event = read_json(path, None)
+                    if isinstance(raw_event, dict):
+                        try:
+                            sealed_event = RecordedEvent.from_dict(raw_event)
+                        except Exception:
+                            sealed_event = None
+                if sealed_event is not None and _needs_scroll_reread(sealed_event):
+                    # The seal can land before the event existed, when the
+                    # hook could not tell a scrollbar drag. Its scroll is the
+                    # next gesture's settle value; keep this step's own.
+                    seal = (
+                        seal[0],
+                        _replace_scroll_from_reread(
+                            _without_scroll_fields(seal[1]),
+                            sealed_event,
+                            allow_uia=False,
+                            **self._after_read_limits(sealed_event, event_index),
+                        ),
+                    )
+                elif sealed_event is not None and sealed_event.kind in CLICK_KINDS:
+                    # Same rule as at seal time: the next gesture's scroll is
+                    # not this click's after.
+                    seal = (seal[0], _without_scroll_fields(seal[1]))
                 _apply_next_before_to_debug(debug, seal[0], seal[1])
             raw = read_json(path, None)
             if not isinstance(raw, dict):
@@ -6823,6 +7406,8 @@ class RecordingSession:
             dragging = self._left_press_dragging
             self._left_button_down = False
             self._last_move_xy = (ix, iy)
+            if pending_coords is not None:
+                self._left_release_walls.append(time.time())
         if pending_coords is None:
             return
         sx, sy, button = pending_coords

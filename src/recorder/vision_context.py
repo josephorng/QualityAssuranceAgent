@@ -4102,6 +4102,11 @@ def _press_scrollbar_screen_xyxy_from_efp(
     ):
         return None
     parent = efp_scrollbar_parent_bbox_xywh(efp)
+    if parent is None and str(efp.get("control_type") or "").strip() == "scrollbar":
+        # Groove press: the leaf is the ScrollBar and its bbox is the track.
+        from src.recorder.uia_probe import efp_payload_screen_bbox_xywh
+
+        parent = efp_payload_screen_bbox_xywh(efp)
     if parent is None:
         return None
     sx, sy, sw, sh = (int(v) for v in parent[:4])
@@ -5181,6 +5186,29 @@ def _efp_peer_detection_from_payload(
                     text=None,
                     source="uia_efp",
                 )
+        # The leaf itself is the ScrollBar (groove press): its bbox is the
+        # track, so a missed YOLO/FindAll scrollbar cannot drop the step to
+        # YOLO+OCR.
+        if control_type == "scrollbar":
+            from src.recorder.uia_probe import efp_payload_screen_bbox_xywh
+
+            leaf_box = efp_payload_screen_bbox_xywh(element_from_point)
+            if leaf_box is not None:
+                local_leaf = (
+                    int(leaf_box[0]) - origin_x,
+                    int(leaf_box[1]) - origin_y,
+                    int(leaf_box[2]),
+                    int(leaf_box[3]),
+                )
+                if point_in_rect_xywh(int(local_x), int(local_y), local_leaf):
+                    if isinstance(timing_out, dict):
+                        timing_out["efp_peer_bbox_source"] = "scrollbar_leaf"
+                    return _detection_from_bbox(
+                        local_leaf,
+                        YOLO_CLASS_SCROLLBAR,
+                        text=None,
+                        source="uia_efp",
+                    )
         # No usable parent track: promote the tightest covering YOLO/FindAll
         # scrollbar so vision_path stays UIA (never invent a lone thumb track).
         covering: UiDetection | None = None
@@ -5509,10 +5537,15 @@ def build_vision_context_at_point(
             element_from_point=efp_payload,
             uia_primary_text=uia_text,
             yolo_primary_text=yolo_text,
-        ) or _maybe_demote_uia_path_for_non_uia_primary(
-            vision_timing=vision_timing,
-            uia_primary=uia_probe[0] if uia_probe else None,
-            detections=all_detections,
+        ) or (
+            # A release snapped onto the press bar is owned by that bar, not
+            # by the OCR text nearest to the off-track pointer.
+            vision_timing.get("efp_peer_bbox_source") != "forced_press_scrollbar"
+            and _maybe_demote_uia_path_for_non_uia_primary(
+                vision_timing=vision_timing,
+                uia_primary=uia_probe[0] if uia_probe else None,
+                detections=all_detections,
+            )
         ):
             all_detections = list(fallback_for_demote)
             vision_timing.pop("yolo_ocr_fallback_detections", None)

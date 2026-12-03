@@ -2826,6 +2826,758 @@ def test_apply_next_before_preserves_scroll_when_seal_lacks_it() -> None:
     assert debug["signals_after"]["foreground"]["title"] == "new"
 
 
+def test_reread_event_scroll_skips_other_axis_and_uses_release(monkeypatch) -> None:
+    """Press on the empty groove must not keep the other bar's axis."""
+    from src.recorder.capture import _reread_event_scroll
+    from src.recorder.models import RecordedEvent
+
+    event = RecordedEvent(
+        index=1,
+        timestamp_utc="t",
+        kind="drag",
+        cursor_xy=(1746, 153),
+        end_xy=(1746, 267),
+        element_from_point={
+            "scroll": {"vertical": 0.0},
+            "parents": [
+                {
+                    "control_type": "scrollbar",
+                    "name": "Vertical scrollbar",
+                    "bbox": [1736, 90, 17, 314],
+                }
+            ],
+        },
+    )
+    seen: list[tuple[int, int]] = []
+
+    def _read(*, cursor_xy):
+        point = (int(cursor_xy[0]), int(cursor_xy[1]))
+        seen.append(point)
+        if point == (1746, 153):
+            return {
+                "scroll": {"horizontal": 0.0},
+                "scroll_source": "value_pattern",
+            }
+        if point == (1746, 267):
+            return {
+                "scroll": {"vertical": 56.0},
+                "scroll_source": "scroll_pattern",
+            }
+        return {}
+
+    monkeypatch.setattr("src.recorder.capture.read_scroll_sample", _read)
+    sample, point = _reread_event_scroll(event)
+    assert sample["scroll"] == {"vertical": 56.0}
+    assert sample["scroll_source"] == "scroll_pattern"
+    assert point == (1746, 267)
+    assert seen == [(1746, 153), (1746, 267)]
+
+
+def test_press_on_groove_button_latches_pressed_bar_scroll(tmp_path, monkeypatch) -> None:
+    """Idle EFP missed; settle cache holds another bar. Press must read its own bar."""
+    from src.recorder.capture import RecordingSession, _DeferredCaptureJob
+
+    session = RecordingSession(runs_root=tmp_path)
+    efp = {
+        "name": "Page left",
+        "value": "",
+        "control_type": "button",
+        "bbox": [424, 405, 439, 15],
+        "parents": [
+            {
+                "control_type": "scrollbar",
+                "name": "Horizontal scrollbar",
+                "bbox": [406, 404, 1330, 17],
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        "src.recorder.capture.read_scroll_sample",
+        lambda **_k: {
+            "scroll": {"horizontal": 1178.0},
+            "scroll_source": "value_pattern",
+        },
+    )
+    with session._lock:
+        session._left_press_seq = 2
+        session._left_press_signals[2] = {
+            "foreground": {"title": "App"},
+            "scroll": {"vertical": 5.0},
+            "scroll_source": "value_pattern",
+        }
+    out = session._latch_press_scroll_before(
+        _DeferredCaptureJob(
+            action="pending_left_press",
+            cursor_xy=(627, 410),
+            press_seq=2,
+        ),
+        efp,
+    )
+    held = session._left_press_signals[2]
+    assert held["scroll"] == {"horizontal": 1178.0}
+    assert held["scroll_source"] == "value_pattern"
+    assert held["foreground"]["title"] == "App"
+    assert out is not None and out["scroll"] == {"horizontal": 1178.0}
+
+
+def test_reread_uses_completed_reads_when_uia_is_backlogged(monkeypatch) -> None:
+    """A read that finished near the release point is the after-sample."""
+    import time as _time
+    from datetime import datetime, timezone
+
+    from src.recorder import verify_signals
+    from src.recorder.capture import _reread_event_scroll
+    from src.recorder.models import RecordedEvent
+
+    verify_signals._scroll_obs.clear()
+    press = _time.time() - 5.0
+    event = RecordedEvent(
+        index=2,
+        timestamp_utc=datetime.fromtimestamp(press, timezone.utc).isoformat(),
+        kind="drag",
+        cursor_xy=(523, 417),
+        end_xy=(1034, 414),
+    )
+    # Before the press, and a read at the thumb after release.
+    verify_signals._scroll_obs.append(
+        (press - 1.0, (523, 417), {"horizontal": 1310.0}, "value_pattern", None)
+    )
+    verify_signals._scroll_obs.append(
+        (press + 2.0, (1034, 414), {"horizontal": 113.0}, "value_pattern", None)
+    )
+    calls: list[int] = []
+    monkeypatch.setattr(
+        "src.recorder.capture.read_scroll_sample",
+        lambda **_k: calls.append(1) or {},
+    )
+    sample, point = _reread_event_scroll(event)
+    assert sample["scroll"] == {"horizontal": 113.0}
+    assert sample["scroll_source"] == "value_pattern"
+    assert point == (1034, 414)
+    assert calls == []
+    # The press path must not wait on UIA when nothing completed.
+    verify_signals._scroll_obs.clear()
+    sample, point = _reread_event_scroll(event, allow_uia=False)
+    assert sample == {} and point is None
+    assert calls == []
+
+
+def test_after_read_bounded_by_next_press_before_next_step_is_recorded(
+    tmp_path,
+) -> None:
+    """Step 5's after must not be step 6's result when step 6 is not recorded yet."""
+    import time as _time
+    from datetime import datetime, timezone
+
+    from src.recorder import verify_signals
+    from src.recorder.capture import RecordingSession, _reread_event_scroll
+    from src.recorder.models import RecordedEvent
+
+    verify_signals._scroll_obs.clear()
+    now = _time.time()
+    five = RecordedEvent(
+        index=5,
+        timestamp_utc=datetime.fromtimestamp(now - 10.0, timezone.utc).isoformat(),
+        kind="drag",
+        cursor_xy=(1238, 415),
+        end_xy=(1325, 394),
+        element_from_point={"scroll": {"horizontal": 1835.0}},
+    )
+    session = RecordingSession(runs_root=tmp_path)
+    with session._lock:
+        # The hook can handle a press ~0.3 s after the event's own timestamp.
+        session._left_press_walls.extend([now - 9.7, now - 1.0])
+    # Sampled just before the next press, and a later read of the next drag.
+    verify_signals.note_scroll_observation(
+        (1238, 415), {"horizontal": 2091.0}, "value_pattern", at=now - 1.05
+    )
+    verify_signals.note_scroll_observation(
+        (1184, 414), {"horizontal": 2336.0}, "value_pattern", at=now + 5.0
+    )
+    limits = session._after_read_limits(five, 5)
+    assert limits["next_event"] is None
+    assert abs(limits["not_after"] - (now - 1.0)) < 1e-6
+    sample, _point = _reread_event_scroll(five, allow_uia=False, **limits)
+    assert sample["scroll"] == {"horizontal": 2091.0}
+    verify_signals._scroll_obs.clear()
+
+
+def test_stop_fills_missing_scroll_after_of_last_drag(tmp_path, monkeypatch) -> None:
+    """Backlogged UIA left the last drag without an end value; fill it at stop."""
+    from src.common.io_utils import read_json
+    from src.recorder import verify_signals
+    from src.recorder.capture import RecordingSession
+    from src.recorder.models import RecordedEvent
+    from src.recorder.models import event_json_path, write_event_json
+
+    verify_signals._scroll_obs.clear()
+    session = RecordingSession(runs_root=tmp_path)
+    run_dir = tmp_path / "run"
+    (run_dir / "events").mkdir(parents=True)
+    event = RecordedEvent(
+        index=5,
+        timestamp_utc="2026-12-02T09:23:38+00:00",
+        kind="drag",
+        cursor_xy=(1286, 413),
+        end_xy=(1436, 416),
+        element_from_point={
+            "control_type": "thumb",
+            "name": "Position",
+            "scroll": {"horizontal": 1978.0},
+        },
+    )
+    raw = event.to_dict()
+    raw["window_snapshot_debug"] = {
+        "signals_before": {"scroll": {"horizontal": 1978.0}},
+        "signals_after": {"foreground": {}},
+    }
+    write_event_json(run_dir, raw)
+    monkeypatch.setattr(
+        "src.recorder.capture.read_scroll_sample",
+        lambda **_k: {
+            "scroll": {"horizontal": 2422.0},
+            "scroll_source": "value_pattern",
+        },
+    )
+    session._fill_missing_last_scroll_after(run_dir, event)
+    from src.recorder.models import hydrate_window_snapshot_debug
+
+    out = read_json(event_json_path(run_dir, 5), None)
+    after = hydrate_window_snapshot_debug(
+        run_dir, 5, out["window_snapshot_debug"]
+    )["signals_after"]
+    assert after["scroll"] == {"horizontal": 2422.0}
+    assert after["scroll_source"] == "value_pattern"
+    verify_signals._scroll_obs.clear()
+
+
+def test_click_seal_drops_next_gesture_scroll(tmp_path) -> None:
+    """A click that opened a dialog must not inherit the next press's bar."""
+    from src.recorder.capture import RecordingSession
+    from src.recorder.models import RecordedEvent
+
+    session = RecordingSession(runs_root=tmp_path)
+    click = RecordedEvent(
+        index=8,
+        timestamp_utc="2026-12-02T07:59:00+00:00",
+        kind="click",
+        cursor_xy=(416, 582),
+        element_from_point={"name": "瀏覽", "control_type": "button"},
+    )
+    with session._lock:
+        session._events.append(click)
+        session._after_owner_index = 8
+    session._seal_open_after_cache(
+        None,
+        {"scroll": {"vertical": 73.0}, "scroll_source": "range_value", "foreground": {}},
+    )
+    seal = session._after_seals[8]
+    assert "scroll" not in seal[1] and "scroll_source" not in seal[1]
+
+
+def test_reread_ignores_reads_after_next_gesture_and_uses_its_press_scroll(
+    monkeypatch,
+) -> None:
+    """A read from the next drag's result must not become this drag's end."""
+    import time as _time
+    from datetime import datetime, timezone
+
+    from src.recorder import verify_signals
+    from src.recorder.capture import _reread_event_scroll
+    from src.recorder.models import RecordedEvent
+
+    def _iso(t: float) -> str:
+        return datetime.fromtimestamp(t, timezone.utc).isoformat()
+
+    verify_signals._scroll_obs.clear()
+    now = _time.time()
+    first = RecordedEvent(
+        index=3,
+        timestamp_utc=_iso(now - 20.0),
+        kind="drag",
+        cursor_xy=(1101, 410),
+        end_xy=(961, 427),
+        element_from_point={"scroll": {"horizontal": 1426.0}},
+    )
+    nxt = RecordedEvent(
+        index=4,
+        timestamp_utc=_iso(now - 10.0),
+        kind="drag",
+        cursor_xy=(960, 409),
+        end_xy=(853, 413),
+        element_from_point={
+            "scroll": {"horizontal": 1005.0},
+            "scroll_source": "value_pattern",
+        },
+    )
+    # Completed only after the next drag finished (UIA backlog).
+    verify_signals._scroll_obs.append(
+        (now - 5.0, (962, 420), {"horizontal": 686.0}, "value_pattern", None)
+    )
+    calls: list[int] = []
+    monkeypatch.setattr(
+        "src.recorder.capture.read_scroll_sample",
+        lambda **_k: calls.append(1) or {},
+    )
+    sample, _point = _reread_event_scroll(first, next_event=nxt)
+    assert sample["scroll"] == {"horizontal": 1005.0}
+    assert sample["scroll_source"] == "value_pattern"
+    assert calls == []
+    # Without a later gesture the newest read still wins.
+    sample, _point = _reread_event_scroll(first, allow_uia=False)
+    assert sample["scroll"] == {"horizontal": 686.0}
+    verify_signals._scroll_obs.clear()
+
+
+def test_press_with_failed_efp_latches_completed_read_over_stale_bar(
+    tmp_path, monkeypatch
+) -> None:
+    """Empty press EFP: use the bar read just before the press, not the settle cache."""
+    import time as _time
+
+    from src.recorder import verify_signals
+    from src.recorder.capture import RecordingSession, _DeferredCaptureJob
+
+    verify_signals._scroll_obs.clear()
+    session = RecordingSession(runs_root=tmp_path)
+    now_wall = _time.time()
+    verify_signals._scroll_obs.append(
+        (now_wall - 0.5, (530, 415), {"horizontal": 1310.0}, "value_pattern", None)
+    )
+    calls: list[int] = []
+    monkeypatch.setattr(
+        "src.recorder.capture.read_scroll_sample",
+        lambda **_k: calls.append(1) or {},
+    )
+    with session._lock:
+        session._left_press_seq = 2
+        session._left_press_signals[2] = {
+            "foreground": {"title": "App"},
+            "scroll": {"vertical": 3.0},
+            "scroll_source": "value_pattern",
+        }
+    out = session._latch_press_scroll_before(
+        _DeferredCaptureJob(
+            action="pending_left_press",
+            cursor_xy=(523, 417),
+            press_seq=2,
+            action_monotonic=_time.monotonic(),
+        ),
+        {"element_from_point_s": 0.0},
+    )
+    held = session._left_press_signals[2]
+    assert held["scroll"] == {"horizontal": 1310.0}
+    assert held["foreground"]["title"] == "App"
+    assert out is not None and out["scroll"] == {"horizontal": 1310.0}
+    assert calls == []
+    verify_signals._scroll_obs.clear()
+
+
+def test_press_on_thumb_prefers_newer_read_over_same_axis_settle_value(
+    tmp_path, monkeypatch
+) -> None:
+    """Settle cache kept the bar's value from before the previous drag."""
+    import time as _time
+
+    from src.recorder import verify_signals
+    from src.recorder.capture import RecordingSession, _DeferredCaptureJob
+
+    verify_signals._scroll_obs.clear()
+    session = RecordingSession(runs_root=tmp_path)
+    verify_signals._scroll_obs.append(
+        (_time.time() - 0.5, (1248, 414), {"horizontal": 1933.0}, "value_pattern", None)
+    )
+    monkeypatch.setattr("src.recorder.capture.read_scroll_sample", lambda **_k: {})
+    efp = {
+        "name": "Position",
+        "control_type": "thumb",
+        "parents": [
+            {
+                "control_type": "scrollbar",
+                "name": "Horizontal scrollbar",
+                "bbox": [406, 404, 1330, 17],
+            }
+        ],
+    }
+    with session._lock:
+        session._left_press_seq = 3
+        session._left_press_signals[3] = {
+            "scroll": {"horizontal": 797.0},
+            "scroll_source": "value_pattern",
+        }
+    session._latch_press_scroll_before(
+        _DeferredCaptureJob(
+            action="pending_left_press",
+            cursor_xy=(1268, 414),
+            press_seq=3,
+            action_monotonic=_time.monotonic(),
+        ),
+        efp,
+    )
+    assert session._left_press_signals[3]["scroll"] == {"horizontal": 1933.0}
+    verify_signals._scroll_obs.clear()
+
+
+def test_press_latch_replaces_stale_idle_efp_scroll_with_newer_read(
+    tmp_path, monkeypatch
+) -> None:
+    """Idle EFP read the bar before the previous drag moved it."""
+    import time as _time
+
+    from src.recorder import verify_signals
+    from src.recorder.capture import RecordingSession, _DeferredCaptureJob
+
+    verify_signals._scroll_obs.clear()
+    session = RecordingSession(runs_root=tmp_path)
+    verify_signals._scroll_obs.append(
+        (_time.time() - 0.5, (1174, 414), {"horizontal": 1671.0}, "value_pattern", None)
+    )
+    monkeypatch.setattr("src.recorder.capture.read_scroll_sample", lambda **_k: {})
+    efp = {
+        "name": "Position",
+        "control_type": "thumb",
+        "scroll": {"horizontal": 1378.0},
+        "scroll_source": "value_pattern",
+        "parents": [
+            {
+                "control_type": "scrollbar",
+                "name": "Horizontal scrollbar",
+                "bbox": [406, 404, 1330, 17],
+            }
+        ],
+    }
+    with session._lock:
+        session._left_press_seq = 3
+        session._left_press_signals[3] = {"scroll": {"horizontal": 1378.0}}
+    out = session._latch_press_scroll_before(
+        _DeferredCaptureJob(
+            action="pending_left_press",
+            cursor_xy=(1175, 413),
+            press_seq=3,
+            action_monotonic=_time.monotonic(),
+        ),
+        efp,
+    )
+    assert out is not None and out["scroll"] == {"horizontal": 1671.0}
+    assert session._left_press_signals[3]["scroll"] == {"horizontal": 1671.0}
+    verify_signals._scroll_obs.clear()
+
+
+def test_press_latch_ignores_read_completed_after_mouse_down(
+    tmp_path, monkeypatch
+) -> None:
+    """A late UIA read may have sampled the thumb mid-drag; use the pre-press one."""
+    import time as _time
+
+    from src.recorder import verify_signals
+    from src.recorder.capture import RecordingSession, _DeferredCaptureJob
+
+    verify_signals._scroll_obs.clear()
+    session = RecordingSession(runs_root=tmp_path)
+    press_mono = _time.monotonic() - 2.0
+    press_wall = _time.time() - 2.0
+    verify_signals._scroll_obs.append(
+        (press_wall - 1.0, (1160, 414), {"horizontal": 1787.0}, "value_pattern", None)
+    )
+    verify_signals._scroll_obs.append(
+        (press_wall + 0.1, (1166, 414), {"horizontal": 2181.0}, "value_pattern", None)
+    )
+    monkeypatch.setattr("src.recorder.capture.read_scroll_sample", lambda **_k: {})
+    efp = {
+        "name": "Position",
+        "control_type": "thumb",
+        "parents": [
+            {
+                "control_type": "scrollbar",
+                "name": "Horizontal scrollbar",
+                "bbox": [406, 404, 1330, 17],
+            }
+        ],
+    }
+    with session._lock:
+        session._left_press_seq = 3
+        session._left_press_signals[3] = {"scroll": {"horizontal": 1095.0}}
+    session._latch_press_scroll_before(
+        _DeferredCaptureJob(
+            action="pending_left_press",
+            cursor_xy=(1166, 414),
+            press_seq=3,
+            action_monotonic=press_mono,
+        ),
+        efp,
+    )
+    assert session._left_press_signals[3]["scroll"] == {"horizontal": 1787.0}
+    verify_signals._scroll_obs.clear()
+
+
+def test_press_with_failed_efp_adopts_scrollbar_target_from_completed_read(
+    tmp_path, monkeypatch
+) -> None:
+    """A read near the press found the thumb; the step stays a scrollbar drag."""
+    import time as _time
+
+    from src.recorder import verify_signals
+    from src.recorder.capture import RecordingSession, _DeferredCaptureJob
+    from src.recorder.uia_probe import (
+        efp_payload_is_scrollbar_part,
+        efp_scrollbar_parent_bbox_xywh,
+    )
+
+    verify_signals._scroll_obs.clear()
+    session = RecordingSession(runs_root=tmp_path)
+    target = {
+        "name": "Position",
+        "control_type": "thumb",
+        "bbox": [850, 404, 60, 17],
+        "parents": [
+            {
+                "control_type": "scrollbar",
+                "name": "Horizontal scrollbar",
+                "bbox": [406, 404, 1330, 17],
+            }
+        ],
+    }
+    verify_signals.note_scroll_observation(
+        (860, 411), {"horizontal": 1053.0}, "value_pattern", target
+    )
+    monkeypatch.setattr("src.recorder.capture.read_scroll_sample", lambda **_k: {})
+    with session._lock:
+        session._left_press_seq = 5
+        session._left_press_signals[5] = {"scroll": {"horizontal": 2002.0}}
+    out = session._latch_press_scroll_before(
+        _DeferredCaptureJob(
+            action="pending_left_press",
+            cursor_xy=(857, 411),
+            press_seq=5,
+            # Windows time.time() ticks ~15 ms; keep the press clearly later.
+            action_monotonic=_time.monotonic() + 0.5,
+        ),
+        {"element_from_point_s": 0.0},
+    )
+    assert out is not None
+    assert out["scroll"] == {"horizontal": 1053.0}
+    assert out["control_type"] == "thumb" and out["name"] == "Position"
+    assert out["bbox"] == [850, 404, 60, 17]
+    assert efp_payload_is_scrollbar_part(out)
+    assert efp_scrollbar_parent_bbox_xywh(out) == (406, 404, 1330, 17)
+    verify_signals._scroll_obs.clear()
+
+
+def test_press_on_groove_with_failed_efp_gets_bar_bbox_to_open_uia_hub(
+    tmp_path, monkeypatch
+) -> None:
+    """Press off the thumb: the read's target has no bbox at the press."""
+    import time as _time
+
+    from src.recorder import verify_signals
+    from src.recorder.capture import RecordingSession, _DeferredCaptureJob
+    from src.recorder.uia_probe import efp_payload_opens_uia_hub
+
+    verify_signals._scroll_obs.clear()
+    session = RecordingSession(runs_root=tmp_path)
+    target = {
+        "name": "Page left",
+        "control_type": "button",
+        "bbox": [406, 404, 300, 17],
+        "parents": [
+            {
+                "control_type": "scrollbar",
+                "name": "Horizontal scrollbar",
+                "bbox": [406, 404, 1330, 17],
+            }
+        ],
+    }
+    verify_signals.note_scroll_observation(
+        (1101, 411), {"horizontal": 1426.0}, "value_pattern", target
+    )
+    monkeypatch.setattr("src.recorder.capture.read_scroll_sample", lambda **_k: {})
+    with session._lock:
+        session._left_press_seq = 3
+        session._left_press_signals[3] = {"scroll": {"horizontal": 5.0}}
+    out = session._latch_press_scroll_before(
+        _DeferredCaptureJob(
+            action="pending_left_press",
+            cursor_xy=(1101, 410),
+            press_seq=3,
+            action_monotonic=_time.monotonic() + 0.5,
+        ),
+        {"element_from_point_s": 0.0},
+    )
+    assert out is not None
+    assert out["bbox"] == [406, 404, 1330, 17]
+    assert efp_payload_opens_uia_hub(out)
+    verify_signals._scroll_obs.clear()
+
+
+def test_press_with_failed_efp_keeps_settle_scroll_without_completed_read(
+    tmp_path, monkeypatch
+) -> None:
+    from src.recorder import verify_signals
+    from src.recorder.capture import RecordingSession, _DeferredCaptureJob
+
+    verify_signals._scroll_obs.clear()
+    session = RecordingSession(runs_root=tmp_path)
+    monkeypatch.setattr(
+        "src.recorder.capture.read_scroll_sample",
+        lambda **_k: {"scroll": {"horizontal": 1.0}},
+    )
+    with session._lock:
+        session._left_press_seq = 2
+        session._left_press_signals[2] = {"scroll": {"vertical": 3.0}}
+    session._latch_press_scroll_before(
+        _DeferredCaptureJob(
+            action="pending_left_press", cursor_xy=(523, 417), press_seq=2
+        ),
+        None,
+    )
+    assert session._left_press_signals[2]["scroll"] == {"vertical": 3.0}
+
+
+def test_press_scroll_latch_keeps_matching_axis(tmp_path, monkeypatch) -> None:
+    from src.recorder.capture import RecordingSession, _DeferredCaptureJob
+
+    session = RecordingSession(runs_root=tmp_path)
+    efp = {
+        "name": "Position",
+        "control_type": "thumb",
+        "scroll": {"vertical": 7.0},
+        "parents": [
+            {
+                "control_type": "scrollbar",
+                "name": "Vertical scrollbar",
+                "bbox": [1736, 90, 17, 314],
+            }
+        ],
+    }
+    calls: list[int] = []
+    monkeypatch.setattr(
+        "src.recorder.capture.read_scroll_sample",
+        lambda **_k: calls.append(1) or {},
+    )
+    with session._lock:
+        session._left_press_seq = 1
+        session._left_press_signals[1] = {"scroll": {"vertical": 7.0}}
+    out = session._latch_press_scroll_before(
+        _DeferredCaptureJob(
+            action="pending_left_press", cursor_xy=(1745, 172), press_seq=1
+        ),
+        efp,
+    )
+    assert out is efp
+    assert calls == []
+    assert session._left_press_signals[1]["scroll"] == {"vertical": 7.0}
+
+
+def test_known_axes_from_efp_parent_ignores_stale_before() -> None:
+    from src.recorder.capture import _known_scroll_axes_for_event
+    from src.recorder.models import RecordedEvent
+
+    event = RecordedEvent(
+        index=2,
+        timestamp_utc="t",
+        kind="drag",
+        element_from_point={
+            "name": "Page left",
+            "control_type": "button",
+            "parents": [
+                {
+                    "control_type": "scrollbar",
+                    "name": "Horizontal scrollbar",
+                    "bbox": [406, 404, 1330, 17],
+                }
+            ],
+        },
+    )
+    assert set(_known_scroll_axes_for_event(event)) == {"horizontal"}
+
+
+def test_seal_does_not_adopt_next_bar_when_reread_misses(monkeypatch, tmp_path) -> None:
+    from src.recorder.models import RecordedEvent
+
+    event = RecordedEvent(
+        index=1,
+        timestamp_utc="t",
+        kind="drag",
+        cursor_xy=(1746, 153),
+        end_xy=(1746, 267),
+        element_from_point={"scroll": {"vertical": 20.0}},
+    )
+    monkeypatch.setattr(
+        "src.recorder.capture.read_scroll_sample",
+        lambda **_kwargs: {},
+    )
+    session = RecordingSession(runs_root=tmp_path)
+    session._events.append(event)
+    session._after_owner_index = 1
+    session._run_dir = tmp_path
+    session._seal_open_after_cache(
+        None,
+        {
+            "scroll": {"horizontal": 0.0},
+            "scroll_source": "value_pattern",
+            "foreground": {"title": "next"},
+        },
+    )
+    assert session._window_step_threads
+    session._window_step_threads[-1].join(2.0)
+    with session._lock:
+        seal = session._after_seals.get(1)
+    assert seal is not None
+    sealed = seal[1]
+    assert sealed is not None
+    assert "scroll" not in sealed
+    assert "scroll_source" not in sealed
+    assert sealed["foreground"]["title"] == "next"
+
+
+def test_late_seal_does_not_overwrite_drag_after_with_next_settle_scroll(
+    monkeypatch, tmp_path
+) -> None:
+    """Seal landed before the drag event existed; its scroll is the next bar's."""
+    from src.recorder.capture import _apply_next_before_to_debug
+    from src.recorder.models import RecordedEvent
+
+    monkeypatch.setattr("src.recorder.capture.read_scroll_sample", lambda **_k: {})
+    session = RecordingSession(runs_root=tmp_path)
+    session._run_dir = tmp_path
+    event = RecordedEvent(
+        index=3,
+        timestamp_utc="2026-12-02T05:00:00+00:00",
+        kind="drag",
+        cursor_xy=(1179, 412),
+        end_xy=(870, 457),
+    )
+    session._events.append(event)
+    session._after_seals[3] = (
+        None,
+        {"scroll": {"horizontal": 2002.0}, "scroll_source": "value_pattern"},
+    )
+    debug = {
+        "signals_after": {
+            "scroll": {"horizontal": 1053.0},
+            "scroll_source": "value_pattern",
+        }
+    }
+    with session._lock:
+        seal = session._after_seals.pop(3)
+    from src.recorder.capture import (
+        _needs_scroll_reread,
+        _replace_scroll_from_reread,
+        _without_scroll_fields,
+    )
+
+    assert _needs_scroll_reread(event)
+    seal = (
+        seal[0],
+        _replace_scroll_from_reread(
+            _without_scroll_fields(seal[1]), event, allow_uia=False
+        ),
+    )
+    _apply_next_before_to_debug(debug, seal[0], seal[1])
+    assert debug["signals_after"]["scroll"] == {"horizontal": 1053.0}
+    assert debug["signals_after"]["scroll_source"] == "value_pattern"
+
+
 def test_merge_combo_into_signals_copies_value_and_name() -> None:
     merged = _merge_combo_into_signals(
         {"foreground": {"title": "App"}},
@@ -2922,7 +3674,10 @@ def test_stop_seals_last_drag_rereads_scroll_at_press_pin(tmp_path) -> None:
     def _read_scroll(*, cursor_xy=None):
         assert cursor_xy is not None
         read_points.append((int(cursor_xy[0]), int(cursor_xy[1])))
-        return {"vertical": 95.0}
+        return {
+            "scroll": {"vertical": 95.0},
+            "scroll_source": "scroll_pattern",
+        }
 
     with _default_capture_window_patches(), patch(
         "src.recorder.capture._capture_screenshot_at_point",
@@ -2943,7 +3698,7 @@ def test_stop_seals_last_drag_rereads_scroll_at_press_pin(tmp_path) -> None:
         "src.recorder.capture.capture_final_after_screenshot",
         return_value=None,
     ), patch(
-        "src.recorder.capture.read_scroll_percents",
+        "src.recorder.capture.read_scroll_sample",
         side_effect=_read_scroll,
     ), patch(
         "src.recorder.capture.canonicalize_scroll_percents",
@@ -4993,3 +5748,99 @@ def test_merge_typing_ready_signals_accepts_live_focused_when_missing() -> None:
     assert merged["focused"] == {"name": "Search", "value": ""}
     assert merged["clipboard"] == "clip"
 
+
+
+def test_press_latch_ignores_read_from_before_previous_release(
+    tmp_path, monkeypatch
+) -> None:
+    """The bar moved during the previous drag; reads older than its release are stale."""
+    import time as _time
+
+    from src.recorder import verify_signals
+    from src.recorder.capture import RecordingSession, _DeferredCaptureJob
+
+    verify_signals._scroll_obs.clear()
+    session = RecordingSession(runs_root=tmp_path)
+    now = _time.time()
+    # Read taken at the previous press (pre-drag), then the drag released.
+    verify_signals._scroll_obs.append(
+        (now - 6.0, (1743, 165), {"vertical": 3.0}, "value_pattern", None)
+    )
+    with session._lock:
+        session._left_release_walls.append(now - 3.0)
+    monkeypatch.setattr(
+        "src.recorder.capture.read_scroll_sample",
+        lambda **_k: {"scroll": {"vertical": 7.0}, "scroll_source": "value_pattern"},
+    )
+    efp = {
+        "name": "Position",
+        "control_type": "thumb",
+        "scroll": {"vertical": 3.0},
+        "scroll_source": "value_pattern",
+        "parents": [
+            {
+                "control_type": "scrollbar",
+                "name": "Vertical scrollbar",
+                "bbox": [1736, 90, 17, 314],
+            }
+        ],
+    }
+    with session._lock:
+        session._left_press_seq = 2
+        session._left_press_signals[2] = {"scroll": {"vertical": 3.0}}
+    out = session._latch_press_scroll_before(
+        _DeferredCaptureJob(
+            action="pending_left_press",
+            cursor_xy=(1746, 205),
+            press_seq=2,
+            action_monotonic=_time.monotonic(),
+        ),
+        efp,
+    )
+    assert session._left_press_signals[2]["scroll"] == {"vertical": 7.0}
+    assert out is not None and out["scroll"] == {"vertical": 7.0}
+    verify_signals._scroll_obs.clear()
+
+
+def test_chain_fills_missing_scroll_before_from_previous_after(tmp_path) -> None:
+    """A press during a UIA backlog starts where the previous gesture ended."""
+    from src.common.io_utils import read_json
+    from src.recorder.capture import RecordingSession
+    from src.recorder.models import (
+        RecordedEvent,
+        event_json_path,
+        hydrate_window_snapshot_debug,
+        write_event_json,
+    )
+
+    session = RecordingSession(runs_root=tmp_path)
+    run_dir = tmp_path / "run"
+    (run_dir / "events").mkdir(parents=True)
+    thumb = {"control_type": "thumb", "name": "Position"}
+    events = []
+    for idx, before, after in (
+        (3, {"vertical": 5.0}, {"vertical": 7.0}),
+        (4, {}, {"vertical": 2.0}),
+    ):
+        ev = RecordedEvent(
+            index=idx,
+            timestamp_utc="2026-12-03T02:00:00+00:00",
+            kind="drag",
+            cursor_xy=(1744, 255),
+            end_xy=(1744, 292),
+            element_from_point=thumb,
+        )
+        raw = ev.to_dict()
+        raw["window_snapshot_debug"] = {
+            "signals_before": {"scroll": before} if before else {"foreground": {}},
+            "signals_after": {"scroll": after, "scroll_source": "value_pattern"},
+        }
+        write_event_json(run_dir, raw)
+        events.append(ev)
+    session._chain_missing_scroll_before(run_dir, events)
+    out = read_json(event_json_path(run_dir, 4), None)
+    debug = hydrate_window_snapshot_debug(run_dir, 4, out["window_snapshot_debug"])
+    assert debug["signals_before"]["scroll"] == {"vertical": 7.0}
+    out3 = read_json(event_json_path(run_dir, 3), None)
+    debug3 = hydrate_window_snapshot_debug(run_dir, 3, out3["window_snapshot_debug"])
+    assert debug3["signals_before"]["scroll"] == {"vertical": 5.0}

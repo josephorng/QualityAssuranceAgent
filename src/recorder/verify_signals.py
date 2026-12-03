@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import ctypes
 import os
+import threading
+import time
 from ctypes import wintypes
 from typing import Any, Callable
 
@@ -95,6 +97,133 @@ _UIA_SCROLL_NO_SCROLL = -1.0
 SCROLL_SOURCE_RANGE_VALUE = "range_value"
 SCROLL_SOURCE_VALUE_PATTERN = "value_pattern"
 SCROLL_SOURCE_SCROLL_PATTERN = "scroll_pattern"
+
+
+# Recent successful scroll reads, by where the pointer was. The shared UIA
+# worker can be backlogged for many seconds, so a read issued at the exact
+# gesture moment may time out, while idle hover probes keep completing. Any
+# completed read near a gesture's press/release point is a valid sample of that
+# bar, whoever asked for it.
+_SCROLL_OBS_MAX = 48
+SCROLL_OBS_RADIUS_PX = 48
+_scroll_obs: list[
+    tuple[float, tuple[int, int], dict[str, float], str | None, dict[str, Any] | None]
+] = []
+_scroll_obs_lock = threading.Lock()
+
+
+def note_scroll_observation(
+    cursor_xy: tuple[int, int] | None,
+    axes: dict[str, float],
+    source: str | None,
+    target: dict[str, Any] | None = None,
+    at: float | None = None,
+) -> None:
+    """Remember a completed scroll read made at ``cursor_xy``.
+
+    ``target`` is the scrollbar part's EFP-shaped payload (name, control type,
+    bbox, parents with the ScrollBar host bbox) when the read landed on one.
+    ``at`` is when the value was sampled; the target climb that follows can
+    take hundreds of ms, so stamping afterwards would push a read taken just
+    before a press to just after it.
+    """
+    if cursor_xy is None or not axes:
+        return
+    entry = (
+        time.time() if at is None else float(at),
+        (int(cursor_xy[0]), int(cursor_xy[1])),
+        dict(axes),
+        source,
+        dict(target) if isinstance(target, dict) and target else None,
+    )
+    with _scroll_obs_lock:
+        _scroll_obs.append(entry)
+        if len(_scroll_obs) > _SCROLL_OBS_MAX:
+            del _scroll_obs[: len(_scroll_obs) - _SCROLL_OBS_MAX]
+
+
+_SCROLL_OBS_BAR_THICKNESS_PX = 8
+
+
+def _scroll_obs_near(
+    xy: tuple[int, int],
+    point: tuple[int, int],
+    got: dict[str, float],
+    radius_px: int,
+) -> bool:
+    dx = abs(xy[0] - int(point[0]))
+    dy = abs(xy[1] - int(point[1]))
+    if dx <= radius_px and dy <= radius_px:
+        return True
+    # A long bar: a horizontal read on the same row (or a vertical read in the
+    # same column) is still the same bar, wherever along it the pointer was.
+    if set(got) == {"horizontal"} and dy <= _SCROLL_OBS_BAR_THICKNESS_PX:
+        return True
+    if set(got) == {"vertical"} and dx <= _SCROLL_OBS_BAR_THICKNESS_PX:
+        return True
+    return False
+
+
+def latest_scroll_observation(
+    points: list[tuple[int, int]],
+    *,
+    not_before: float | None = None,
+    not_after: float | None = None,
+    axes: set[str] | None = None,
+    radius_px: int = SCROLL_OBS_RADIUS_PX,
+) -> tuple[dict[str, float], str | None, tuple[int, int], dict[str, Any] | None] | None:
+    """Newest completed scroll read near any of ``points``.
+
+    ``not_before`` / ``not_after`` bound the read time (epoch seconds).
+    ``axes`` keeps only reads that share an axis.
+    Returns ``(axes, source, read_xy, scrollbar_target)``.
+    """
+    if not points:
+        return None
+    with _scroll_obs_lock:
+        entries = list(_scroll_obs)
+    for stamp, xy, got, source, target in reversed(entries):
+        if not_after is not None and stamp > not_after:
+            continue
+        if not_before is not None and stamp < not_before:
+            break
+        if axes and not (axes & set(got)):
+            continue
+        if any(_scroll_obs_near(xy, p, got, radius_px) for p in points):
+            return dict(got), source, xy, (dict(target) if target else None)
+    return None
+
+
+def _scroll_target_payload(
+    automation: ctypes.c_void_p,
+    element: ctypes.c_void_p,
+) -> dict[str, Any] | None:
+    """EFP-shaped payload for a scrollbar part under the point, else ``None``.
+
+    Cheap gate first (type / Name), so grid cells pay no parent climb.
+    """
+    try:
+        from src.recorder import uia_probe as probe
+
+        control_type = probe.control_type_token_from_id(
+            probe._element_control_type(element)
+        )
+        name = str(probe._element_current_name(element) or "").strip()
+        if not (
+            control_type in {"thumb", "scrollbar"}
+            or probe.is_winforms_scrollbar_thumb_efp_name(name)
+            or probe.is_uia_scrollbar_line_button_part(automation_id=None, name=name)
+        ):
+            return None
+        payload: dict[str, Any] = {}
+        probe._apply_efp_leaf_fields(payload, element, automation)
+        if not probe.efp_payload_is_scrollbar_part(payload):
+            return None
+        if probe.efp_scrollbar_parent_bbox_xywh(payload) is None:
+            return None
+        return payload
+    except Exception:
+        return None
 # Absolute SetValue sources (not 0–100 ScrollPercent).
 _SCROLL_ABSOLUTE_SOURCES = frozenset(
     {SCROLL_SOURCE_RANGE_VALUE, SCROLL_SOURCE_VALUE_PATTERN}
@@ -1133,7 +1262,7 @@ def signal_verify_fields(
         if combo_value is not None:
             fields["combo_value"] = combo_value
 
-    if kind in SCROLL_POSITION_KINDS:
+    if kind in SCROLL_POSITION_KINDS or kind in CLICK_KINDS:
         scroll_field = _scroll_verify_field(before, after)
         if scroll_field is not None:
             fields["scroll"] = scroll_field
@@ -1829,16 +1958,18 @@ def _collect_scroll_position(
             current = parent
             owned = parent is not None
         if scrollbar_axes:
-            return scrollbar_axes, SCROLL_SOURCE_RANGE_VALUE
-        if scrollbar_value_axes:
-            return scrollbar_value_axes, SCROLL_SOURCE_VALUE_PATTERN
-        if leaf_axes:
-            return leaf_axes, SCROLL_SOURCE_RANGE_VALUE
-        if legacy is not None:
-            return legacy, SCROLL_SOURCE_RANGE_VALUE
-        if pattern_axes:
-            return pattern_axes, SCROLL_SOURCE_SCROLL_PATTERN
-        return None, None
+            chosen, source = scrollbar_axes, SCROLL_SOURCE_RANGE_VALUE
+        elif scrollbar_value_axes:
+            chosen, source = scrollbar_value_axes, SCROLL_SOURCE_VALUE_PATTERN
+        elif leaf_axes:
+            chosen, source = leaf_axes, SCROLL_SOURCE_RANGE_VALUE
+        elif legacy is not None:
+            chosen, source = legacy, SCROLL_SOURCE_RANGE_VALUE
+        elif pattern_axes:
+            chosen, source = pattern_axes, SCROLL_SOURCE_SCROLL_PATTERN
+        else:
+            chosen, source = None, None
+        return chosen, source
     finally:
         if owned and current is not None:
             _com_release(current)
@@ -2100,6 +2231,7 @@ def _read_uia_fields_impl(
                 fields["control_state"] = state
         if want_scroll and point_element is not None:
             # RangeValue.Value first (raw); else ScrollPattern percents.
+            scroll_sampled_at = time.time()
             collected, scroll_source = _collect_scroll_position(
                 point_element,
                 walker,
@@ -2118,6 +2250,17 @@ def _read_uia_fields_impl(
                 fields["scroll"] = collected
                 if scroll_source:
                     fields["scroll_source"] = scroll_source
+            observed = fields.get("scroll")
+            if isinstance(observed, dict) and observed and cursor_xy is not None:
+                note_scroll_observation(
+                    cursor_xy,
+                    observed,
+                    fields.get("scroll_source")
+                    if isinstance(fields.get("scroll_source"), str)
+                    else None,
+                    _scroll_target_payload(automation, point_element),
+                    at=scroll_sampled_at,
+                )
         if want_combo:
             combo_fields = _collect_combo_fields(point_element, walker, focused)
             if combo_fields:
@@ -2517,8 +2660,13 @@ def _read_scroll_sample_impl(*, cursor_xy: tuple[int, int]) -> dict[str, Any]:
 def read_scroll_sample(
     *,
     cursor_xy: tuple[int, int] | None = None,
+    timeout_s: float = 1.5,
 ) -> dict[str, Any]:
-    """Read scroll axes and ``scroll_source`` under ``cursor_xy``."""
+    """Read scroll axes and ``scroll_source`` under ``cursor_xy``.
+
+    Callers sit on the press path or the window-step thread; a timed-out call
+    leaves its job on the shared UIA queue, so keep the wait short.
+    """
     point = (
         cursor_xy
         if cursor_xy is not None
@@ -2532,7 +2680,7 @@ def read_scroll_sample(
         result = uia_call(
             _read_scroll_sample_impl,
             cursor_xy=point,
-            timeout_s=2.5,
+            timeout_s=timeout_s,
         )
     except Exception:
         return {}

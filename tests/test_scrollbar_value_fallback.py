@@ -85,3 +85,17 @@ def test_signal_verify_fields_copies_scroll_source() -> None:
     )
     assert value_fields["scroll"] == {"vertical": 21.0}
     assert value_fields["scroll_source"] == SCROLL_SOURCE_VALUE_PATTERN
+
+    click_fields = signal_verify_fields(
+        {
+            "scroll": {"horizontal": 2088.0},
+            "scroll_source": SCROLL_SOURCE_VALUE_PATTERN,
+        },
+        {
+            "scroll": {"horizontal": 1400.0},
+            "scroll_source": SCROLL_SOURCE_VALUE_PATTERN,
+        },
+        kind="click",
+    )
+    assert click_fields["scroll"] == {"horizontal": 1400.0}
+    assert click_fields["scroll_source"] == SCROLL_SOURCE_VALUE_PATTERN

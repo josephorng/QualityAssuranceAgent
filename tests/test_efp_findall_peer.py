@@ -1223,3 +1223,74 @@ def test_merge_sparse_uia_detections_with_yolo_peers() -> None:
     assert merge_sparse_uia_detections_with_yolo_peers(
         rich_uia, yolo, min_peer_labels=8
     ) == rich_uia
+
+
+def test_efp_scrollbar_leaf_without_parent_uses_its_own_bbox() -> None:
+    """Groove press: leaf is the ScrollBar; a missed YOLO bar must not matter."""
+    track = (406, 404, 1330, 17)
+    timing: dict = {}
+    peer = _efp_peer_detection_from_payload(
+        {
+            "name": "Horizontal scrollbar",
+            "value": "919",
+            "control_type": "scrollbar",
+            "bbox": list(track),
+            "parents": [{"control_type": "group", "name": "Data Area"}],
+        },
+        monitor_offset=(0, 0),
+        local_x=930,
+        local_y=412,
+        existing=[],
+        timing_out=timing,
+    )
+    assert peer is not None
+    assert peer.bbox == track
+    assert peer.source == "uia_efp"
+    assert timing.get("efp_peer_bbox_source") == "scrollbar_leaf"
+    # A point off the track still does not inject.
+    assert (
+        _efp_peer_detection_from_payload(
+            {
+                "name": "Horizontal scrollbar",
+                "control_type": "scrollbar",
+                "bbox": list(track),
+            },
+            monitor_offset=(0, 0),
+            local_x=930,
+            local_y=450,
+            existing=[],
+        )
+        is None
+    )
+
+
+def test_press_scrollbar_from_leaf_scrollbar_efp_arms_forced_release() -> None:
+    """Groove press on the ScrollBar leaf lets an off-track release snap to it."""
+    from src.recorder.models import RecordedEvent
+    from src.recorder.vision_context import _press_scrollbar_screen_xyxy_from_efp
+
+    event = RecordedEvent(
+        index=4,
+        timestamp_utc="2026-12-02T08:24:49+00:00",
+        kind="drag",
+        cursor_xy=(1129, 411),
+        end_xy=(775, 429),
+        element_from_point={
+            "name": "Horizontal scrollbar",
+            "control_type": "scrollbar",
+            "bbox": [406, 404, 1330, 17],
+        },
+    )
+    assert _press_scrollbar_screen_xyxy_from_efp(event) == (406, 404, 1736, 421)
+    timing: dict = {}
+    peer = _efp_peer_detection_from_payload(
+        event.element_from_point,
+        monitor_offset=(0, 0),
+        local_x=775,
+        local_y=429,
+        existing=[],
+        timing_out=timing,
+        forced_scrollbar_bbox=(406, 404, 1330, 17),
+    )
+    assert peer is not None
+    assert timing.get("efp_peer_bbox_source") == "forced_press_scrollbar"

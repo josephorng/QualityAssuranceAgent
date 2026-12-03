@@ -2153,6 +2153,61 @@ def test_write_recording_html_renders_events_and_instructions(tmp_path: Path) ->
     assert "游標" in html
 
 
+def test_recording_step_summary_shows_start_and_end_times(tmp_path: Path) -> None:
+    from src.common.session_html import _timestamp_clock
+
+    run_root = tmp_path / "recording_times"
+    (run_root / "events").mkdir(parents=True)
+    (run_root / "events" / "event_001.json").write_text(
+        json.dumps(
+            {
+                "index": 1,
+                "timestamp_utc": "2026-12-03T03:15:44.156615+00:00",
+                "kind": "drag",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (run_root / "events" / "event_002.json").write_text(
+        json.dumps(
+            {
+                "index": 2,
+                "timestamp_utc": "2026-12-03T03:15:51.425000+00:00",
+                "kind": "click",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (run_root / "session.json").write_text(
+        json.dumps(
+            {
+                "started_at_utc": "2026-12-03T03:14:27+00:00",
+                "stopped_at_utc": "2026-12-03T03:16:10.500000+00:00",
+                "event_count": 2,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    html = write_recording_html_from_run(run_root).read_text(encoding="utf-8")
+    first = (
+        f"{_timestamp_clock('2026-12-03T03:15:44.156615+00:00')} → "
+        f"{_timestamp_clock('2026-12-03T03:15:51.425000+00:00')}"
+    )
+    last = (
+        f"{_timestamp_clock('2026-12-03T03:15:51.425000+00:00')} → "
+        f"{_timestamp_clock('2026-12-03T03:16:10.500000+00:00')}"
+    )
+    assert first in html
+    assert last in html
+    assert "結束為下一步的開始時間" in html
+    assert "結束為錄製停止時間" in html
+    top = html.index('class="instruction-summary-top"')
+    badge = html.index('class="badge neutral step-time"')
+    title = html.index('class="instruction-title"')
+    assert top < badge < title
+
+
 def _playback_frames(html: str) -> list[dict]:
     match = re.search(
         r'<script type="application/json" id="recording-playback-frames">(.*?)</script>',

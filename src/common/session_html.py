@@ -154,6 +154,11 @@ h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
 .instruction-group > summary .instruction-badges {
   display: inline-flex; flex-wrap: wrap; gap: .35rem; align-items: center;
 }
+.instruction-group > summary .step-time {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
 .instruction-group > summary .instruction-summary-actions {
   display: inline-flex; flex-wrap: wrap; gap: .35rem; align-items: center;
   margin-left: auto;
@@ -3631,6 +3636,85 @@ def _timestamp_text(timestamp: datetime | str | None) -> str:
             return f"{formatted} (UTC{offset[:3]}:{offset[3:]})"
         return formatted
     return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _parse_aware_timestamp(timestamp: datetime | str | None) -> datetime | None:
+    """Parse an ISO timestamp that carries a timezone. Naive values are dropped."""
+    if isinstance(timestamp, datetime):
+        return timestamp if timestamp.tzinfo is not None else None
+    if not isinstance(timestamp, str):
+        return None
+    text = timestamp.strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed
+
+
+def _timestamp_clock(timestamp: datetime | str | None) -> str:
+    """Local clock with milliseconds, e.g. ``11:15:44.157``."""
+    parsed = _parse_aware_timestamp(timestamp)
+    if parsed is None:
+        if isinstance(timestamp, str) and timestamp.strip():
+            return timestamp.strip()
+        return ""
+    local = parsed.astimezone()
+    return local.strftime("%H:%M:%S.") + f"{local.microsecond // 1000:03d}"
+
+
+def _timestamp_detail(timestamp: datetime | str | None) -> str:
+    """Local datetime with milliseconds and offset, for a tooltip."""
+    parsed = _parse_aware_timestamp(timestamp)
+    if parsed is None:
+        return _timestamp_clock(timestamp)
+    local = parsed.astimezone()
+    clock = local.strftime("%Y-%m-%d %H:%M:%S.") + f"{local.microsecond // 1000:03d}"
+    offset = local.strftime("%z")
+    if offset:
+        return f"{clock} (UTC{offset[:3]}:{offset[3:]})"
+    return clock
+
+
+def _recording_step_time_badge(
+    event: dict[str, Any],
+    next_event: dict[str, Any] | None,
+    stopped_at_utc: str | None,
+) -> str:
+    """Start/end clocks for the checkboxes-and-badges row.
+
+    Start is this step's ``timestamp_utc``. End is the next step's start, or
+    the recording stop time when this is the last step.
+    """
+    start_raw = event.get("timestamp_utc")
+    start = start_raw.strip() if isinstance(start_raw, str) and start_raw.strip() else None
+    end: str | None = None
+    end_note = ""
+    if isinstance(next_event, dict):
+        raw_next = next_event.get("timestamp_utc")
+        if isinstance(raw_next, str) and raw_next.strip():
+            end = raw_next.strip()
+            end_note = "結束為下一步的開始時間"
+    if end is None and isinstance(stopped_at_utc, str) and stopped_at_utc.strip():
+        end = stopped_at_utc.strip()
+        end_note = "結束為錄製停止時間"
+    start_clock = _timestamp_clock(start) if start else "—"
+    end_clock = _timestamp_clock(end) if end else "—"
+    title_parts: list[str] = []
+    if start:
+        title_parts.append(f"開始 {_timestamp_detail(start)}")
+    if end:
+        title_parts.append(f"結束 {_timestamp_detail(end)}")
+    if end_note:
+        title_parts.append(end_note)
+    title = "&#10;".join(escape(part, quote=True) for part in title_parts)
+    label = escape(f"{start_clock} → {end_clock}")
+    title_attr = f' title="{title}"' if title else ""
+    return f'<span class="badge neutral step-time"{title_attr}>{label}</span>'
 
 
 def _status_text(ok: bool) -> str:
@@ -7420,6 +7504,7 @@ def _render_recording_event_html(
     next_event: dict[str, Any] | None = None,
     display_index: int | None = None,
     final_after_screenshot: str | None = None,
+    stopped_at_utc: str | None = None,
 ) -> str:
     raw_index = event.get("index")
     index = raw_index if isinstance(raw_index, int) else 0
@@ -7702,6 +7787,7 @@ def _render_recording_event_html(
         title=escape(title),
         text_extra=f"{twin_summary}{expected_summary}",
         badges=(
+            f"{_recording_step_time_badge(event, next_event, stopped_at_utc)}"
             f'<span class="badge neutral">{kind_badge}</span>'
             f"{_vision_mode_summary_badges({'recording': run_root, 'event': event})}"
             f"{tool_cache_badge}"
@@ -9481,10 +9567,14 @@ def write_recording_html_from_run(run_root: Path, *, update_index: bool = True) 
     events = _load_recording_events(run_root)
     manifest = _load_session_manifest(run_root)
     final_after_screenshot: str | None = None
+    stopped_at_utc: str | None = None
     if isinstance(manifest, dict):
         raw_final_after = manifest.get("final_after_screenshot")
         if isinstance(raw_final_after, str) and raw_final_after.strip():
             final_after_screenshot = raw_final_after.strip()
+        raw_stopped = manifest.get("stopped_at_utc")
+        if isinstance(raw_stopped, str) and raw_stopped.strip():
+            stopped_at_utc = raw_stopped.strip()
     events_html = [
         _render_recording_event_html(
             run_root=run_root,
@@ -9492,6 +9582,7 @@ def write_recording_html_from_run(run_root: Path, *, update_index: bool = True) 
             next_event=events[index + 1] if index + 1 < len(events) else None,
             display_index=index + 1,
             final_after_screenshot=final_after_screenshot,
+            stopped_at_utc=stopped_at_utc,
         )
         for index, event in enumerate(events)
     ]

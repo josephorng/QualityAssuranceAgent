@@ -866,7 +866,8 @@ def test_parent_signature_usable_and_agree() -> None:
     assert parents_chains_agree([], live_ok)
     assert format_parents_chain_compact(recorded) == "清單 row 1"
 
-    # ScrollBar parents keep bbox; other parents stay identity-only.
+    # Normalizers keep parent bbox (landmark ranking); keep_bbox=False (compiled
+    # tool calls) keeps it for ScrollBar parents only.
     with_bbox = _normalize_parent_signature(
         {
             "control_type": "scrollbar",
@@ -875,11 +876,16 @@ def test_parent_signature_usable_and_agree() -> None:
         }
     )
     assert with_bbox["bbox"] == [1735, 454, 15, 384]
-    assert (
-        _normalize_parent_signature(
-            {"control_type": "group", "name": "Data Area", "bbox": [1, 2, 3, 4]}
-        ).get("bbox")
-        is None
+    group_raw = {"control_type": "group", "name": "Data Area", "bbox": [1, 2, 3, 4]}
+    assert _normalize_parent_signature(group_raw)["bbox"] == [1, 2, 3, 4]
+    assert _normalize_parent_signature(group_raw, keep_bbox=False).get("bbox") is None
+    assert _normalize_parent_signature({"bbox": [1, 2, 3, 4]}) == {}
+    assert _normalize_parents_chain([group_raw], keep_bbox=False) == [
+        {"control_type": "group", "name": "Data Area"}
+    ]
+    assert parents_chains_agree(
+        [{"control_type": "group", "name": "Data Area"}],
+        [group_raw],
     )
     assert efp_scrollbar_parent_bbox_xywh(
         {

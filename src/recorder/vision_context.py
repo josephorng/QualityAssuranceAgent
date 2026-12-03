@@ -1055,8 +1055,13 @@ def _nearest_candidates(
     min_multi_char_text_neighbors: int | None = _MIN_NEARBY_TEXT_CANDIDATES,
     min_icon_neighbors: int | None = _MIN_NEARBY_ICON_CANDIDATES,
     segment_result: ColorSegmentResult | None = None,
+    parent_ranks: dict[tuple[int, int, int, int], int] | None = None,
 ) -> list[UiDetection]:
     """Return detections sorted by point-to-bbox distance (closest first).
+
+    ``parent_ranks`` (UIA parent-bbox ranks) stably reorders the neighbors after
+    the primary so landmarks in the closer parent come first; it takes
+    precedence over ``segment_result`` when both are given.
 
     When several boxes contain the cursor (distance 0), prefer by content:
     multi-char text, then control-chrome icons, then other text, then other
@@ -1088,7 +1093,17 @@ def _nearest_candidates(
         detections,
         key=lambda d: _nearest_detection_rank_key(d, local_x, local_y),
     )
-    if segment_result is not None and len(scored) > 1:
+    if parent_ranks and len(scored) > 1:
+        primary = scored[0]
+        neighbors = sorted(
+            scored[1:],
+            key=lambda det: parent_ranks.get(
+                tuple(int(v) for v in det.bbox),
+                UNASSIGNED_UIA_PARENT_RANK,
+            ),
+        )
+        scored = [primary, *neighbors]
+    elif segment_result is not None and len(scored) > 1:
         primary = scored[0]
         neighbors = reorder_detections_for_landmark(
             tuple(int(v) for v in primary.bbox),
@@ -3095,8 +3110,9 @@ def list_nearby_landmark_options(
 
     base_instruction = strip_nearby_context_comments(instruction) if instruction else ""
 
-    # (spatial_rank, distance_sq, order, option) — closest per side for the HTML picker.
-    pending: list[tuple[int, float, int, dict[str, Any]]] = []
+    # ((uia_parent_rank, spatial_rank), distance_sq, order, option) — closest per
+    # side for the HTML picker. Payloads without ``uia_parent_rank`` tie on it.
+    pending: list[tuple[tuple[int, int], float, int, dict[str, Any]]] = []
     seen: set[str] = set()
     for order, candidate in enumerate(candidates[1:]):
         if not isinstance(candidate, dict):
@@ -3124,9 +3140,15 @@ def list_nearby_landmark_options(
         else:
             dist_sq = float(order)
         spatial_rank = int(candidate.get("spatial_region_rank", 0))
+        try:
+            parent_rank = int(
+                candidate.get("uia_parent_rank", UNASSIGNED_UIA_PARENT_RANK)
+            )
+        except (TypeError, ValueError):
+            parent_rank = UNASSIGNED_UIA_PARENT_RANK
         pending.append(
             (
-                spatial_rank,
+                (parent_rank, spatial_rank),
                 dist_sq,
                 order,
                 {
@@ -3137,7 +3159,9 @@ def list_nearby_landmark_options(
             )
         )
 
-    by_side: dict[str | None, list[tuple[int, float, int, dict[str, Any]]]] = {}
+    by_side: dict[
+        str | None, list[tuple[tuple[int, int], float, int, dict[str, Any]]]
+    ] = {}
     for item in pending:
         side_key = item[3].get("side")
         if side_key is None or side_key == "":
@@ -3146,7 +3170,7 @@ def list_nearby_landmark_options(
             bucket = str(side_key)
         by_side.setdefault(bucket, []).append(item)
 
-    kept: list[tuple[int, float, int, dict[str, Any]]] = []
+    kept: list[tuple[tuple[int, int], float, int, dict[str, Any]]] = []
     for items in by_side.values():
         items.sort(key=lambda row: (row[0], row[1], row[2]))
         kept.extend(items[:_MAX_NEARBY_LANDMARK_OPTIONS_PER_SIDE])
@@ -3816,10 +3840,121 @@ def _ui_detection_to_segment(det: UiDetection) -> SegmentDetection:
     )
 
 
+UNASSIGNED_UIA_PARENT_RANK = 10_000
+# A parent covering at least this fraction of the screenshot cannot tell
+# landmarks apart (top-level window / monitor shell).
+_UIA_PARENT_RANK_MAX_AREA_FRAC = 0.9
+
+
+def usable_uia_parent_boxes_local(
+    parents: Any,
+    *,
+    click_xy: tuple[int, int],
+    monitor_offset: tuple[int, int],
+    leaf_screen_bbox: Any = None,
+    image_size: tuple[int, int] | None = None,
+) -> list[tuple[int, int, int, int]]:
+    """Screenshot-local parent bboxes (immediate parent first) usable for ranking.
+
+    ``parents`` is the EFP ``parents[]`` chain whose nodes may carry a screen
+    ``bbox`` xywh. A parent is kept only when it has a bbox, contains the click
+    point (so covered/overlapping panes never outrank a visible one), is larger
+    than the EFP leaf, and is not a top-level ``window`` or a near-full-image
+    container. Returns ``[]`` when no parent qualifies.
+    """
+    if not isinstance(parents, list) or not parents:
+        return []
+    ox, oy = int(monitor_offset[0]), int(monitor_offset[1])
+    cx, cy = int(click_xy[0]), int(click_xy[1])
+    leaf = _parse_screen_bbox_xywh(leaf_screen_bbox)
+    leaf_area = leaf[2] * leaf[3] if leaf is not None else 0
+    image_area = (
+        int(image_size[0]) * int(image_size[1])
+        if image_size is not None and image_size[0] > 0 and image_size[1] > 0
+        else 0
+    )
+    boxes: list[tuple[int, int, int, int]] = []
+    for parent in parents:
+        if not isinstance(parent, dict):
+            continue
+        if str(parent.get("control_type") or "").strip().lower() == "window":
+            continue
+        raw = _parse_screen_bbox_xywh(parent.get("bbox"))
+        if raw is None:
+            continue
+        local = (raw[0] - ox, raw[1] - oy, raw[2], raw[3])
+        area = local[2] * local[3]
+        if not point_in_rect_xywh(cx, cy, local):
+            continue
+        if leaf_area and area <= leaf_area:
+            continue
+        if image_area and area >= image_area * _UIA_PARENT_RANK_MAX_AREA_FRAC:
+            continue
+        if local in boxes:
+            continue
+        boxes.append(local)
+    return boxes
+
+
+def uia_parent_rank_for_detections(
+    parent_boxes: list[tuple[int, int, int, int]],
+    detections: list[UiDetection],
+) -> dict[tuple[int, int, int, int], int]:
+    """Map each detection bbox to the ordinal of its innermost containing parent.
+
+    ``parent_boxes`` is immediate-parent first (from
+    :func:`usable_uia_parent_boxes_local`). Rank 0 means inside the immediate
+    usable parent; a detection inside no parent gets
+    ``UNASSIGNED_UIA_PARENT_RANK``. Returns ``{}`` when there are no parents so
+    callers can fall back to color-segment ranking.
+    """
+    if not parent_boxes or not detections:
+        return {}
+    out: dict[tuple[int, int, int, int], int] = {}
+    for det in detections:
+        key = tuple(int(v) for v in det.bbox)
+        x, y, w, h = key
+        det_cx = x + w // 2
+        det_cy = y + h // 2
+        rank = UNASSIGNED_UIA_PARENT_RANK
+        for ordinal, box in enumerate(parent_boxes):
+            if point_in_rect_xywh(det_cx, det_cy, box):
+                rank = ordinal
+                break
+        out[key] = rank
+    return out
+
+
+def _uia_parent_ranks_for_event(
+    efp_payload: dict[str, Any] | None,
+    all_detections: list[UiDetection],
+    *,
+    click_xy: tuple[int, int],
+    monitor_offset: tuple[int, int],
+    image_size: tuple[int, int] | None,
+) -> dict[tuple[int, int, int, int], int]:
+    """Parent-bbox ranks from a press EFP payload, or ``{}`` when unavailable."""
+    if not isinstance(efp_payload, dict) or not all_detections:
+        return {}
+    boxes = usable_uia_parent_boxes_local(
+        efp_payload.get("parents"),
+        click_xy=click_xy,
+        monitor_offset=monitor_offset,
+        leaf_screen_bbox=efp_payload.get("bbox"),
+        image_size=image_size,
+    )
+    ranks = uia_parent_rank_for_detections(boxes, all_detections)
+    if ranks and all(v == UNASSIGNED_UIA_PARENT_RANK for v in ranks.values()):
+        # No landmark falls in any usable parent: let color segmentation decide.
+        return {}
+    return ranks
+
+
 def _detection_to_dict(
     det: UiDetection,
     *,
     spatial_region_rank: int = 0,
+    uia_parent_rank: int | None = None,
 ) -> dict[str, Any]:
     """Serialize a ``UiDetection`` into a JSON-friendly candidate dict."""
     payload: dict[str, Any] = {
@@ -3831,6 +3966,8 @@ def _detection_to_dict(
         "icons": det.icons,
         "spatial_region_rank": int(spatial_region_rank),
     }
+    if uia_parent_rank is not None:
+        payload["uia_parent_rank"] = int(uia_parent_rank)
     source = _detection_source(det)
     if source:
         payload["source"] = source
@@ -5553,22 +5690,35 @@ def build_vision_context_at_point(
     nearest: list[UiDetection] = []
     candidate_text = ""
     segment_result: ColorSegmentResult | None = None
+    # UIA parent bboxes (recorded on the press EFP) rank landmarks first; SLIC
+    # color segmentation only runs when no usable parent chain exists.
+    parent_ranks = _uia_parent_ranks_for_event(
+        efp_payload,
+        all_detections,
+        click_xy=(local_x, local_y),
+        monitor_offset=screenshot_offset,
+        image_size=(bgr.shape[1], bgr.shape[0]),
+    )
     if all_detections:
-        segment_detections = [_ui_detection_to_segment(det) for det in all_detections]
-        try:
-            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-            segment_result = segment_image_by_color(
-                Image.fromarray(rgb, mode="RGB"),
-                params=load_color_segment_params(),
-                detections=segment_detections,
-            )
-        except Exception:
-            segment_result = None
+        if not parent_ranks:
+            segment_detections = [
+                _ui_detection_to_segment(det) for det in all_detections
+            ]
+            try:
+                rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                segment_result = segment_image_by_color(
+                    Image.fromarray(rgb, mode="RGB"),
+                    params=load_color_segment_params(),
+                    detections=segment_detections,
+                )
+            except Exception:
+                segment_result = None
         nearest = _nearest_candidates(
             all_detections,
             local_x,
             local_y,
             segment_result=segment_result,
+            parent_ranks=parent_ranks or None,
         )
         # Click point is the geometric reference; promote a containing target or
         # a nearby-style landmark to candidates[0] for instruction naming.
@@ -5589,6 +5739,14 @@ def build_vision_context_at_point(
         _detection_to_dict(
             det,
             spatial_region_rank=spatial_ranks.get(tuple(int(v) for v in det.bbox), 0),
+            uia_parent_rank=(
+                parent_ranks.get(
+                    tuple(int(v) for v in det.bbox),
+                    UNASSIGNED_UIA_PARENT_RANK,
+                )
+                if parent_ranks
+                else None
+            ),
         )
         for det in nearest
     ]

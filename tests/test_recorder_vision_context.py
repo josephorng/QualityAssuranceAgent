@@ -985,6 +985,184 @@ def test_list_nearby_landmark_options_prefers_same_color_region() -> None:
     assert labels.index("「SamePanel」文字") < labels.index("「OtherPanel」文字")
 
 
+def test_list_nearby_landmark_options_prefers_closer_uia_parent() -> None:
+    options = list_nearby_landmark_options(
+        {
+            "local_cursor": [20, 20],
+            "candidates": [
+                {"bbox": [0, 0, 40, 40], "class_name": "text", "text": "Primary"},
+                {
+                    "bbox": [50, 10, 30, 20],
+                    "class_name": "text",
+                    "text": "FarGrandparent",
+                    "uia_parent_rank": 1,
+                    "spatial_region_rank": 0,
+                },
+                {
+                    "bbox": [150, 10, 30, 20],
+                    "class_name": "text",
+                    "text": "FarImmediate",
+                    "uia_parent_rank": 0,
+                    "spatial_region_rank": 5,
+                },
+                {
+                    "bbox": [60, 10, 30, 20],
+                    "class_name": "text",
+                    "text": "NoParent",
+                    "uia_parent_rank": 10_000,
+                    "spatial_region_rank": 0,
+                },
+            ],
+        },
+        instruction="",
+    )
+    labels = [opt["label"] for opt in options]
+    assert (
+        labels.index("「FarImmediate」文字")
+        < labels.index("「FarGrandparent」文字")
+        < labels.index("「NoParent」文字")
+    )
+
+
+def _parent_chain(*boxes: tuple[str, str, list[int] | None]) -> list[dict]:
+    chain: list[dict] = []
+    for control_type, name, bbox in boxes:
+        node: dict = {"control_type": control_type, "name": name}
+        if bbox is not None:
+            node["bbox"] = bbox
+        chain.append(node)
+    return chain
+
+
+def test_uia_parent_rank_immediate_parent_beats_grandparent() -> None:
+    from src.recorder.vision_context import (
+        UNASSIGNED_UIA_PARENT_RANK,
+        uia_parent_rank_for_detections,
+        usable_uia_parent_boxes_local,
+    )
+
+    parents = _parent_chain(
+        ("list_item", "row", [100, 100, 200, 40]),  # screen xywh, offset (100, 100)
+        ("group", "panel", [100, 100, 600, 400]),
+    )
+    boxes = usable_uia_parent_boxes_local(
+        parents,
+        click_xy=(20, 20),
+        monitor_offset=(100, 100),
+        leaf_screen_bbox=[110, 110, 20, 20],
+        image_size=(1920, 1080),
+    )
+    assert boxes == [(0, 0, 200, 40), (0, 0, 600, 400)]
+    dets = [
+        _detection_from_bbox((150, 10, 20, 20), YOLO_CLASS_TEXT, text="inRow"),
+        _detection_from_bbox((300, 100, 20, 20), YOLO_CLASS_TEXT, text="inPanel"),
+        _detection_from_bbox((900, 900, 20, 20), YOLO_CLASS_TEXT, text="outside"),
+    ]
+    ranks = uia_parent_rank_for_detections(boxes, dets)
+    assert ranks[(150, 10, 20, 20)] == 0
+    assert ranks[(300, 100, 20, 20)] == 1
+    assert ranks[(900, 900, 20, 20)] == UNASSIGNED_UIA_PARENT_RANK
+
+
+def test_uia_parent_boxes_skip_unusable_parents() -> None:
+    from src.recorder.vision_context import usable_uia_parent_boxes_local
+
+    parents = _parent_chain(
+        ("button", "same as leaf", [10, 10, 20, 20]),  # not larger than the leaf
+        ("pane", "no bbox", None),
+        ("group", "does not contain click", [500, 500, 100, 100]),
+        ("group", "good", [0, 0, 300, 200]),
+        ("window", "top level", [0, 0, 400, 300]),  # window type skipped
+        ("pane", "whole screen", [0, 0, 1900, 1070]),  # near-full image
+    )
+    boxes = usable_uia_parent_boxes_local(
+        parents,
+        click_xy=(15, 15),
+        monitor_offset=(0, 0),
+        leaf_screen_bbox=[10, 10, 20, 20],
+        image_size=(1920, 1080),
+    )
+    assert boxes == [(0, 0, 300, 200)]
+    assert (
+        usable_uia_parent_boxes_local(
+            [],
+            click_xy=(15, 15),
+            monitor_offset=(0, 0),
+            image_size=(1920, 1080),
+        )
+        == []
+    )
+
+
+def test_nearest_candidates_parent_ranks_reorder_neighbors() -> None:
+    near_far_parent = _detection_from_bbox((40, 10, 20, 20), YOLO_CLASS_TEXT, text="nearOuter")
+    far_in_parent = _detection_from_bbox((300, 10, 20, 20), YOLO_CLASS_TEXT, text="farInner")
+    primary = _detection_from_bbox((10, 10, 20, 20), YOLO_CLASS_TEXT, text="primary")
+    nearest = _nearest_candidates(
+        [near_far_parent, far_in_parent, primary],
+        20,
+        20,
+        min_multi_char_text_neighbors=None,
+        parent_ranks={
+            tuple(primary.bbox): 0,
+            tuple(near_far_parent.bbox): 1,
+            tuple(far_in_parent.bbox): 0,
+        },
+    )
+    assert [d.text for d in nearest] == ["primary", "farInner", "nearOuter"]
+
+
+def test_build_vision_context_uses_parent_bbox_rank_and_skips_segmentation(
+    tmp_path: Path,
+) -> None:
+    run_dir = tmp_path / "parent_rank"
+    (run_dir / "screenshots").mkdir(parents=True)
+    (run_dir / "screenshots" / "event_001.jpeg").write_bytes(b"x")
+    event = RecordedEvent(
+        index=1,
+        timestamp_utc="t",
+        kind="click",
+        cursor_xy=(25, 25),
+        screenshot_path=str(run_dir / "screenshots" / "event_001.jpeg"),
+        element_from_point={
+            "name": "primary",
+            "bbox": [10, 10, 30, 30],
+            "control_type": "button",
+            "parents": [
+                {"control_type": "group", "name": "row", "bbox": [0, 0, 100, 60]},
+            ],
+        },
+    )
+    fake_detections = [
+        _detection_from_bbox((10, 10, 30, 30), YOLO_CLASS_TEXT, text="primary"),
+        _detection_from_bbox((150, 10, 20, 20), YOLO_CLASS_TEXT, text="outside"),
+        _detection_from_bbox((60, 20, 20, 20), YOLO_CLASS_TEXT, text="inside"),
+    ]
+    with patch(
+        "src.recorder.vision_context.imread_bgr",
+        return_value=np.zeros((100, 200, 3), dtype=np.uint8),
+    ), patch(
+        "src.recorder.vision_context._detect_mouse_targets_from_bgr",
+        return_value=fake_detections,
+    ), patch(
+        # The YOLO/OCR fallback twin (no EFP) may still segment; the primary
+        # ranking must not.
+        "src.recorder.vision_context.segment_image_by_color",
+        return_value=_split_color_segment_result(),
+    ):
+        vision = build_vision_context_at_point(
+            event,
+            local_x=25,
+            local_y=25,
+            run_dir=run_dir,
+            persist_debug=False,
+        )
+    assert "color_segment" not in vision
+    by_text = {c["text"]: c for c in vision["candidates"]}
+    assert by_text["inside"]["uia_parent_rank"] == 0
+    assert by_text["outside"]["uia_parent_rank"] >= 10_000
+
+
 def test_nearest_candidates_uses_bbox_distance_not_center() -> None:
     """A tall control clicked on its edge ranks above text with a nearer center."""
     detections = [

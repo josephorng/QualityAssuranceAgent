@@ -172,6 +172,10 @@ _HOVER_SUBTREE_AREA_FRAC = 0.15
 _HOVER_SUBTREE_MAX_CLIMB = 12
 # EFP ControlView ancestor climb (immediate parent → root).
 _EFP_PARENTS_MAX_CLIMB = 32
+# Only the first N ancestors carry a screen ``bbox`` (landmark parent ranking);
+# one extra bounding-rect COM read per ancestor, so keep this small. Bboxes stop
+# after the top-level Window (the chain itself keeps climbing for replay gates).
+_EFP_PARENTS_BBOX_MAX = 8
 # Hover-only caps (also min'd with agent-settings settle budgets).
 _HOVER_WALK_MAX_HITS = 120
 _HOVER_WALK_MAX_NODES = 1000
@@ -1951,12 +1955,15 @@ def _element_signature(
     element: ctypes.c_void_p,
     *,
     include_scrollbar_bbox: bool = False,
+    include_bbox: bool = False,
 ) -> dict[str, Any]:
     """Lightweight ControlView fingerprint (omit empty keys).
 
-    Shape: ``{control_type?, name?, automation_id?, bbox?}``. ``bbox`` is only
+    Shape: ``{control_type?, name?, automation_id?, bbox?}``. ``bbox`` is
     attached for ScrollBar hosts when ``include_scrollbar_bbox`` is True so
-    thumb EFP peers can reuse the parent track rectangle for percent geometry.
+    thumb EFP peers can reuse the parent track rectangle for percent geometry,
+    and for any host when ``include_bbox`` is True (landmark parent ranking).
+    A node with no other fingerprint key never gets a lone ``bbox``.
     """
     out: dict[str, Any] = {}
     control_type = control_type_token_from_id(_element_control_type(element))
@@ -1970,7 +1977,10 @@ def _element_signature(
     automation_id = str(_element_automation_id(element) or "").strip()
     if automation_id:
         out["automation_id"] = automation_id
-    if include_scrollbar_bbox and _efp_parent_signature_is_scrollbar(out):
+    if out and (
+        include_bbox
+        or (include_scrollbar_bbox and _efp_parent_signature_is_scrollbar(out))
+    ):
         bounds = _element_bounding_xyxy(element)
         if bounds is not None:
             left, top, right, bottom = bounds
@@ -1989,12 +1999,15 @@ def _element_parents_chain(
 ) -> list[dict[str, Any]]:
     """Climb ControlView parents: immediate parent first → root last.
 
-    ScrollBar parents also carry screen ``bbox`` xywh for track-percent peers.
+    ScrollBar parents carry screen ``bbox`` xywh for track-percent peers. The
+    first ``_EFP_PARENTS_BBOX_MAX`` ancestors (up to the top-level Window) also
+    carry ``bbox`` so landmark ranking can use the containing parent.
     """
     chain: list[dict[str, Any]] = []
     current = element
     owned = False
     seen: set[int] = set()
+    bbox_budget = max(0, int(_EFP_PARENTS_BBOX_MAX))
     try:
         for _ in range(max(1, int(max_depth))):
             parent = _control_view_parent(automation, current)
@@ -2009,7 +2022,15 @@ def _element_parents_chain(
                 break
             if addr:
                 seen.add(addr)
-            sig = _element_signature(parent, include_scrollbar_bbox=True)
+            sig = _element_signature(
+                parent,
+                include_scrollbar_bbox=True,
+                include_bbox=bbox_budget > 0,
+            )
+            if bbox_budget > 0:
+                bbox_budget -= 1
+                if _element_control_type(parent) == _UIA_WINDOW_CONTROL_TYPE_ID:
+                    bbox_budget = 0
             if sig:
                 chain.append(sig)
             current = parent
@@ -2033,10 +2054,17 @@ def _normalize_parent_bbox_xywh(raw: Any) -> list[int] | None:
     return [x, y, w, h]
 
 
-def _normalize_parent_signature(raw: Any) -> dict[str, Any]:
+def _normalize_parent_signature(
+    raw: Any,
+    *,
+    keep_bbox: bool = True,
+) -> dict[str, Any]:
     """Copy a parent signature dict, dropping empty keys.
 
-    Preserves ScrollBar ``bbox`` xywh when present (track-percent geometry).
+    Preserves ``bbox`` xywh when present (ScrollBar track-percent geometry and
+    landmark parent ranking). A lone ``bbox`` never makes a node non-empty.
+    Pass ``keep_bbox=False`` to drop it from non-ScrollBar parents (compiled
+    tool calls must not embed volatile screen coordinates).
     """
     if not isinstance(raw, dict):
         return {}
@@ -2046,18 +2074,26 @@ def _normalize_parent_signature(raw: Any) -> dict[str, Any]:
         if text:
             out[key] = text
     bbox = _normalize_parent_bbox_xywh(raw.get("bbox"))
-    if bbox is not None and _efp_parent_signature_is_scrollbar(out):
+    if (
+        bbox is not None
+        and out
+        and (keep_bbox or _efp_parent_signature_is_scrollbar(out))
+    ):
         out["bbox"] = bbox
     return out
 
 
-def _normalize_parents_chain(raw: Any) -> list[dict[str, Any]]:
+def _normalize_parents_chain(
+    raw: Any,
+    *,
+    keep_bbox: bool = True,
+) -> list[dict[str, Any]]:
     """Normalize a parents list; drop empty nodes."""
     if not isinstance(raw, list):
         return []
     out: list[dict[str, Any]] = []
     for item in raw:
-        sig = _normalize_parent_signature(item)
+        sig = _normalize_parent_signature(item, keep_bbox=keep_bbox)
         if sig:
             out.append(sig)
     return out

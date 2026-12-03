@@ -282,7 +282,11 @@ def _element_from_point_args(
         out["value"] = str(element_from_point.get("value") or "")
     from src.recorder.uia_probe import _normalize_parents_chain
 
-    parents = _normalize_parents_chain(element_from_point.get("parents"))
+    # Landmark-ranking parent bboxes are recording-time only; keep ScrollBar ones.
+    parents = _normalize_parents_chain(
+        element_from_point.get("parents"),
+        keep_bbox=False,
+    )
     if parents:
         out["parents"] = parents
     return out

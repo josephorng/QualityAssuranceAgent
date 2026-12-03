@@ -1213,6 +1213,7 @@ def write_uia_replay_repair(
         analysis,
         control_type=control_type,
         track_percent=track_percent,
+        hub_source="uia_efp" if source == "element_from_point" else None,
     )
     if not instruction:
         return None
@@ -1300,10 +1301,13 @@ def _instruction_from_hit(
     *,
     control_type: str = "",
     track_percent: int | None = None,
+    hub_source: str | None = None,
 ) -> str | None:
     from src.recorder.analyze import rebuild_pointer_instruction
 
-    primary = _candidate(label, bbox, control_type=control_type)
+    primary = _candidate(
+        label, bbox, control_type=control_type, hub_source=hub_source
+    )
     extra = []
     for item in others:
         box, text, other_type = _labeled_parts(item)
@@ -1949,14 +1953,14 @@ def _candidate(
             "class_name": "scrollbar",
             "text": None,
         }
-        if source == "uia_efp":
-            out["source"] = "uia_efp"
+        if source in {"uia", "uia_efp"}:
+            out["source"] = source
         return out
     if label == "輸入欄" or token in {"input", "combo_box"}:
         from cua_mcp.yolo_onnx import YOLO_CLASS_INPUT
 
-        # Named field hosts (EFP Edit/ComboBox Name) keep text for
-        # 「…」文字所在的輸入欄. Bare class-only 輸入欄 stays unlabeled geometry.
+        # Named field hosts (EFP Edit/ComboBox Name) keep text so the hub is
+        # 「…」輸入欄. Bare class-only 輸入欄 stays unlabeled geometry.
         named = None if label == "輸入欄" else (label or None)
         out = {
             "bbox": [x, y, w, h],
@@ -1965,8 +1969,8 @@ def _candidate(
             "class_name": "input",
             "text": named,
         }
-        if source == "uia_efp":
-            out["source"] = "uia_efp"
+        if source in {"uia", "uia_efp"}:
+            out["source"] = source
         return out
     payload: dict[str, Any] = {
         "bbox": [x, y, w, h],
@@ -2024,7 +2028,7 @@ def _hit(
         from src.recorder.uia_probe import UIA_CONTROL_TYPE_SUFFIX
 
         # Field hosts are outside the labeled-suffix map but must stay typed so
-        # repair rebuilds 「…」文字所在的輸入欄 / 滾動條 hubs.
+        # repair rebuilds 「…」輸入欄 / 滾動條 hubs.
         if token not in UIA_CONTROL_TYPE_SUFFIX and token not in (
             "input",
             "scrollbar",

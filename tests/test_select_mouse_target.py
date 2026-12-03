@@ -6555,6 +6555,7 @@ def test_anchor_suffix_and_uia_control_type_filter(
     assert _anchor_type_suffix("「清單項目」文字") == "文字"
     assert _anchor_type_suffix("「應用程式及其他」清單項目") == "清單項目"
     assert _anchor_type_suffix("「搜尋」文字所在的輸入欄") == "輸入欄"
+    assert _anchor_type_suffix("「資料編輯列」輸入欄") == "輸入欄"
 
     text_box = _detection_from_bbox(
         (0, 0, 10, 10), YOLO_CLASS_TEXT, text="開啟", source="ocr"
@@ -7629,7 +7630,7 @@ def test_hub_is_input_or_scrollbar_named_input_and_scrollbar() -> None:
 async def test_uia_hit_input_hub_no_unique_twin_keeps_hub(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Input hubs may enter subtarget; no unique twin keeps the UIA hub center."""
+    """A non-offset EFP input click commits the hub and skips the OCR twin."""
     import numpy as np
 
     from cua_mcp import select_mouse_target as smt
@@ -7710,6 +7711,73 @@ async def test_uia_hit_input_hub_no_unique_twin_keeps_hub(
     assert found[0:2] == (uia_input.cx, uia_input.cy)
     assert found[2]["selection_method"] == "efp_path_hit"
     assert found[2]["relative_offset"] == {"dx": 0, "dy": 0}
+
+
+@pytest.mark.asyncio
+async def test_uia_efp_named_input_skips_ocr_twin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-offset EFP input click commits the leaf and does not hunt a text twin."""
+    import numpy as np
+
+    from cua_mcp import select_mouse_target as smt
+    from src.recorder.uia_replay_repair import (
+        YoloOcrMoveFallback,
+        bind_yolo_ocr_fallbacks,
+    )
+
+    uia_input = _detection_from_bbox(
+        (220, 214, 1700, 84),
+        YOLO_CLASS_INPUT,
+        text="資料編輯列",
+        source="uia_efp",
+    )
+
+    def fake_grab(*_a, **_k):
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        return [1], ["shot.png"], [(1, frame)], 0.01
+
+    def boom_finish(*_a, **_k):
+        raise AssertionError(
+            "EFP-named input must not enter uia_yolo_subtarget"
+        )
+
+    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
+    monkeypatch.setattr(
+        smt,
+        "_uia_only_detections_for_click_window",
+        lambda *_a, **_k: [uia_input],
+    )
+    monkeypatch.setattr(
+        smt,
+        "_try_uia_first_unique_select",
+        lambda *_a, **_k: (uia_input, "landmark_efp_hit"),
+    )
+    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", boom_finish)
+    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+
+    fallback = YoloOcrMoveFallback(
+        instruction="（YOLO+OCR）將滑鼠移到輸入欄，並點擊滑鼠一下。",
+    )
+    with bind_yolo_ocr_fallbacks([fallback]):
+        found = await smt.find_mouse_point(
+            "（UIA）將滑鼠移到「資料編輯列」輸入欄，並點擊滑鼠一下。",
+            click_window={
+                "hwnd": 5,
+                "title": "活頁簿1 - Excel",
+                "process_name": "EXCEL.EXE",
+                "rect": [-8, -8, 1936, 1048],
+            },
+            vision_mode="uia",
+            anchor_text="資料編輯列",
+            control_type="input",
+            recorded_efp_name="資料編輯列",
+            recorded_efp_value="",
+            hub_source="uia_efp",
+        )
+    assert found is not None
+    assert found[0:2] == (uia_input.cx, uia_input.cy)
+    assert found[2]["selection_method"] == "landmark_efp_hit"
 
 
 @pytest.mark.asyncio

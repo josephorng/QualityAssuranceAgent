@@ -325,6 +325,11 @@ def _detection_anchor_label(d: UiDetection) -> str:
             suffix = UIA_CONTROL_TYPE_SUFFIX.get(d.uia_control_type, suffix)
         if suffix:
             if d.class_name == "input":
+                # UIA/EFP Name is not on-screen text. OCR text inside the field
+                # keeps 「…」文字所在的輸入欄.
+                source = str(d.source or "").strip().lower()
+                if source in {"uia", "uia_efp"}:
+                    return f"「{visible}」輸入欄"
                 return f"「{visible}」文字所在的輸入欄"
             return f"「{visible}」{suffix}"
         return f"「{visible}」"

@@ -1291,7 +1291,7 @@ def _prefer_nested_icon_over_containing_input(
     """Prefer a smaller nested non-decorative icon over a containing Input.
 
     Runs before named-input promotion so chevron / show-password / taskbar glyph
-    clicks are not absorbed into ``「…」文字所在的輸入欄``. Input may carry
+    clicks are not absorbed into a named ``輸入欄`` hub. Input may carry
     Name/Value text; the cursor must still be on the icon (both are in ``hits``).
 
     Skips when a concrete UIA non-input leaf (e.g. EFP button) also contains the
@@ -1346,7 +1346,8 @@ def _prefer_coextensive_named_input(
 ) -> dict[str, Any] | None:
     """When a multi-char Text and an Input nearly share a bbox, prefer the Input.
 
-    Copies the Text label onto the Input so hubs become
+    Copies the Text label onto the Input so the hub is that named input.
+    A UIA/EFP name is phrased ``「…」輸入欄``; OCR text inside the field stays
     ``「…」文字所在的輸入欄``. Small leaves inside a large Input (low IoU) are
     left alone so Explorer-style named rows stay ``「…」文字``.
     """
@@ -1409,7 +1410,7 @@ def _prefer_contained_named_input(
 
     Covers WinForms TextBox cases where EFP Name bbox is slightly smaller than
     the FindAll Edit (IoU below :data:`_COEXTENSIVE_TEXT_INPUT_IOU`). Copies the
-    Name onto the Input so hubs become ``「…」文字所在的輸入欄``.
+    Name onto the Input so the hub is ``「…」輸入欄``.
     """
     texts = [c for c in hits if _uia_text_may_name_containing_input(c)]
     inputs = [
@@ -1982,6 +1983,10 @@ def format_drag_candidate_anchor(candidate: dict[str, Any]) -> str | None:
         if class_name == "unknown":
             return f"「{visible}」未知"
         if class_name == "input":
+            # UIA/EFP Name is the control's accessibility name, not text drawn
+            # in the field. OCR text inside the field keeps 文字所在的.
+            if _is_uia_family_source(str(candidate.get("source") or "")):
+                return f"「{visible}」輸入欄"
             return f"「{visible}」文字所在的輸入欄"
         return f"「{visible}」"
 
@@ -4066,8 +4071,8 @@ def _uia_primary_is_not_uia_sourced(
     """True when a UIA-path primary is named by OCR/YOLO rather than UIA.
 
     A non-UIA primary whose label equals an injected ``uia_efp`` label is a
-    YOLO box that borrowed the EFP Name (``「…」文字所在的輸入欄``) and stays
-    UIA-named. Unlabeled boxes (bare inputs, scrollbar tracks) are not OCR/YOLO
+    YOLO box that borrowed the EFP Name and stays UIA-named. Unlabeled boxes
+    (bare inputs, scrollbar tracks) are not OCR/YOLO
     names, so they are left alone.
     """
     if primary is None:

@@ -8080,8 +8080,9 @@ async def _find_mouse_point_attempt(
         is_offset_click = bool(offset_dx or offset_dy) or _is_relative_offset_position(
             instruction_text
         )
-        # Leaf/input/scrollbar may still have an in-hub twin; only empty-EFP
-        # relative-offset space clicks skip subtarget.
+        # Leaf/input/scrollbar may still have an in-hub twin. Skip subtarget
+        # for an empty-EFP relative-offset click, and for a non-offset click
+        # on an EFP-named input (the Name is not on-screen text).
         skip_yolo_subtarget = False
         # Empty recorded EFP + relative-offset → empty-space click; commit
         # anchor+(dx,dy) without in-hub YOLO subtarget / OCR twin fallthrough.
@@ -8089,7 +8090,16 @@ async def _find_mouse_point_attempt(
             is_offset_click
             and not _recorded_efp_present(recorded_efp_name, recorded_efp_value)
         )
-        if skip_yolo_subtarget_empty_offset:
+        # An EFP-named input is the click target. Its Name is not on-screen
+        # text, so a click on the field itself commits the leaf center.
+        # Offset clicks still enter the twin path (nested glyph inside the field).
+        skip_yolo_subtarget_efp_input = bool(
+            not is_offset_click
+            and str(hub_source or "").strip().lower() == "uia_efp"
+            and str(control_type_token or "").strip().lower()
+            in {"input", "combo_box"}
+        )
+        if skip_yolo_subtarget_empty_offset or skip_yolo_subtarget_efp_input:
             skip_yolo_subtarget = True
         # EFP-verified constellation synth / neighbor / data_item is the click
         # target. efp_path_hit may still refine via uia_yolo_subtarget.
@@ -8169,6 +8179,11 @@ async def _find_mouse_point_attempt(
                     _log_info(
                         "move_mouse uia_first=hit; skip uia_yolo_subtarget "
                         "for empty-EFP relative-offset"
+                    )
+                elif skip_yolo_subtarget_efp_input:
+                    _log_info(
+                        "move_mouse uia_first=hit; skip uia_yolo_subtarget "
+                        "for EFP-named input"
                     )
                 else:
                     _log_info(

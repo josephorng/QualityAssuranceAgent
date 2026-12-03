@@ -526,7 +526,7 @@ def test_select_click_primary_prefers_nested_icon_over_textless_input() -> None:
 
 
 def test_select_click_primary_prefers_nested_icon_over_named_input() -> None:
-    """Chevron / eye on a named Edit still wins over 「…」文字所在的輸入欄."""
+    """Chevron / eye on a named Edit still wins over 「…」輸入欄."""
     inp = {
         "bbox": [200, 240, 120, 40],
         "center": [260, 260],

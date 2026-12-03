@@ -61,6 +61,11 @@ def test_hub_match_fields_named_text_inside_input() -> None:
         "文件1",
         "input",
     )
+    assert hub_match_fields("（UIA）「資料編輯列」輸入欄") == (
+        "uia",
+        "資料編輯列",
+        "input",
+    )
     assert (
         hub_phrase_from_match_fields("文件1", "input", vision_mode="uia")
         == "（UIA）「文件1」輸入欄"

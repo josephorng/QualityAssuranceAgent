@@ -5793,7 +5793,7 @@ def test_rebuild_pointer_instruction_efp_input_with_nested_icon_names_textbox() 
     )
     instruction = rebuild_pointer_instruction(event, uia_vision(with_twin=False))
     assert instruction is not None
-    assert instruction.startswith("（UIA）將滑鼠移到「" + EFP_NAME + "」文字所在的輸入欄")
+    assert instruction.startswith("（UIA）將滑鼠移到「" + EFP_NAME + "」輸入欄")
     assert "左方18個像素的位置" in instruction
     target_part = instruction.split("（", 2)[-1].split("）", 1)[0]
     assert ICON_LABEL not in instruction.split("左方18個像素的位置")[0]

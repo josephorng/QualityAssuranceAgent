@@ -958,7 +958,7 @@ def test_write_repair_uses_live_uia_control_type(tmp_path: Path) -> None:
 
 
 def test_write_repair_efp_input_becomes_named_input_hub(tmp_path: Path) -> None:
-    """Chrome omnibox-shaped EFP Edit → 「…」文字所在的輸入欄, not 「…」文字."""
+    """Chrome omnibox-shaped EFP Edit → 「…」輸入欄, not 「…」文字."""
     run = tmp_path / "recording"
     (run / "events").mkdir(parents=True)
     (run / "analysis").mkdir()
@@ -1039,7 +1039,7 @@ def test_write_repair_efp_input_becomes_named_input_hub(tmp_path: Path) -> None:
     )
     assert instruction is not None
     assert instruction.startswith("（UIA）")
-    assert "「網址與搜尋列」文字所在的輸入欄" in instruction
+    assert "「網址與搜尋列」輸入欄" in instruction
     assert "「網址與搜尋列」文字（" not in instruction
     saved = json.loads((run / "analysis" / "event_006.json").read_text(encoding="utf-8"))
     assert saved["uia_replay_repair"]["control_type"] == "input"

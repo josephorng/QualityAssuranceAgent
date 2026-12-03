@@ -608,7 +608,7 @@ def test_efp_input_names_overlapping_findall_edit_in_place() -> None:
     assert promoted[0].text == "網址與搜尋列"
     assert (
         format_drag_candidate_anchor(_detection_to_dict(promoted[0]))
-        == "「網址與搜尋列」文字所在的輸入欄"
+        == "「網址與搜尋列」輸入欄"
     )
 
     vision = {
@@ -625,7 +625,7 @@ def test_efp_input_names_overlapping_findall_edit_in_place() -> None:
     )
     assert (
         instruction_for_click(event, vision)
-        == "將滑鼠移到「網址與搜尋列」文字所在的輸入欄"
+        == "將滑鼠移到「網址與搜尋列」輸入欄"
     )
 
 
@@ -657,12 +657,12 @@ def test_promote_detections_same_bbox_text_input_keeps_named_input() -> None:
     assert out[0].text == "網址與搜尋列"
     assert (
         format_drag_candidate_anchor(_detection_to_dict(out[0]))
-        == "「網址與搜尋列」文字所在的輸入欄"
+        == "「網址與搜尋列」輸入欄"
     )
 
 
 def test_coextensive_text_input_prefers_named_input_hub() -> None:
-    """Page-sized Text Name + equal Input → 「…」文字所在的輸入欄 primary."""
+    """Page-sized Text Name + equal Input → 「…」輸入欄 primary."""
     from src.recorder.analyze import instruction_for_click
     from src.recorder.models import RecordedEvent
 
@@ -703,7 +703,7 @@ def test_coextensive_text_input_prefers_named_input_hub() -> None:
     )
     assert (
         instruction_for_click(event, vision)
-        == "將滑鼠移到「文件1」文字所在的輸入欄"
+        == "將滑鼠移到「文件1」輸入欄"
     )
 
 
@@ -740,7 +740,7 @@ def test_field_sized_efp_name_inside_edit_prefers_named_input_hub() -> None:
     """WinForms TextBox: EFP Name slightly smaller than FindAll Edit → named input.
 
     IoU is below the coextensive gate (~0.59) but the Name leaf is mostly
-    inside a field-sized Edit, so the hub must be ``「…」文字所在的輸入欄``.
+    inside a field-sized Edit, so the hub must be ``「…」輸入欄``.
     """
     from src.recorder.analyze import instruction_for_click
     from src.recorder.models import RecordedEvent
@@ -795,7 +795,7 @@ def test_field_sized_efp_name_inside_edit_prefers_named_input_hub() -> None:
     )
     assert (
         instruction_for_click(event, vision)
-        == "將滑鼠移到「密碼|Textbox|txt_Password」文字所在的輸入欄"
+        == "將滑鼠移到「密碼|Textbox|txt_Password」輸入欄"
     )
 
 

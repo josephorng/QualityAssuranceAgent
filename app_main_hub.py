@@ -4285,7 +4285,11 @@ class MainHub(ctk.CTk):
                         )
 
                 # Vision prefetch can take a long time; hub already restored above.
-                self._vision_prefetch.drain_and_stop(on_progress=on_prefetch_progress)
+                # Queued (not-started) jobs are cancelled: analysis recomputes uncached events.
+                self._vision_prefetch.drain_and_stop(
+                    on_progress=on_prefetch_progress,
+                    cancel_queued=True,
+                )
                 self.after(
                     0,
                     lambda: self._on_recording_finalize_done(run_dir, event_count, analyze),

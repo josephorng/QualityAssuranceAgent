@@ -82,8 +82,14 @@ class VisionPrefetchWorker:
         timeout: float = 120.0,
         *,
         on_progress: Callable[[int, int], None] | None = None,
+        cancel_queued: bool = False,
     ) -> None:
-        """Finish queued jobs (best-effort) and stop the worker thread pool."""
+        """Finish queued jobs (best-effort) and stop the worker thread pool.
+
+        With ``cancel_queued``, jobs that have not started are cancelled up front
+        and only the already-running jobs are waited on. Analysis recomputes any
+        event that is not cached, so queued prefetch work would be redundant.
+        """
         with self._lock:
             executor = self._executor
             run_dir = self._run_dir
@@ -100,6 +106,9 @@ class VisionPrefetchWorker:
             if on_progress is not None:
                 on_progress(0, self._drain_total)
 
+        if cancel_queued:
+            for future in futures:
+                future.cancel()
         done, not_done = wait(futures, timeout=timeout)
         executor.shutdown(wait=False, cancel_futures=True)
         with self._lock:

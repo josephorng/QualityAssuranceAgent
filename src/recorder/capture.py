@@ -78,6 +78,10 @@ _DRAG_THRESHOLD_PX = 8
 _DRAG_END_UNCLAIMED = object()
 # Must exceed the double-click window so short presses still defer for double-click.
 _HOLD_THRESHOLD_S = 0.5
+# GetAsyncKeyState lags the low-level mouse hook, so a move delivered right after a
+# press (e.g. after a hook stall) can read "button up" while the button is held. Only
+# trust an OS "up" reading for a tracked press once the press is at least this old.
+_STICKY_PRESS_OS_TRUST_AFTER_S = 0.5
 # Pre-type frames are only reused when typing focus is still near the capture point.
 # Enter→app launch→type into a new dialog moves focus far away; reuse would keep a
 # stale Search/desktop frame as the text_input before-shot.
@@ -7304,8 +7308,14 @@ class RecordingSession:
             if not self._left_button_down or self._pending_click_coords is None:
                 return False
             sx, sy, _btn = self._pending_click_coords
+            down_at = self._pending_click_down_at
         os_down = _os_mouse_button_down(_VK_LBUTTON)
         if os_down is not False:
+            return False
+        if (
+            down_at is not None
+            and time.monotonic() - down_at < _STICKY_PRESS_OS_TRUST_AFTER_S
+        ):
             return False
         self._on_left_mouse_up(sx, sy, synthesized=True)
         return True

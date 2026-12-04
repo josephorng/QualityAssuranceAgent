@@ -742,6 +742,17 @@ def _key_token(key: keyboard.Key | keyboard.KeyCode) -> str | None:
     return name
 
 
+class _LiteralChar(str):
+    """A pending-text char typed with Shift (e.g. ``J``).
+
+    Under a Chinese IME, Shift+letter is committed to the app as a literal
+    capital, not IME composition, so a zh→en switch must not wipe it. Behaves
+    exactly like a normal one-character ``str`` everywhere else.
+    """
+
+    __slots__ = ()
+
+
 def _modifier_name(key: keyboard.Key | keyboard.KeyCode) -> str | None:
     if key in (keyboard.Key.ctrl, keyboard.Key.ctrl_l, keyboard.Key.ctrl_r):
         return "ctrl"
@@ -2377,15 +2388,23 @@ class RecordingSession:
 
     @staticmethod
     def _is_ime_composition_latin_char(ch: str) -> bool:
-        """True for a single A–Z/a–z key (Chinese IME Latin composition / pinyin)."""
+        """True for a single A–Z/a–z key (Chinese IME Latin composition / pinyin).
+
+        Shift-typed letters (``_LiteralChar``) are committed literal text, not
+        composition, so they are excluded.
+        """
+        if isinstance(ch, _LiteralChar):
+            return False
         return len(ch) == 1 and ("A" <= ch <= "Z" or "a" <= ch <= "z")
 
     def _sync_ime_state(self) -> ImeInputState:
         """Sample IME 中/英 mode; wipe composition Latin keys on zh→en switches.
 
         Digits, symbols, and CJK under Chinese IME are already committed into the
-        app, so they stay in the pending buffer. Only Latin letters (pinyin /
-        composition) are discarded before the English burst that follows.
+        app, so they stay in the pending buffer. Letters typed with Shift are
+        likewise committed literal capitals and are kept. Only unshifted Latin
+        letters (pinyin / composition) are discarded before the English burst
+        that follows.
         """
         state = read_ime_input_state()
         wiped: str | None = None
@@ -4650,6 +4669,7 @@ class RecordingSession:
         *,
         timestamp_utc: str | None = None,
         before_pending_left_click: bool = False,
+        literal: bool = False,
     ) -> None:
         with self._lock:
             if self._run_dir is None:
@@ -4665,7 +4685,8 @@ class RecordingSession:
 
         with self._lock:
             caret = max(0, min(self._pending_text_caret, len(self._pending_text_chars)))
-            self._pending_text_chars[caret:caret] = [char]
+            stored = _LiteralChar(char) if literal else char
+            self._pending_text_chars[caret:caret] = [stored]
             self._pending_text_caret = caret + 1
             self._note_pending_ime_locked()
         self._schedule_pre_key_settle()
@@ -7633,7 +7654,12 @@ class RecordingSession:
         # not hotkeys. Ctrl/Alt/Win (+ optional Shift) remain hotkeys.
         if mods == ["shift"]:
             if typed and typed.isprintable():
-                self._append_text_input_char(typed, cursor_xy, timestamp_utc=timestamp_utc)
+                self._append_text_input_char(
+                    typed,
+                    cursor_xy,
+                    timestamp_utc=timestamp_utc,
+                    literal=True,
+                )
                 self._log_key_press(
                     action="type",
                     token=token,
@@ -7786,5 +7812,6 @@ class RecordingSession:
                 self._pressed_modifiers.discard(mod)
             # Shift toggles 中/英 on many Chinese IMEs at key-up; wipe here so
             # composition Latin keys do not stick around for the English burst.
+            # Shift-typed capitals are already committed and are kept.
             if mod == "shift" and active:
                 self._sync_ime_state()

@@ -1478,6 +1478,57 @@ def test_ime_zh_to_en_keeps_digits_wipes_latin_composition(tmp_path) -> None:
     assert "kept='123'" in log_text
 
 
+def test_ime_zh_to_en_keeps_shift_typed_letters(tmp_path) -> None:
+    """Shift+J is a committed literal capital; only unshifted composition is wiped."""
+    from src.recorder.ime_state import ImeInputState
+
+    zh = ImeInputState(lang_id=0x0404, chinese_mode=True, conversion=1, opened=True)
+    en = ImeInputState(lang_id=0x0404, chinese_mode=False, conversion=0, opened=True)
+    calls = {"n": 0}
+
+    def fake_ime() -> ImeInputState:
+        calls["n"] += 1
+        # Calls: shift down(1), J(2), shift up(3), o(4), shift down(5) stay in 中;
+        # the final shift up (6) toggles to 英 for "oseph".
+        return zh if calls["n"] <= 5 else en
+
+    session = RecordingSession(runs_root=tmp_path)
+
+    with _default_capture_window_patches(), patch(
+        "src.recorder.capture.pyautogui.position",
+        return_value=type("P", (), {"x": 100, "y": 100})(),
+    ), patch(
+        "src.recorder.capture._capture_screenshot_at_point",
+        side_effect=_mock_screenshot,
+    ), patch(
+        "src.recorder.capture.read_ime_input_state",
+        side_effect=fake_ime,
+    ):
+        run_dir = session.start()
+        try:
+            from pynput.keyboard import Key, KeyCode
+
+            session._on_key_press(Key.shift)
+            session._on_key_press(KeyCode.from_char("J"))
+            session._on_key_release(Key.shift)
+            session._on_key_press(KeyCode.from_char("o"))
+            session._on_key_press(Key.shift)
+            session._on_key_release(Key.shift)
+            for ch in "oseph":
+                session._on_key_press(KeyCode.from_char(ch))
+        finally:
+            session.stop()
+
+    raw = json.loads((run_dir / "events" / "event_001.json").read_text(encoding="utf-8"))
+    assert raw["kind"] == "text_input"
+    assert raw["text"] == "Joseph"
+    assert raw.get("ime") == {"chinese": False, "lang_id": 0x0404}
+    log_text = (run_dir / "record.log").read_text(encoding="utf-8")
+    assert "action=ime_zh_to_en_wipe" in log_text
+    assert "wiped='o'" in log_text
+    assert "kept='J'" in log_text
+
+
 def test_chinese_ime_enter_flushes_text_without_key_step(tmp_path) -> None:
     from src.recorder.ime_state import ImeInputState
 

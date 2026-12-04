@@ -485,7 +485,112 @@ def _compile_click_family(
     return calls
 
 
-def _compile_drag(event: RecordedEvent, instruction: str) -> list[dict[str, Any]] | None:
+def _scrollbar_drag_start_identity(
+    event: RecordedEvent,
+    vision: dict[str, Any] | None,
+    *,
+    start_hints: list[Any],
+    start_instruction: str,
+) -> dict[str, Any]:
+    """UIA identity for a drag that starts on a scrollbar part (thumb/page).
+
+    Without this, a scrollbar drag compiles to a bare instruction, so replay's
+    UIA-first pass has no ``hub_source``/Name/parents and never runs
+    constellation-EFP. The press EFP is a child part; the hub is its ScrollBar
+    ancestor, so Name and the parent chain are taken from that ScrollBar
+    (chain starts at the ScrollBar to match live chains from track points).
+
+    Stamped only when the primary vision candidate is ``uia_efp``. Returns ``{}``
+    otherwise, including for the YOLO+OCR twin compile.
+    """
+    from src.recorder.uia_probe import (
+        _efp_parent_signature_is_scrollbar,
+        _normalize_parents_chain,
+        efp_payload_is_scrollbar_part,
+    )
+
+    if _hub_source_from_vision(vision) != "uia_efp":
+        return {}
+    efp = event.element_from_point
+    if not isinstance(efp, dict) or not efp_payload_is_scrollbar_part(efp):
+        return {}
+    chain = _normalize_parents_chain(efp.get("parents"), keep_bbox=True)
+    start_idx = next(
+        (
+            idx
+            for idx, sig in enumerate(chain)
+            if _efp_parent_signature_is_scrollbar(sig)
+        ),
+        None,
+    )
+    if start_idx is None:
+        return {}
+    scroll_chain = chain[start_idx:]
+    scroll_bar = scroll_chain[0]
+    out: dict[str, Any] = {
+        "start_hub_source": "uia_efp",
+        "start_control_type": "scrollbar",
+    }
+    name = str(scroll_bar.get("name") or "").strip()
+    if name:
+        out["start_name"] = name
+    # Volatile screen bboxes stay out of tool args (track geometry comes from
+    # the vision candidate below, not from the recorded chain).
+    out["start_parents"] = [
+        {k: v for k, v in sig.items() if k != "bbox"} for sig in scroll_chain
+    ]
+    geometry = _scrollbar_drag_start_geometry(
+        vision, start_hints, start_instruction
+    )
+    if geometry is not None:
+        out["start_landmark_geometry"] = geometry
+    return out
+
+
+def _scrollbar_drag_start_geometry(
+    vision: dict[str, Any] | None,
+    start_hints: list[Any],
+    start_instruction: str,
+) -> dict[str, Any] | None:
+    """Landmark geometry anchored on the scrollbar track center (primary candidate)."""
+    if not isinstance(vision, dict):
+        return None
+    candidates = vision.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        return None
+    primary = candidates[0]
+    if not isinstance(primary, dict):
+        return None
+    bbox = primary.get("bbox")
+    if not (isinstance(bbox, (list, tuple)) and len(bbox) == 4):
+        return None
+    try:
+        bx, by, bw, bh = (int(v) for v in bbox[:4])
+    except (TypeError, ValueError):
+        return None
+    if bw <= 0 or bh <= 0:
+        return None
+    from src.recorder.vision_context import trim_vision_candidates_near_click
+
+    geometry_vision = vision
+    trimmed = trim_vision_candidates_near_click(vision)
+    if isinstance(trimmed, dict):
+        geometry_vision = trimmed
+    return build_landmark_geometry(
+        geometry_vision,
+        start_hints,
+        target_xy=(bx + bw // 2, by + bh // 2),
+        target_label=start_instruction,
+        min_landmarks=None,
+    )
+
+
+def _compile_drag(
+    event: RecordedEvent,
+    instruction: str,
+    *,
+    vision: dict[str, Any] | None = None,
+) -> list[dict[str, Any]] | None:
     if event.kind != "drag":
         return None
     mode, body = split_vision_mode(instruction.strip())
@@ -522,6 +627,15 @@ def _compile_drag(event: RecordedEvent, instruction: str) -> list[dict[str, Any]
         args["start_click_window"] = event.click_window
     if isinstance(event.end_click_window, dict):
         args["destination_click_window"] = event.end_click_window
+    start_hints = list(buckets.get("起點") or []) or list(buckets.get("附近") or [])
+    args.update(
+        _scrollbar_drag_start_identity(
+            event,
+            vision,
+            start_hints=start_hints,
+            start_instruction=start,
+        )
+    )
     return [_call("drag", **args)]
 
 
@@ -651,7 +765,7 @@ def compile_tool_calls(
     elif kind == "wait":
         compiled = _compile_wait(event, goal)
     elif kind == "drag":
-        compiled = _compile_drag(event, goal)
+        compiled = _compile_drag(event, goal, vision=resolved_vision)
     elif kind == "scroll":
         compiled = _compile_scroll(event, goal, vision=resolved_vision)
     elif kind in _CLICK_POINTER_KINDS:

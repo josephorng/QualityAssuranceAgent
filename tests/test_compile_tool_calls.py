@@ -595,6 +595,111 @@ def test_compile_drag_scrollbar_track_percent_trailing_nearby() -> None:
     ]
 
 
+def _scrollbar_thumb_efp() -> dict:
+    """Press EFP on a scrollbar thumb; ScrollBar ancestor carries Name + bbox."""
+    return {
+        "name": "Position",
+        "value": "",
+        "bbox": [2271, 764, 23, 158],
+        "control_type": "thumb",
+        "parents": [
+            {
+                "control_type": "scrollbar",
+                "name": "Vertical scrollbar",
+                "bbox": [2270, 737, 26, 764],
+            },
+            {"control_type": "group", "name": "Data Area", "bbox": [620, 737, 1676, 764]},
+            {"automation_id": "grid_Info", "bbox": [620, 737, 1676, 764]},
+        ],
+    }
+
+
+def _uia_scrollbar_vision(*, primary_source: str = "uia_efp") -> dict:
+    def _text(label: str, bbox: tuple[int, int, int, int]) -> dict:
+        return {"bbox": list(bbox), "class_name": "text", "text": label, "icons": []}
+
+    return {
+        "used_vision": True,
+        "candidates": [
+            {
+                "bbox": [2270, 737, 26, 764],
+                "class_name": "scrollbar",
+                "text": None,
+                "icons": [],
+                "source": primary_source,
+            },
+            _text("遠端操作", (2000, 600, 120, 30)),
+            _text("登入", (2100, 900, 60, 30)),
+        ],
+    }
+
+
+_SCROLLBAR_DRAG_INSTRUCTION = (
+    "（UIA）從滾動條的值0處拖到值30處（在「遠端操作」文字的左邊、"
+    "在「登入」文字的右邊）"
+)
+
+
+def test_compile_drag_scrollbar_start_carries_uia_identity() -> None:
+    event = _event(kind="drag", element_from_point=_scrollbar_thumb_efp())
+    calls = compile_tool_calls(
+        event,
+        _SCROLLBAR_DRAG_INSTRUCTION,
+        vision=_uia_scrollbar_vision(),
+    )
+    assert calls is not None
+    args = calls[0]["arguments"]
+    assert args["start_hub_source"] == "uia_efp"
+    assert args["start_control_type"] == "scrollbar"
+    assert args["start_name"] == "Vertical scrollbar"
+    # Chain starts at the ScrollBar (live chains from track points start there too).
+    # Volatile bboxes are not embedded in tool args.
+    assert args["start_parents"] == [
+        {"control_type": "scrollbar", "name": "Vertical scrollbar"},
+        {"control_type": "group", "name": "Data Area"},
+        {"automation_id": "grid_Info"},
+    ]
+    assert "start_value" not in args
+    geometry = args["start_landmark_geometry"]
+    assert geometry["version"] == 1
+    assert len(geometry["landmarks"]) == 2
+    # Destination is a plain value target; no start identity leaks into it.
+    assert not any(k.startswith("destination_") and "hub" in k for k in args)
+
+
+def test_compile_drag_scrollbar_identity_skipped_for_ocr_twin() -> None:
+    event = _event(kind="drag", element_from_point=_scrollbar_thumb_efp())
+    calls = compile_tool_calls(
+        event,
+        _SCROLLBAR_DRAG_INSTRUCTION,
+        vision=_uia_scrollbar_vision(primary_source="yolo"),
+    )
+    assert calls is not None
+    args = calls[0]["arguments"]
+    assert "start_hub_source" not in args
+    assert "start_parents" not in args
+    assert "start_landmark_geometry" not in args
+
+
+def test_compile_drag_non_scrollbar_press_has_no_start_identity() -> None:
+    efp = {
+        "name": "Desktop",
+        "value": "",
+        "bbox": [0, 0, 100, 40],
+        "control_type": "text",
+        "parents": [{"control_type": "pane", "name": "Desktop"}],
+    }
+    event = _event(kind="drag", element_from_point=efp)
+    calls = compile_tool_calls(
+        event,
+        "從「A」圖示拖到「B」文字",
+        vision=_uia_scrollbar_vision(),
+    )
+    assert calls is not None
+    args = calls[0]["arguments"]
+    assert not any(k.startswith("start_") and k != "start_instruction" for k in args)
+
+
 def test_compile_drag_passes_start_and_destination_click_windows() -> None:
     start_window = {"hwnd": 1, "title": "圖片", "rect": [0, 0, 800, 600]}
     end_window = {"hwnd": 2, "title": "下載", "rect": [900, 0, 700, 500]}

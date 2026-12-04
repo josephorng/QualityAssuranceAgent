@@ -542,6 +542,12 @@ async def _drag(
     destination_click_window: dict | None = None,
     duration: float = 0.5,
     button: str = "left",
+    start_hub_source: str | None = None,
+    start_landmark_geometry: dict[str, Any] | None = None,
+    start_control_type: str | None = None,
+    start_name: str | None = None,
+    start_value: str | None = None,
+    start_parents: list | None = None,
 ) -> dict[str, Any]:
     if is_smart_mode():
         # Smart mode: one-pass multimodal selection (same path as move_mouse_visual).
@@ -561,6 +567,12 @@ async def _drag(
             start_instruction,
             nearby_objects=start_nearby_objects,
             click_window=start_click_window,
+            landmark_geometry=start_landmark_geometry,
+            control_type=start_control_type,
+            recorded_efp_name=start_name,
+            recorded_efp_value=start_value,
+            hub_source=start_hub_source,
+            recorded_efp_parents=start_parents,
         )
         x1, y1, start_meta = _override_scrollbar_drag_start_to_live_thumb(
             x1,

@@ -305,6 +305,12 @@ async def drag(
     destination_click_window: dict | None = None,
     duration: float = 0.5,
     button: str = "left",
+    start_hub_source: str | None = None,
+    start_landmark_geometry: dict | None = None,
+    start_control_type: str | None = None,
+    start_name: str | None = None,
+    start_value: str | None = None,
+    start_parents: list | None = None,
 ):
     '''
     Drag from the UI target matching start_instruction to the target matching
@@ -321,6 +327,10 @@ async def drag(
     to gate OCR/enhance to the drag source window during replay, same as move_mouse click_window.
     destination_click_window: optional release-time window payload from recording (local rect)
     used to gate OCR/enhance to the drop window during replay.
+    start_hub_source / start_landmark_geometry / start_control_type / start_name /
+    start_value / start_parents: optional recorded UIA identity for the start
+    target (same meaning as move_mouse). Scrollbar drags carry these so replay can
+    run constellation-EFP and ancestor-path lookup before YOLO+OCR.
     '''
     return await _drag(
         start_instruction=start_instruction,
@@ -331,6 +341,12 @@ async def drag(
         destination_click_window=destination_click_window,
         duration=duration,
         button=button,
+        start_hub_source=start_hub_source,
+        start_landmark_geometry=start_landmark_geometry,
+        start_control_type=start_control_type,
+        start_name=start_name,
+        start_value=start_value,
+        start_parents=start_parents,
     )
 
 

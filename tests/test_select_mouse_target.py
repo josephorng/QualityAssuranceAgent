@@ -1164,6 +1164,108 @@ def test_detect_persists_debug_layers_yolo_and_uia(
     )
 
 
+def _scrollbar_track_probe(name: str):
+    """Point probe shaped like ``_scrollbar_identity_probe`` (ScrollBar track hit)."""
+
+    def _probe(x: int, y: int):
+        return ("", (2270, 737, 26, 764), "scrollbar", name, "")
+
+    return _probe
+
+
+def test_scrollbar_identity_probe_climbs_to_scrollbar_track() -> None:
+    from cua_mcp.select_mouse_target import _scrollbar_identity_probe
+
+    chain = [
+        {"control_type": "group", "name": "Data Area"},
+        {"control_type": "scrollbar", "name": "Vertical scrollbar", "bbox": [2270, 737, 26, 764]},
+    ]
+    got = _scrollbar_identity_probe(2283, 900, parents_probe_fn=lambda x, y: chain)
+    assert got == ("", (2270, 737, 26, 764), "scrollbar", "Vertical scrollbar", "")
+
+
+def test_scrollbar_identity_probe_none_without_scrollbar_ancestor() -> None:
+    from cua_mcp.select_mouse_target import _scrollbar_identity_probe
+
+    chain = [{"control_type": "group", "name": "Data Area"}]
+    assert _scrollbar_identity_probe(1, 2, parents_probe_fn=lambda x, y: chain) is None
+
+
+def test_verify_scrollbar_hub_geometry_commits_track_on_name_match() -> None:
+    from cua_mcp.select_mouse_target import (
+        YOLO_CLASS_SCROLLBAR,
+        _verify_scrollbar_hub_geometry,
+    )
+
+    det, point, reason = _verify_scrollbar_hub_geometry(
+        [],
+        synth=(2283, 1119),
+        recorded_name="Vertical scrollbar",
+        recorded_value="",
+        point_probe_fn=_scrollbar_track_probe("Vertical scrollbar"),
+    )
+    assert reason == "hit"
+    assert det is not None
+    assert int(det.class_id) == YOLO_CLASS_SCROLLBAR
+    assert tuple(det.bbox) == (2270, 737, 26, 764)
+    assert point == (det.cx, det.cy)
+
+
+def test_verify_scrollbar_hub_geometry_misses_on_name_mismatch() -> None:
+    from cua_mcp.select_mouse_target import _verify_scrollbar_hub_geometry
+
+    det, point, reason = _verify_scrollbar_hub_geometry(
+        [],
+        synth=(2283, 1119),
+        recorded_name="Vertical scrollbar",
+        recorded_value="",
+        point_probe_fn=_scrollbar_track_probe("Horizontal scrollbar"),
+    )
+    assert (det, point, reason) == (None, None, "miss")
+
+
+def test_verify_geometry_candidates_routes_scrollbar_token() -> None:
+    from cua_mcp.select_mouse_target import _verify_geometry_candidates_with_efp
+
+    det, _point, reason = _verify_geometry_candidates_with_efp(
+        [],
+        synth=(2283, 1119),
+        geom_det=None,
+        recorded_name="Vertical scrollbar",
+        recorded_value="",
+        point_probe_fn=_scrollbar_track_probe("Vertical scrollbar"),
+        control_type_token="scrollbar",
+    )
+    assert reason == "hit"
+    assert det is not None and tuple(det.bbox) == (2270, 737, 26, 764)
+
+
+def test_uia_first_efp_path_hit_commits_scrollbar_track() -> None:
+    from cua_mcp.select_mouse_target import (
+        YOLO_CLASS_SCROLLBAR,
+        _try_uia_first_unique_select,
+    )
+
+    hit = ((2270, 737, 26, 764), "Vertical scrollbar", "", "scrollbar")
+    det, reason = _try_uia_first_unique_select(
+        [],
+        anchor="（UIA）滾動條的值0處",
+        nearby_hints=[],
+        nearby_labels=[],
+        nearby_phrases=[],
+        control_type_token="scrollbar",
+        recorded_efp_name="Vertical scrollbar",
+        recorded_efp_value="",
+        hub_source="uia_efp",
+        recorded_efp_parents=None,
+        efp_path_lookup_fn=lambda name, value, type_id, parents: hit,
+    )
+    assert reason == "efp_path_hit"
+    assert det is not None
+    assert int(det.class_id) == YOLO_CLASS_SCROLLBAR
+    assert tuple(det.bbox) == (2270, 737, 26, 764)
+
+
 def test_normalize_nearby_labels_strips_and_dedupes() -> None:
     assert _normalize_nearby_labels(None) == []
     assert _normalize_nearby_labels([]) == []

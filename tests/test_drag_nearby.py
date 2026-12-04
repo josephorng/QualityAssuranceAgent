@@ -495,6 +495,7 @@ async def test_drag_gates_start_and_destination_to_their_click_windows(
         instruction: str,
         nearby_objects: list[str] | None = None,
         click_window: dict | None = None,
+        **_kwargs,
     ):
         del nearby_objects
         seen.append((instruction, click_window))

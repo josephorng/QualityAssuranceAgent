@@ -884,6 +884,30 @@ def test_move_fallback_rejects_findall_hub_source() -> None:
     assert fb_efp is not None
     assert fb_efp.hub_source == "uia_efp"
 
+
+def test_move_fallback_drag_start_reads_start_identity_keys() -> None:
+    from src.recorder.uia_replay_repair import _move_fallback_from_args
+
+    geometry = {"version": 1, "landmarks": [], "scale": 1.0}
+    fb = _move_fallback_from_args(
+        {
+            "start_instruction": "（YOLO+OCR）滾動條的值0處",
+            "start_hub_source": "uia_efp",
+            "start_landmark_geometry": geometry,
+            # Unprefixed keys belong to move_mouse and must not feed the drag start.
+            "landmark_geometry": {"version": 1, "landmarks": [{"label": "x"}]},
+            "hub_source": "findall",
+        },
+        instruction_key="start_instruction",
+        nearby_key="start_nearby_objects",
+        geometry_key="start_landmark_geometry",
+        hub_key="start_hub_source",
+    )
+    assert fb is not None
+    assert fb.hub_source == "uia_efp"
+    assert fb.landmark_geometry == geometry
+
+
 def test_write_repair_uses_live_uia_control_type(tmp_path: Path) -> None:
     run = tmp_path / "recording"
     (run / "events").mkdir(parents=True)

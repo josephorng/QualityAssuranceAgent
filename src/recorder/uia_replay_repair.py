@@ -158,12 +158,14 @@ def _move_fallback_from_args(
     *,
     instruction_key: str,
     nearby_key: str,
+    geometry_key: str = "landmark_geometry",
+    hub_key: str = "hub_source",
 ) -> YoloOcrMoveFallback | None:
     instruction = str(args.get(instruction_key) or "").strip()
     if not instruction:
         return None
-    geometry = args.get("landmark_geometry")
-    raw_hub = args.get("hub_source")
+    geometry = args.get(geometry_key)
+    raw_hub = args.get(hub_key)
     # Sole hub provenance is uia_efp; never accept legacy findall.
     hub_source = (
         "uia_efp"
@@ -378,6 +380,8 @@ def yolo_ocr_fallback_slots(
                     args,
                     instruction_key="start_instruction",
                     nearby_key="start_nearby_objects",
+                    geometry_key="start_landmark_geometry",
+                    hub_key="start_hub_source",
                 )
             )
             slots.append(

@@ -4745,6 +4745,45 @@ def _efp_name_value_matches(
     return True
 
 
+def _scrollbar_identity_probe(
+    x: int,
+    y: int,
+    *,
+    parents_probe_fn: Any | None = None,
+) -> tuple[str, Any, str, str, str] | None:
+    """Probe a scrollbar part and report the ScrollBar ancestor's identity.
+
+    A point on the thumb or page area resolves to a child part, not the hub.
+    The hub is the ScrollBar ancestor, so this climbs the live parent chain and
+    returns the ``uia_text_element_at_point`` 5-tuple shape
+    ``(label, bbox, control_type, name, value)`` with the ScrollBar's Name, an
+    empty Value, and the ScrollBar track bbox. Returns ``None`` when no
+    ScrollBar ancestor (with bbox) is found.
+    """
+    from src.recorder.uia_probe import (
+        _efp_parent_signature_is_scrollbar,
+        _normalize_parent_bbox_xywh,
+        parents_chain_at_point,
+    )
+
+    chain_probe = parents_probe_fn or parents_chain_at_point
+    try:
+        chain = chain_probe(int(x), int(y)) or []
+    except Exception:
+        return None
+    for sig in chain:
+        if not isinstance(sig, dict):
+            continue
+        if not _efp_parent_signature_is_scrollbar(sig):
+            continue
+        bbox = _normalize_parent_bbox_xywh(sig.get("bbox"))
+        if bbox is None:
+            return None
+        name = str(sig.get("name") or "").strip()
+        return ("", tuple(bbox), "scrollbar", name, "")
+    return None
+
+
 def _probe_efp_name_value_at(
     x: int,
     y: int,
@@ -5411,6 +5450,79 @@ def _offset_synth_lands_on_glyph(
     return x <= sx < x + w and y <= sy < y + h
 
 
+def _verify_scrollbar_hub_geometry(
+    pool: list[UiDetection],
+    *,
+    synth: tuple[int, int],
+    recorded_name: str,
+    recorded_value: str,
+    point_probe_fn: Any | None = None,
+) -> tuple[UiDetection | None, tuple[int, int] | None, str]:
+    """Constellation verify for a ``scrollbar`` hub.
+
+    The hub is the ScrollBar, not the thumb or page part under the synth point.
+    EFP at the synth (and then at nearby SCROLLBAR pool boxes) climbs to the
+    ScrollBar ancestor via :func:`_scrollbar_identity_probe`, and a hit commits
+    a ``YOLO_CLASS_SCROLLBAR`` detection on the track bbox (never a TEXT leaf
+    snap). Returns ``(det, point, "hit")`` or ``(None, None, "miss")``.
+    """
+    rn = str(recorded_name or "").strip()
+    rv = str(recorded_value or "").strip()
+    probe = point_probe_fn
+    if probe is None:
+
+        def probe(px: int, py: int) -> Any:
+            return _scrollbar_identity_probe(px, py)
+
+    probed: list[str] = []
+
+    def _try_point(px: int, py: int, kind: str) -> UiDetection | None:
+        live_name, live_value, bbox = _probe_efp_leaf_at(
+            int(px), int(py), point_probe_fn=probe
+        )
+        probed.append(
+            f"[{kind}] point=[{int(px)},{int(py)}] "
+            f"name={live_name!r} value={live_value!r}"
+        )
+        if bbox is None or not _efp_name_value_matches(
+            live_name, live_value, rn, rv
+        ):
+            return None
+        return _detection_from_bbox(
+            bbox,
+            YOLO_CLASS_SCROLLBAR,
+            text=None,
+            source="uia_efp",
+            uia_control_type="scrollbar",
+        )
+
+    det = _try_point(int(synth[0]), int(synth[1]), "synth")
+    if det is not None:
+        return det, (int(det.cx), int(det.cy)), "hit"
+
+    scrollbar_pool = [
+        d
+        for d in pool
+        if int(d.class_id) == YOLO_CLASS_SCROLLBAR
+        or str(d.class_name or "").strip().lower() == "scrollbar"
+    ]
+    scrollbar_pool.sort(
+        key=lambda d: (int(d.cx) - int(synth[0])) ** 2
+        + (int(d.cy) - int(synth[1])) ** 2
+    )
+    for box in scrollbar_pool:
+        det = _try_point(int(box.cx), int(box.cy), "pool")
+        if det is not None:
+            return det, (int(det.cx), int(det.cy)), "hit"
+
+    _log_info(
+        "move_mouse uia_first scrollbar_efp_miss "
+        f"synth=[{int(synth[0])},{int(synth[1])}] "
+        f"pool_scrollbars={len(scrollbar_pool)} probed={probed!r}"
+    )
+    return None, None, "miss"
+
+
 def _verify_geometry_candidates_with_efp(
     pool: list[UiDetection],
     *,
@@ -5447,6 +5559,15 @@ def _verify_geometry_candidates_with_efp(
         if geom_det is not None:
             return geom_det, (int(geom_det.cx), int(geom_det.cy)), "hit"
         return None, (int(synth[0]), int(synth[1])), "synth_hit"
+
+    if str(control_type_token or "").strip().lower() == "scrollbar":
+        return _verify_scrollbar_hub_geometry(
+            pool,
+            synth=synth,
+            recorded_name=rn,
+            recorded_value=rv,
+            point_probe_fn=point_probe_fn,
+        )
 
     # Live EFP Name/Value samples for miss diagnostics (hit path still logs itself).
     probed: list[str] = []
@@ -6121,7 +6242,7 @@ def _try_uia_first_unique_select(
         )
         det = _detection_from_bbox(
             (sx, sy, sw, sh),
-            YOLO_CLASS_TEXT,
+            YOLO_CLASS_SCROLLBAR if token == "scrollbar" else YOLO_CLASS_TEXT,
             text=label,
             source="uia_efp",
             uia_control_type=live_ct or token or None,
@@ -8099,7 +8220,18 @@ async def _find_mouse_point_attempt(
             and str(control_type_token or "").strip().lower()
             in {"input", "combo_box"}
         )
-        if skip_yolo_subtarget_empty_offset or skip_yolo_subtarget_efp_input:
+        # A scrollbar hub is the track itself. A non-offset click on it commits
+        # the UIA ScrollBar box; the thumb/page YOLO subtargets are not the hub.
+        skip_yolo_subtarget_scrollbar = bool(
+            not is_offset_click
+            and str(hub_source or "").strip().lower() == "uia_efp"
+            and str(control_type_token or "").strip().lower() == "scrollbar"
+        )
+        if (
+            skip_yolo_subtarget_empty_offset
+            or skip_yolo_subtarget_efp_input
+            or skip_yolo_subtarget_scrollbar
+        ):
             skip_yolo_subtarget = True
         # EFP-verified constellation synth / neighbor / data_item is the click
         # target. efp_path_hit may still refine via uia_yolo_subtarget.

@@ -150,15 +150,117 @@ def _dump_windows_fatal(code: int) -> None:
         _fault_dump_in_progress = False
 
 
+_native_veh_stub_keepalive: list[Any] = []
+_unhandled_filter_callback: Any = None
+
+
+def _build_native_veh_stub() -> bytes:
+    """x64 machine code for the VEH, with no Python calls.
+
+    ``LONG stub(EXCEPTION_POINTERS *p)``:
+      * ``EXCEPTION_BREAKPOINT``: if continuable, ``CONTEXT.Rip += 1`` and
+        return ``EXCEPTION_CONTINUE_EXECUTION``; else ``CONTINUE_SEARCH``.
+      * everything else (including transient COM codes, and first-chance
+        access violations that native code handles itself): ``CONTINUE_SEARCH``.
+    """
+    code = bytearray()
+    code += b"\x48\x8b\x01"  # mov rax, [rcx]        ; ExceptionRecord
+    code += b"\x8b\x10"  # mov edx, [rax]             ; ExceptionCode
+    code += b"\x81\xfa" + _EXCEPTION_BREAKPOINT.to_bytes(4, "little")  # cmp edx, imm32
+    code += b"\x75"  # jne ret_search (rel8, patched)
+    jne_pos = len(code)
+    code += b"\x00"
+    code += b"\xf7\x40\x04\x01\x00\x00\x00"  # test dword [rax+4], NONCONTINUABLE
+    code += b"\x75"  # jnz ret_search (rel8, patched)
+    jnz_pos = len(code)
+    code += b"\x00"
+    code += b"\x48\x8b\x51\x08"  # mov rdx, [rcx+8]  ; ContextRecord
+    code += b"\x48\x83\x82" + _CONTEXT_RIP_OFFSET.to_bytes(4, "little") + b"\x01"
+    code += b"\xb8\xff\xff\xff\xff"  # mov eax, -1 (CONTINUE_EXECUTION)
+    code += b"\xc3"  # ret
+
+    ret_search = len(code)
+    code[jne_pos] = ret_search - (jne_pos + 1)
+    code[jnz_pos] = ret_search - (jnz_pos + 1)
+    code += b"\x31\xc0"  # xor eax, eax (CONTINUE_SEARCH)
+    code += b"\xc3"  # ret
+    return bytes(code)
+
+
+def _allocate_native_veh_stub() -> int:
+    """Copy the native VEH stub into executable memory; 0 if unavailable (non-x64)."""
+    if os.name != "nt" or ctypes.sizeof(ctypes.c_void_p) != 8:
+        return 0
+    try:
+        stub = _build_native_veh_stub()
+        virtual_alloc = ctypes.windll.kernel32.VirtualAlloc
+        virtual_alloc.restype = ctypes.c_void_p
+        virtual_alloc.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_ulong,
+            ctypes.c_ulong,
+        ]
+        # MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE
+        mem = virtual_alloc(None, len(stub), 0x3000, 0x40)
+        if not mem:
+            return 0
+        ctypes.memmove(mem, stub, len(stub))
+        _native_veh_stub_keepalive.append(mem)
+        return int(mem)
+    except Exception:
+        return 0
+
+
+def _install_unhandled_exception_dump() -> None:
+    """Dump Python stacks only for SEH that no handler handled (the process dies).
+
+    A VEH sees *first-chance* exceptions, many of which are benign: native code
+    (Winsock, gevent, COM, drivers) routinely takes and handles an access
+    violation internally. Dumping from the VEH treated those as fatal. The
+    unhandled-exception filter only runs when nothing handled it, so it is the
+    right place to dump.
+    """
+    global _unhandled_filter_callback
+    if os.name != "nt" or _unhandled_filter_callback is not None:
+        return
+    filter_type = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)
+
+    @filter_type
+    def _filter(exc_ptrs: int) -> int:
+        try:
+            code = 0
+            if exc_ptrs:
+                record_addr = ctypes.c_void_p.from_address(exc_ptrs).value
+                if record_addr:
+                    code = ctypes.c_ulong.from_address(record_addr).value
+            _dump_windows_fatal(code & 0xFFFFFFFF)
+        except Exception:
+            pass
+        return _EXCEPTION_CONTINUE_SEARCH
+
+    set_filter = ctypes.windll.kernel32.SetUnhandledExceptionFilter
+    set_filter.argtypes = [filter_type]
+    set_filter.restype = ctypes.c_void_p
+    set_filter(_filter)
+    _unhandled_filter_callback = _filter
+
+
 def _install_nonfatal_com_veh() -> None:
-    """Windows VEH: silence transient COM SEH; dump only real fatals.
+    """Windows VEH: skip int3 breakpoints; let transient COM SEH propagate.
 
     COM allowlist codes use ``EXCEPTION_CONTINUE_SEARCH`` so ole32 can turn
     ``RaiseException(hr)`` into a failed HRESULT. ``CONTINUE_EXECUTION`` on
-    those codes re-raises until stack overflow.
+    those codes re-raises until stack overflow. Breakpoints skip the int3 via
+    ``CONTINUE_EXECUTION``.
 
-    Breakpoints skip the int3 via ``CONTINUE_EXECUTION``. Fatals call
-    ``faulthandler.dump_traceback`` then continue the search.
+    A VEH runs on *every* first-chance SEH on whatever thread raised it,
+    including while CPython has an exception pending (e.g. a socket
+    ``TimeoutError``). Entering a Python callback then fails with
+    ``SystemError: ... returned a result with an exception set`` and clobbers
+    the pending exception (this crashed recording during Triton inference). So
+    on x64 the VEH is a native stub that never calls Python; real fatals are
+    dumped from the unhandled-exception filter instead.
     """
     global _nonfatal_com_veh_handler, _nonfatal_com_veh_handle
     if os.name != "nt":
@@ -166,54 +268,41 @@ def _install_nonfatal_com_veh() -> None:
     if _nonfatal_com_veh_handle is not None:
         return
 
-    class _EXCEPTION_RECORD(ctypes.Structure):
-        pass
+    _install_unhandled_exception_dump()
 
-    _EXCEPTION_RECORD._fields_ = [
-        ("ExceptionCode", ctypes.c_ulong),
-        ("ExceptionFlags", ctypes.c_ulong),
-        ("ExceptionRecord", ctypes.POINTER(_EXCEPTION_RECORD)),
-        ("ExceptionAddress", ctypes.c_void_p),
-        ("NumberParameters", ctypes.c_ulong),
-        ("ExceptionInformation", ctypes.c_ulonglong * 15),
-    ]
+    add_veh = ctypes.windll.kernel32.AddVectoredExceptionHandler
+    add_veh.restype = ctypes.c_void_p
 
-    class _EXCEPTION_POINTERS(ctypes.Structure):
-        _fields_ = [
-            ("ExceptionRecord", ctypes.POINTER(_EXCEPTION_RECORD)),
-            ("ContextRecord", ctypes.c_void_p),
-        ]
+    stub_mem = _allocate_native_veh_stub()
+    if stub_mem:
+        add_veh.argtypes = [ctypes.c_ulong, ctypes.c_void_p]
+        handle = add_veh(1, stub_mem)
+        if handle:
+            _nonfatal_com_veh_handle = handle
+        return
 
-    handler_type = ctypes.WINFUNCTYPE(
-        ctypes.c_long, ctypes.POINTER(_EXCEPTION_POINTERS)
-    )
+    # 32-bit fallback: Python handler restricted to breakpoints.
+    handler_type = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)
 
     @handler_type
-    def _handler(exc_info: Any) -> int:
+    def _handler(exc_ptrs: int) -> int:
         try:
-            record = exc_info.contents.ExceptionRecord
-            if not record:
+            record_addr = ctypes.c_void_p.from_address(exc_ptrs).value
+            if not record_addr:
                 return _EXCEPTION_CONTINUE_SEARCH
-            flags = int(record.contents.ExceptionFlags) & 0xFFFFFFFF
-            code = int(record.contents.ExceptionCode) & 0xFFFFFFFF
-            if code == _EXCEPTION_BREAKPOINT:
-                if flags & _EXCEPTION_NONCONTINUABLE:
-                    return _EXCEPTION_CONTINUE_SEARCH
-                ctx = exc_info.contents.ContextRecord
+            code = ctypes.c_ulong.from_address(record_addr).value & 0xFFFFFFFF
+            flags = ctypes.c_ulong.from_address(record_addr + 4).value & 0xFFFFFFFF
+            if code == _EXCEPTION_BREAKPOINT and not flags & _EXCEPTION_NONCONTINUABLE:
+                ctx = ctypes.c_void_p.from_address(
+                    exc_ptrs + ctypes.sizeof(ctypes.c_void_p)
+                ).value
                 _advance_past_breakpoint(int(ctx) if ctx else 0)
                 return _EXCEPTION_CONTINUE_EXECUTION
-            if code in _NONFATAL_COM_EXCEPTION_CODES:
-                # Let frame SEH / COM convert RaiseException → HRESULT.
-                return _EXCEPTION_CONTINUE_SEARCH
-            if code in _FATAL_WINDOWS_EXCEPTION_CODES:
-                _dump_windows_fatal(code)
         except Exception:
             pass
         return _EXCEPTION_CONTINUE_SEARCH
 
-    add_veh = ctypes.windll.kernel32.AddVectoredExceptionHandler
     add_veh.argtypes = [ctypes.c_ulong, handler_type]
-    add_veh.restype = ctypes.c_void_p
     handle = add_veh(1, _handler)
     if handle:
         _nonfatal_com_veh_handler = _handler

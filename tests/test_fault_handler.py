@@ -7,6 +7,8 @@ import faulthandler
 import os
 from pathlib import Path
 
+import pytest
+
 import main as main_mod
 
 
@@ -69,3 +71,43 @@ def test_advance_past_breakpoint_bumps_instruction_pointer() -> None:
         eip.value = 0x1000
         main_mod._advance_past_breakpoint(addr)
         assert eip.value == 0x1001
+
+
+
+class _Rec(ctypes.Structure):
+    _fields_ = [("code", ctypes.c_ulong), ("flags", ctypes.c_ulong)]
+
+
+class _Ptrs(ctypes.Structure):
+    _fields_ = [("rec", ctypes.c_void_p), ("ctx", ctypes.c_void_p)]
+
+
+@pytest.mark.skipif(
+    os.name != "nt" or ctypes.sizeof(ctypes.c_void_p) != 8, reason="x64 Windows only"
+)
+def test_native_veh_stub_only_skips_breakpoints() -> None:
+    stub = main_mod._allocate_native_veh_stub()
+    assert stub
+    stub_fn = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(stub)
+
+    ctx = (ctypes.c_ubyte * (main_mod._CONTEXT_RIP_OFFSET + 8))()
+    rip = ctypes.c_uint64.from_address(
+        ctypes.addressof(ctx) + main_mod._CONTEXT_RIP_OFFSET
+    )
+
+    def call(code: int, flags: int = 0) -> int:
+        rec = _Rec(code, flags)
+        ptrs = _Ptrs(ctypes.addressof(rec), ctypes.addressof(ctx))
+        return stub_fn(ctypes.addressof(ptrs))
+
+    rip.value = 0x1000
+    assert call(main_mod._EXCEPTION_BREAKPOINT) == -1
+    assert rip.value == 0x1001
+    assert call(main_mod._EXCEPTION_BREAKPOINT, main_mod._EXCEPTION_NONCONTINUABLE) == 0
+    assert rip.value == 0x1001
+    for code in main_mod._NONFATAL_COM_EXCEPTION_CODES - {main_mod._EXCEPTION_BREAKPOINT}:
+        assert call(code) == 0
+    # First-chance access violations / C++ exceptions are never claimed or dumped.
+    for code in (main_mod._EXCEPTION_ACCESS_VIOLATION, 0xE06D7363):
+        assert call(code) == 0
+    assert rip.value == 0x1001

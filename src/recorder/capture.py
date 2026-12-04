@@ -43,6 +43,7 @@ from src.recorder.models import (
 )
 from src.recorder.verify_signals import (
     CLICK_KINDS,
+    READY_FOCUSED_UNVERIFIED_KEY,
     SCROLL_POSITION_KINDS,
     canonicalize_scroll_percents,
     capture_fast_signals,
@@ -6503,7 +6504,10 @@ class RecordingSession:
             live = {}
         out: dict[str, Any] = {}
         focused = live.get("focused")
-        if isinstance(focused, dict) and focused:
+        # With neither a caret nor a foreground window the target is between
+        # windows (e.g. a dropdown opening) and UIA reports the desktop.
+        in_a_window = bool(live.get("caret")) or bool(live.get("foreground"))
+        if in_a_window and isinstance(focused, dict) and focused:
             out["focused"] = dict(focused)
         return out
 
@@ -6581,9 +6585,17 @@ class RecordingSession:
         asserted as pre-type readiness.
         """
         live_ready = self._sample_typing_ready_signals(focus_xy)
-        if not live_ready:
-            return
         before = meta.get("signals_before")
+        if not live_ready:
+            # No live read: the settle cache usually still names the previous
+            # field (or the desktop), so it must not become ``ready.focused``.
+            # The value stays for the post-type ``focused`` comparison.
+            if isinstance(before, dict) and before.get("focused"):
+                meta["signals_before"] = {
+                    **before,
+                    READY_FOCUSED_UNVERIFIED_KEY: True,
+                }
+            return
         merged = self._merge_typing_ready_signals(
             before if isinstance(before, dict) else None,
             live_ready,
@@ -6637,11 +6649,15 @@ class RecordingSession:
 
             meta["cursor_xy"] = focus_xy
             meta["focus_rect"] = typing_focus.rect
+            # Sample live focus first: the OCR clip enumeration walks the whole
+            # window and would otherwise hold the UIA worker past this read's
+            # timeout, leaving the stale pre-type focus in place.
+            self._refresh_text_input_ready_signals(meta, focus_xy)
             meta["ocr_clip_rect"] = sample_uia_ocr_clip_rect(
                 caret_xy=focus_xy,
                 focus_rect=typing_focus.rect,
+                allow_enumerate=False,
             )
-            self._refresh_text_input_ready_signals(meta, focus_xy)
 
             pending_pre_type = job.pending_pre_type
             if pending_pre_type is not None and not _pre_type_focus_still_valid(

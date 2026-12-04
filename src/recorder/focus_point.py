@@ -8,6 +8,8 @@ from ctypes import wintypes
 from dataclasses import dataclass
 from typing import Callable
 
+from src.recorder.uia_thread import skip_if_caller_gave_up
+
 
 # Screen rect: left, top, right, bottom (inclusive edges for containment).
 ScreenRect = tuple[int, int, int, int]
@@ -171,6 +173,7 @@ def _com_release(ptr: ctypes.c_void_p | None) -> None:
     release(ptr)
 
 
+@skip_if_caller_gave_up
 def _uia_focused_screen_rect_impl() -> ScreenRect | None:
     """Worker-thread focused UIA element bounding rect (screen coordinates)."""
     if os.name != "nt":

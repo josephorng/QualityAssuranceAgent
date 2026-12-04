@@ -37,6 +37,7 @@ from src.recorder.focus_point import (
     _guid_from_string,
     _uia_current_bstr,
 )
+from src.recorder.uia_thread import skip_if_caller_gave_up
 from src.recorder.window_snapshot import (
     ClickWindowInfo,
     WindowInfo,
@@ -531,6 +532,7 @@ def capture_fast_signals(
     return sample
 
 
+@skip_if_caller_gave_up
 def capture_slow_signals(
     cursor_xy: tuple[int, int] | None,
 ) -> dict[str, Any]:
@@ -725,6 +727,11 @@ def split_window_verify_ready(
     return ready, post
 
 
+#: Set on ``signals_before`` when no live focused read confirmed the field the
+#: step types into; ``text_input_ready_fields`` then omits ``ready.focused``.
+READY_FOCUSED_UNVERIFIED_KEY = "ready_focused_unverified"
+
+
 def text_input_ready_fields(before: dict[str, Any] | None) -> dict[str, Any]:
     """Pre-type readiness from ``signals_before`` only.
 
@@ -738,7 +745,7 @@ def text_input_ready_fields(before: dict[str, Any] | None) -> dict[str, Any]:
     if caret_id is not None:
         fields["caret"] = caret_id
     focused = before.get("focused")
-    if isinstance(focused, dict):
+    if isinstance(focused, dict) and not before.get(READY_FOCUSED_UNVERIFIED_KEY):
         name = str(focused.get("name") or "").strip()
         if name:
             foreground = before.get("foreground")
@@ -2152,6 +2159,7 @@ def _walk_for(
     return None
 
 
+@skip_if_caller_gave_up
 def _read_uia_fields_impl(
     *,
     cursor_xy: tuple[int, int] | None,

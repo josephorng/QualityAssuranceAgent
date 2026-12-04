@@ -13,13 +13,23 @@ import threading
 from typing import Any, Callable, TypeVar
 
 _T = TypeVar("_T")
+_F = TypeVar("_F", bound=Callable[..., Any])
 
 _UIA_CALL_TIMEOUT_S = 2.5
 _COINIT_MULTITHREADED = 0x0
 
 
 class _UiaJob:
-    __slots__ = ("fn", "args", "kwargs", "done", "result", "error")
+    __slots__ = (
+        "fn",
+        "args",
+        "kwargs",
+        "done",
+        "result",
+        "error",
+        "drop_if_abandoned",
+        "abandoned",
+    )
 
     def __init__(
         self,
@@ -33,6 +43,8 @@ class _UiaJob:
         self.done = threading.Event()
         self.result: Any = None
         self.error: BaseException | None = None
+        self.drop_if_abandoned = False
+        self.abandoned = False
 
 
 class UiaWorker:
@@ -68,6 +80,11 @@ class UiaWorker:
             job = self._jobs.get()
             if job is None:
                 return
+            if job.drop_if_abandoned and job.abandoned:
+                # The caller already timed out and discarded the result;
+                # running a stale read only delays the jobs behind it.
+                job.done.set()
+                continue
             try:
                 job.result = job.fn(*job.args, **job.kwargs)
             except BaseException as exc:  # noqa: BLE001 — deliver to waiter
@@ -89,14 +106,17 @@ class UiaWorker:
         """Run ``fn`` on the UIA worker; ``None`` on timeout.
 
         Re-entrant when already on the worker thread (runs inline). Exceptions
-        from ``fn`` propagate to the caller.
+        from ``fn`` propagate to the caller. A job marked with
+        ``skip_if_caller_gave_up`` is not started once its caller timed out.
         """
         if self.is_worker_thread():
             return fn(*args, **kwargs)
         self._ensure_started()
         job = _UiaJob(fn, args, kwargs)
+        job.drop_if_abandoned = bool(getattr(fn, "_uia_skip_if_abandoned", False))
         self._jobs.put(job)
         if not job.done.wait(timeout=max(0.05, float(timeout_s))):
+            job.abandoned = True
             return None
         if job.error is not None:
             raise job.error
@@ -115,6 +135,16 @@ def uia_call(
 ) -> _T | None:
     """Marshal ``fn`` onto the process-wide UIA worker thread."""
     return _WORKER.call(fn, *args, timeout_s=timeout_s, **kwargs)
+
+
+def skip_if_caller_gave_up(fn: _F) -> _F:
+    """Mark a read-only UIA job: the worker skips it when its caller timed out.
+
+    The caller discards the result on timeout, so running the stale job only
+    delays every job queued behind it. Never use on calls with side effects.
+    """
+    fn._uia_skip_if_abandoned = True  # type: ignore[attr-defined]
+    return fn
 
 
 def uia_worker_is_current_thread() -> bool:

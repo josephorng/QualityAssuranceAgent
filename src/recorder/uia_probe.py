@@ -33,6 +33,7 @@ from cua_mcp.geometry import (
     intersection_area_xywh,
     point_in_rect_xywh,
 )
+from src.recorder.uia_thread import skip_if_caller_gave_up
 from src.recorder.focus_point import (
     _CLSID_CUIAutomation,
     _CLSCTX_INPROC_SERVER,
@@ -2639,6 +2640,7 @@ def _try_flyout_hwnd_scoped_leaf(
     return None
 
 
+@skip_if_caller_gave_up
 def _element_from_point_name_value_impl(x: int, y: int) -> dict[str, Any]:
     """EFP Name/Value/bbox/type plus optional parents chain (same leaf).
 
@@ -4239,6 +4241,7 @@ def _with_uia_focused_element(
                 pass
 
 
+@skip_if_caller_gave_up
 def _uia_focused_element_snapshot_impl() -> dict[str, Any] | None:
     """Worker-thread GetFocusedElement payload (see ``uia_focused_element_snapshot``)."""
 
@@ -4309,6 +4312,7 @@ def focused_element_focus_rect(
     return (x, y, x + w, y + h)
 
 
+@skip_if_caller_gave_up
 def _focused_ocr_clip_field_screen_xyxy_impl() -> ScreenXyxy | None:
     """Worker-thread focused Edit/Document/ComboBox/Pane bounds."""
 
@@ -4345,11 +4349,11 @@ def _focused_ocr_clip_field_screen_xyxy() -> ScreenXyxy | None:
     return None
 
 
+@skip_if_caller_gave_up
 def _enumerate_ocr_clip_field_screen_xyxy_impl(hwnd: int) -> list[ScreenXyxy]:
     """Worker-thread FindAll Edit|Document|ComboBox|Pane under ``hwnd``."""
     if os.name != "nt" or not hwnd:
         return []
-
     ole32 = ctypes.windll.ole32
     initialized_here = False
     hr = ole32.CoInitializeEx(None, _COINIT_MULTITHREADED)
@@ -4495,8 +4499,12 @@ def select_uia_field_clip_containing_point(
     enumerate_fn: Callable[[int], list[ScreenXyxy]] | None = None,
     focused_rect_fn: Callable[[], ScreenXyxy | None] | None = None,
     window_screen_xywh: RectXywh | None = None,
+    allow_enumerate: bool = True,
 ) -> ScreenXyxy | None:
     """Smallest Edit/Document/ComboBox/Pane containing ``caret_xy``; skip window-sized.
+
+    ``allow_enumerate=False`` never walks the window: live recording must not
+    hold the shared UIA worker for seconds on a slow provider.
 
     Used to expand a caret-thin ``focus_rect`` into an OCR clip without replacing
     the caret for typing-point / debug overlays. Huge Documents (e.g. an Excel
@@ -4512,40 +4520,53 @@ def select_uia_field_clip_containing_point(
     if window is None:
         return None
 
-    enumerator = enumerate_fn or enumerate_ocr_clip_field_screen_xyxy
-    try:
-        candidates = list(enumerator(hwnd) or [])
-    except Exception:
-        candidates = []
+    _wx, _wy, ww, wh = (int(v) for v in window)
+    window_xywh = (0, 0, ww, wh)  # area compare is size-only via is_oversized
 
+    def _containing(boxes: list[ScreenXyxy]) -> list[ScreenXyxy]:
+        found: list[ScreenXyxy] = []
+        seen: set[ScreenXyxy] = set()
+        for box in boxes:
+            left, top, right, bottom = (int(v) for v in box)
+            if right <= left or bottom <= top:
+                continue
+            key = (left, top, right, bottom)
+            if key in seen:
+                continue
+            seen.add(key)
+            if not _point_inside_screen_xyxy(x, y, key):
+                continue
+            # Compare field area to window area (position ignored).
+            field_xywh = (0, 0, right - left, bottom - top)
+            if is_oversized_uia_rect(
+                field_xywh, window_xywh, max_area_frac=max_area_frac
+            ):
+                continue
+            found.append(key)
+        return found
+
+    # The focused field is one cheap UIA read. Walking the whole window with
+    # FindAll held the shared UIA worker for 6-37 s on a WinForms form (it is
+    # one blocking COM call), so it only runs when the focused field does not
+    # contain the caret.
     focused_fn = focused_rect_fn or _focused_ocr_clip_field_screen_xyxy
     try:
         focused = focused_fn()
     except Exception:
         focused = None
-    if focused is not None:
-        candidates.append(focused)
+    focused_boxes: list[ScreenXyxy] = [focused] if focused is not None else []
+    containing = _containing(focused_boxes)
+    if containing:
+        return min(containing, key=_xyxy_area)
+    if not allow_enumerate:
+        return None
 
-    containing: list[ScreenXyxy] = []
-    seen: set[ScreenXyxy] = set()
-    _wx, _wy, ww, wh = (int(v) for v in window)
-    window_xywh = (0, 0, ww, wh)  # area compare is size-only via is_oversized
-    for box in candidates:
-        left, top, right, bottom = (int(v) for v in box)
-        if right <= left or bottom <= top:
-            continue
-        key = (left, top, right, bottom)
-        if key in seen:
-            continue
-        seen.add(key)
-        if not _point_inside_screen_xyxy(x, y, key):
-            continue
-        # Compare field area to window area (position ignored).
-        field_xywh = (0, 0, right - left, bottom - top)
-        if is_oversized_uia_rect(field_xywh, window_xywh, max_area_frac=max_area_frac):
-            continue
-        containing.append(key)
-
+    enumerator = enumerate_fn or enumerate_ocr_clip_field_screen_xyxy
+    try:
+        candidates = list(enumerator(hwnd) or [])
+    except Exception:
+        candidates = []
+    containing = _containing(candidates + focused_boxes)
     if not containing:
         return None
     return min(containing, key=_xyxy_area)
@@ -4557,10 +4578,12 @@ def sample_uia_ocr_clip_rect(
     focus_rect: tuple[int, int, int, int] | None,
     caret_thin_max_px: int = 8,
     select_fn: Callable[..., ScreenXyxy | None] | None = None,
+    allow_enumerate: bool = True,
 ) -> tuple[int, int, int, int] | None:
     """When ``focus_rect`` is caret-thin, return a UIA field clip in screen LTRB.
 
     Wide focus rects already work as OCR clips; sampling is skipped for those.
+    ``allow_enumerate=False`` limits the lookup to the focused field.
     """
     if caret_xy is None or focus_rect is None:
         return None
@@ -4572,8 +4595,9 @@ def sample_uia_ocr_clip_rect(
     if min(right - left, bottom - top) > int(caret_thin_max_px):
         return None
     selector = select_fn or select_uia_field_clip_containing_point
+    extra = {} if allow_enumerate else {"allow_enumerate": False}
     try:
-        return selector((int(caret_xy[0]), int(caret_xy[1])))
+        return selector((int(caret_xy[0]), int(caret_xy[1])), **extra)
     except Exception:
         return None
 

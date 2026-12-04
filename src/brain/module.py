@@ -2319,11 +2319,11 @@ class BrainModule:
             return False
         try:
             from src.recorder.verify_signals import (
-                last_scroll_pin_xy,
                 scroll_source_uses_absolute_value,
+                scroll_target_xy,
             )
 
-            pin = last_scroll_pin_xy()
+            pin = await asyncio.to_thread(scroll_target_xy)
             source = recorded.get("scroll_source")
             absolute = scroll_source_uses_absolute_value(
                 str(source) if isinstance(source, str) else None

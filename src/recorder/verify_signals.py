@@ -1410,7 +1410,7 @@ def _scroll_assertion_satisfied(
     if _scroll_axes_match(expected, live_axes):
         return True
 
-    pin = last_scroll_pin_xy()
+    pin = scroll_target_xy()
     if pin is None:
         return False
     absolute = scroll_source_uses_absolute_value(scroll_source)
@@ -2700,6 +2700,26 @@ def read_scroll_sample(
     except Exception:
         return {}
     return result if isinstance(result, dict) else {}
+
+
+def scroll_target_xy() -> tuple[int, int] | None:
+    """Point for scroll set/read repair: the drag pin only while it is still live.
+
+    The pin is set by a closed-loop scrollbar drag and never cleared. A later
+    non-drag step (e.g. a click on another window's scrollbar) must not reuse it,
+    so the pin is used only when the window under it matches the window under
+    the cursor; otherwise the cursor (where the step just acted) is used.
+    """
+    pin = last_scroll_pin_xy()
+    if pin is None:
+        return None  # callers fall back to the live pointer
+    cursor = _cursor_xy()
+    if cursor is None:
+        return pin
+    pin_win = _point_identity(pin)
+    cursor_win = _point_identity(cursor)
+    use_pin = identity_matches_recorded(pin_win, cursor_win)
+    return pin if use_pin else cursor
 
 
 def combo_popup_open_at(point: tuple[int, int] | None) -> bool | None:

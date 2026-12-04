@@ -569,6 +569,42 @@ def test_compile_drag() -> None:
     ]
 
 
+def test_compile_click_scrollbar_metric_drag_keeps_click_kind() -> None:
+    event = _event(
+        kind="click",
+        button="left",
+        click_window={"hwnd": 1, "title": "文件", "process_name": "explorer.exe"},
+    )
+    instruction = "從滾動條的值10處拖到值98處（在「文件」文字的左邊）"
+    calls = compile_tool_calls(event, instruction)
+    assert event.kind == "click"
+    assert calls == [
+        {
+            "name": "drag",
+            "arguments": {
+                "start_instruction": "滾動條的值10處",
+                "destination_instruction": "值98處",
+                "start_nearby_objects": ["在「文件」文字的左邊"],
+                "destination_nearby_objects": ["在「文件」文字的左邊"],
+                "start_click_window": {
+                    "hwnd": 1,
+                    "title": "文件",
+                    "process_name": "explorer.exe",
+                },
+            },
+        }
+    ]
+
+
+def test_compile_hand_edited_click_sentence_stays_click() -> None:
+    event = _event(kind="click", button="left")
+    calls = compile_tool_calls(
+        event, "將滑鼠移到滾動條的22%處，並點擊滑鼠一下。"
+    )
+    assert calls is not None
+    assert [call["name"] for call in calls] == ["move_mouse", "click"]
+
+
 def test_compile_drag_scrollbar_track_percent_trailing_nearby() -> None:
     event = _event(kind="drag")
     instruction = (

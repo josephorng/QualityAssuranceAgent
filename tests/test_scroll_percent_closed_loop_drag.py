@@ -321,7 +321,107 @@ def test_drag_scrollbar_to_scroll_percent_stops_on_cross(
     assert downs and ups
     assert out["crossed"] is True
     assert out["end_percent"] == 22.2
+    assert out["direction_source"] == "live"
     assert out["settle_ok"] is True
     assert sets and sets[0].get("vertical") == 22.2
     # Toward lower ScrollPercent → move toward track top (y decreases).
     assert moves[-1][1] <= 300
+
+
+def test_drag_scrollbar_direction_follows_live_not_recorded_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Recorded 20→80 must drag toward the low end when live is already 90."""
+    from cua_mcp import hand_tools
+
+    moves: list[tuple[int, int]] = []
+    reads = iter(
+        [
+            {"vertical": 90.0},
+            {"vertical": 85.0},
+            {"vertical": 80.0},
+        ]
+    )
+
+    monkeypatch.setattr(
+        hand_tools.pyautogui,
+        "moveTo",
+        lambda x, y, duration=0: moves.append((int(x), int(y))),
+    )
+    monkeypatch.setattr(hand_tools.pyautogui, "mouseDown", lambda button="left": None)
+    monkeypatch.setattr(hand_tools.pyautogui, "mouseUp", lambda button="left": None)
+    monkeypatch.setattr(
+        "src.recorder.verify_signals.read_scroll_percents",
+        lambda cursor_xy=None: next(reads, {"vertical": 80.0}),
+    )
+    monkeypatch.setattr(
+        "src.recorder.verify_signals.set_scroll_percents",
+        lambda **_kwargs: True,
+    )
+    monkeypatch.setattr(
+        "src.recorder.verify_signals.remember_scroll_pin",
+        lambda _xy: None,
+    )
+
+    out = hand_tools.drag_scrollbar_to_scroll_percent(
+        200,
+        300,
+        track_bbox=(190, 100, 20, 400),
+        start_percent=20.0,
+        end_percent=80.0,
+        pin_xy=(200, 300),
+        duration=0.0,
+        max_steps=4,
+    )
+    assert out["direction_source"] == "live"
+    assert out["start_percent"] == 20.0
+    assert moves[-1][1] < 300
+
+
+def test_drag_scrollbar_direction_falls_back_to_recorded_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cua_mcp import hand_tools
+
+    moves: list[tuple[int, int]] = []
+    reads = iter(
+        [
+            {},
+            {"vertical": 70.0},
+            {"vertical": 40.0},
+            {"vertical": 20.0},
+        ]
+    )
+
+    monkeypatch.setattr(
+        hand_tools.pyautogui,
+        "moveTo",
+        lambda x, y, duration=0: moves.append((int(x), int(y))),
+    )
+    monkeypatch.setattr(hand_tools.pyautogui, "mouseDown", lambda button="left": None)
+    monkeypatch.setattr(hand_tools.pyautogui, "mouseUp", lambda button="left": None)
+    monkeypatch.setattr(
+        "src.recorder.verify_signals.read_scroll_percents",
+        lambda cursor_xy=None: next(reads, {"vertical": 20.0}),
+    )
+    monkeypatch.setattr(
+        "src.recorder.verify_signals.set_scroll_percents",
+        lambda **_kwargs: True,
+    )
+    monkeypatch.setattr(
+        "src.recorder.verify_signals.remember_scroll_pin",
+        lambda _xy: None,
+    )
+
+    out = hand_tools.drag_scrollbar_to_scroll_percent(
+        200,
+        300,
+        track_bbox=(190, 100, 20, 400),
+        start_percent=80.0,
+        end_percent=20.0,
+        pin_xy=(200, 300),
+        duration=0.0,
+        max_steps=4,
+    )
+    assert out["direction_source"] == "recorded_start"
+    assert moves[-1][1] < 300

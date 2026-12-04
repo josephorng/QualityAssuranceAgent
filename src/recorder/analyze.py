@@ -878,6 +878,104 @@ def _prefix_instruction_vision_mode(
     return prefix + body.lstrip()
 
 
+def is_scrollbar_metric_drag_instruction(instruction: str) -> bool:
+    """True for ``從滾動條…拖到…`` after stripping vision mode and nearby comments."""
+    from cua_mcp.instruction_offset import split_vision_mode
+    from src.common.nearby_side import strip_nearby_context_comments
+
+    _mode, body = split_vision_mode(str(instruction or "").strip())
+    cleaned = strip_nearby_context_comments(body).strip()
+    match = re.match(r"^從(.+?)拖到(.+)$", cleaned)
+    if not match:
+        return False
+    start = match.group(1).strip()
+    return bool(start.startswith("滾動條") and match.group(2).strip())
+
+
+def restored_scrollbar_metric_drag_instruction(
+    stored: str,
+    vision: dict[str, Any],
+) -> str | None:
+    """Keep a metric drag phrase and refresh its nearby comment from ``vision``.
+
+    UIA repair of a track click must not turn ``從滾動條…拖到…`` back into
+    ``滾動條的N%處`` when scroll signals are unavailable.
+    """
+    if not is_scrollbar_metric_drag_instruction(stored):
+        return None
+    from cua_mcp.instruction_offset import split_vision_mode
+    from src.common.nearby_side import strip_nearby_context_comments
+
+    _mode, body = split_vision_mode(stored.strip())
+    cleaned = strip_nearby_context_comments(body).strip()
+    base = append_nearby_context_comment(cleaned, vision)
+    return _prefix_instruction_vision_mode(base, vision, None)
+
+
+def _is_plain_single_left_click(event: RecordedEvent) -> bool:
+    """True for one unmodified left click. Arrow, double, and right clicks are not."""
+    if event.kind != "click":
+        return False
+    if event.modifiers:
+        return False
+    if event.button not in (None, "left"):
+        return False
+    count = event.click_count
+    if count is not None and int(count) != 1:
+        return False
+    return True
+
+
+def scrollbar_track_click_drag_phrase(
+    event: RecordedEvent,
+    vision: dict[str, Any],
+    *,
+    signals_before: dict[str, Any] | None,
+    signals_after: dict[str, Any] | None,
+) -> str | None:
+    """``從滾動條的…拖到…`` when a track click changed scroll.
+
+    The end token is the verified after value (RangeValue ``值N`` or
+    ScrollPercent), not the geometric click percent. ``None`` keeps the step
+    a click: no track primary, no scroll assertion, or not a plain left click.
+    """
+    if not _is_plain_single_left_click(event):
+        return None
+    if not scrollbar_track_percent_phrase(vision):
+        return None
+    from src.recorder.verify_signals import (
+        _scroll_verify_field,
+        scrollbar_drag_scroll_percent_instruction,
+    )
+
+    if _scroll_verify_field(signals_before, signals_after) is None:
+        return None
+    return scrollbar_drag_scroll_percent_instruction(signals_before, signals_after)
+
+
+def _finish_scrollbar_track_click_drag(
+    event: RecordedEvent,
+    vision: dict[str, Any],
+    *,
+    signals_before: dict[str, Any] | None,
+    signals_after: dict[str, Any] | None,
+    include_nearby: bool,
+) -> str | None:
+    """Drag instruction for a track click, with the click's nearby comment and no click suffix."""
+    phrase = scrollbar_track_click_drag_phrase(
+        event,
+        vision,
+        signals_before=signals_before,
+        signals_after=signals_after,
+    )
+    if not phrase:
+        return None
+    base = phrase
+    if include_nearby:
+        base = append_nearby_context_comment(base, vision)
+    return _prefix_instruction_vision_mode(base, vision, None)
+
+
 def _finalize_instruction(
     instruction: str,
     event: RecordedEvent,
@@ -948,11 +1046,26 @@ def rebuild_pointer_instruction(
         return _prefix_instruction_vision_mode(base, vision, dest, drag=True)
 
     if event.kind in _CLICK_POINTER_KINDS:
+        if promote_primary:
+            ensure_click_primary_candidate(vision)
+        before = signals_before
+        after = signals_after
+        if before is None and after is None:
+            before, after = _event_signal_samples(run_dir, event)
+        drag_phrase = _finish_scrollbar_track_click_drag(
+            event,
+            vision,
+            signals_before=before,
+            signals_after=after,
+            include_nearby=include_nearby,
+        )
+        if drag_phrase:
+            return drag_phrase
         base = instruction_for_click(
             event,
             vision,
             use_char_target=use_char_target,
-            promote_primary=promote_primary,
+            promote_primary=False,
         )
         if base is None:
             return None
@@ -1072,7 +1185,20 @@ async def analyze_event_to_cache(
             return _instruction_result(drag_instruction, event, vision, destination)
 
     if event.kind in _CLICK_POINTER_KINDS:
-        click_instruction = instruction_for_click(event, vision)
+        ensure_click_primary_candidate(vision)
+        signals_before, signals_after = _event_signal_samples(run_dir, event)
+        drag_phrase = _finish_scrollbar_track_click_drag(
+            event,
+            vision,
+            signals_before=signals_before,
+            signals_after=signals_after,
+            include_nearby=True,
+        )
+        if drag_phrase:
+            return {"instruction": drag_phrase}
+        click_instruction = instruction_for_click(
+            event, vision, promote_primary=False
+        )
         if click_instruction is not None:
             payload = _instruction_result(
                 click_instruction, event, vision, destination

@@ -3601,6 +3601,144 @@ def test_instruction_for_click_scrollbar_track_percent() -> None:
     assert instruction_for_click(event, vision) == "將滑鼠移到滾動條的60%處"
 
 
+def _track_click_vision() -> dict:
+    return {
+        "local_cursor": (2115, 577),
+        "scrollbar_track": {
+            "bbox": [2104, 156, 22, 842],
+            "axis": "vertical",
+            "percent": 60,
+            "anchor_class": "scrollbar",
+        },
+        "candidates": [
+            {
+                "bbox": [2104, 156, 22, 842],
+                "center": [2115, 577],
+                "class_name": "scrollbar",
+                "text": None,
+            },
+            {
+                "bbox": [1800, 560, 80, 16],
+                "center": [1840, 568],
+                "class_name": "text",
+                "text": "文件",
+            },
+        ],
+    }
+
+
+def _track_click_event(**kwargs) -> RecordedEvent:
+    base = {
+        "index": 3,
+        "timestamp_utc": "t",
+        "kind": "click",
+        "cursor_xy": (2115, 577),
+        "button": "left",
+        "screenshot_path": "",
+    }
+    base.update(kwargs)
+    return RecordedEvent(**base)
+
+
+def test_rebuild_track_click_with_scroll_becomes_drag() -> None:
+    event = _track_click_event()
+    before = {"scroll": {"vertical": 10.0}, "scroll_source": "scroll_pattern"}
+    after = {"scroll": {"vertical": 80.0}, "scroll_source": "scroll_pattern"}
+    instruction = rebuild_pointer_instruction(
+        event,
+        _track_click_vision(),
+        include_nearby=False,
+        signals_before=before,
+        signals_after=after,
+    )
+    assert instruction == "從滾動條的10%處拖到80%處"
+
+
+def test_rebuild_track_click_range_value_becomes_value_drag() -> None:
+    event = _track_click_event()
+    before = {"scroll": 20.0, "scroll_source": "range_value"}
+    after = {"scroll": 98.0, "scroll_source": "range_value"}
+    instruction = rebuild_pointer_instruction(
+        event,
+        _track_click_vision(),
+        include_nearby=False,
+        signals_before=before,
+        signals_after=after,
+    )
+    assert instruction == "從滾動條的值20處拖到值98處"
+
+
+def test_rebuild_track_click_without_scroll_change_stays_click() -> None:
+    event = _track_click_event()
+    sample = {"scroll": {"vertical": 40.0}, "scroll_source": "scroll_pattern"}
+    instruction = rebuild_pointer_instruction(
+        event,
+        _track_click_vision(),
+        include_nearby=False,
+        signals_before=sample,
+        signals_after=dict(sample),
+    )
+    assert instruction == "將滑鼠移到滾動條的60%處，並點擊滑鼠一下。"
+
+
+def test_rebuild_arrow_click_with_scroll_change_stays_click() -> None:
+    event = _track_click_event(cursor_xy=(1432, 137))
+    vision = {
+        "local_cursor": (1432, 137),
+        "candidates": [
+            {
+                "bbox": [1427, 132, 10, 9],
+                "center": [1432, 137],
+                "class_name": "element",
+                "text": None,
+                "icons": [{"chinese_id": "向下滾動箭頭"}],
+            }
+        ],
+    }
+    before = {"scroll": {"vertical": 10.0}, "scroll_source": "scroll_pattern"}
+    after = {"scroll": {"vertical": 80.0}, "scroll_source": "scroll_pattern"}
+    instruction = rebuild_pointer_instruction(
+        event,
+        vision,
+        include_nearby=False,
+        signals_before=before,
+        signals_after=after,
+    )
+    assert instruction is not None
+    assert "拖到" not in instruction
+    assert "並點擊滑鼠一下" in instruction
+
+
+def test_rebuild_double_click_on_track_with_scroll_stays_click() -> None:
+    event = _track_click_event(kind="double_click", click_count=2)
+    before = {"scroll": {"vertical": 10.0}, "scroll_source": "scroll_pattern"}
+    after = {"scroll": {"vertical": 80.0}, "scroll_source": "scroll_pattern"}
+    instruction = rebuild_pointer_instruction(
+        event,
+        _track_click_vision(),
+        include_nearby=False,
+        signals_before=before,
+        signals_after=after,
+    )
+    assert instruction is not None
+    assert "拖到" not in instruction
+    assert "連按2下" in instruction
+
+
+def test_restored_metric_drag_is_not_a_track_percent_click() -> None:
+    from src.recorder.analyze import restored_scrollbar_metric_drag_instruction
+
+    stored = "（UIA）從滾動條的值20處拖到值98處（在「文件」文字的左邊）"
+    vision = _track_click_vision()
+    vision["vision_path"] = "uia"
+    vision["used_vision"] = True
+    restored = restored_scrollbar_metric_drag_instruction(stored, vision)
+    assert restored is not None
+    assert restored.startswith("（UIA）從滾動條的值20處拖到值98處")
+    assert "的60%處" not in restored
+    assert "並點擊" not in restored
+
+
 def test_instruction_for_click_data_item_ignores_covering_scrollbar_track() -> None:
     """Cell primary must not keep a pane scrollbar's 的N%處 phrase."""
     event = RecordedEvent(

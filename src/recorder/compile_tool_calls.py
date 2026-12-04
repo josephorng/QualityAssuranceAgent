@@ -20,7 +20,11 @@ from cua_mcp.instruction_offset import (
     split_vision_mode,
     vision_mode_prefix,
 )
-from src.recorder.analyze import _effective_left_click_count, typed_text_from_instruction
+from src.recorder.analyze import (
+    _effective_left_click_count,
+    is_scrollbar_metric_drag_instruction,
+    typed_text_from_instruction,
+)
 from src.recorder.landmark_geometry import build_landmark_geometry
 from src.recorder.models import RecordedEvent, event_json_path
 from src.recorder.to_cache import validate_tool_calls
@@ -591,7 +595,10 @@ def _compile_drag(
     *,
     vision: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]] | None:
-    if event.kind != "drag":
+    metric_click = event.kind == "click" and is_scrollbar_metric_drag_instruction(
+        instruction
+    )
+    if event.kind != "drag" and not metric_click:
         return None
     mode, body = split_vision_mode(instruction.strip())
     cleaned = strip_nearby_context_comments(body).strip()
@@ -772,6 +779,9 @@ def compile_tool_calls(
         # Instruction-shaped window actions (manual edits / added events).
         if _WINDOW_INSTRUCTION_RE.match(goal):
             compiled = _compile_window_change(event, goal, analysis)
+        elif is_scrollbar_metric_drag_instruction(goal):
+            # Track click rewritten to 從滾動條…拖到…; kind stays click.
+            compiled = _compile_drag(event, goal, vision=resolved_vision)
         else:
             compiled = _compile_click_family(
                 event, goal, vision=resolved_vision

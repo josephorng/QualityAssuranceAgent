@@ -471,7 +471,8 @@ def _override_scrollbar_drag_start_to_live_thumb(
 ) -> tuple[int, int, dict[str, Any]]:
     """Prefer live thumb center over recorded start track percent for drag press.
 
-    Falls back to UIA thumb → pixel estimate → existing ``(x1, y1)``. Keeps
+    Falls back to UIA thumb → pixel estimate → existing ``(x1, y1)``. The
+    resolved start point remains the press when both thumb lookups fail. Keeps
     ``target_bbox`` as the full scrollbar track. Click/move_mouse paths are
     unchanged (this runs only from ``_drag``).
     """

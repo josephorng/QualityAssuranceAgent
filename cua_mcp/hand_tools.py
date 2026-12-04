@@ -394,9 +394,12 @@ def drag_scrollbar_to_scroll_percent(
 ) -> dict[str, Any]:
     """Closed-loop thumb drag until live UIA scroll hits ``end_percent``.
 
-    Presses at ``(x1, y1)`` (live thumb), steps along the track toward the end
-    implied by start→end, samples the pinned scrollable each step, stops on
-    hit/cross, then settles with SetScrollPercent or absolute RangeValue.SetValue.
+    Presses at ``(x1, y1)`` (the live thumb; the resolved start point remains
+    the press when thumb lookup fails). Direction comes from the live scroll
+    value versus ``end_percent``. When that read is empty, direction falls
+    back to the recorded ``start_percent``. Samples the pinned scrollable each
+    step, stops on hit/cross, then settles with SetScrollPercent or absolute
+    RangeValue.SetValue.
     """
     from cua_mcp.scrollbar_arrows import (
         scrollbar_orientation,
@@ -413,14 +416,23 @@ def drag_scrollbar_to_scroll_percent(
     remember_scroll_pin(pin_xy)
     target = _round_scroll_percent(end_percent)
     start_goal = _round_scroll_percent(start_percent)
-    toward_lower = target < start_goal or (
-        target == start_goal and target <= 50.0
-    )
+    prefer_vertical = scrollbar_orientation(track_bbox) == "vertical"
+    # One sample before mouseDown chooses direction and is the first loop sample.
+    live0 = read_scroll_percents(cursor_xy=pin_xy)
+    axis_live = _primary_scroll_axis(live0, prefer_vertical=prefer_vertical)
+    live_value = _round_scroll_percent(axis_live[1]) if axis_live else None
+    if live_value is None:
+        toward_lower = target < start_goal or (
+            target == start_goal and target <= 50.0
+        )
+        direction_source = "recorded_start"
+    else:
+        toward_lower = target < live_value
+        direction_source = "live"
     end_xy = scrollbar_track_end_point(
         track_bbox,
         toward_lower_percent=toward_lower,
     )
-    prefer_vertical = scrollbar_orientation(track_bbox) == "vertical"
 
     pyautogui.moveTo(int(x1), int(y1))
     pyautogui.mouseDown(button=button)
@@ -428,9 +440,7 @@ def drag_scrollbar_to_scroll_percent(
     stopped_x, stopped_y = int(x1), int(y1)
     crossed = False
     try:
-        live0 = read_scroll_percents(cursor_xy=pin_xy)
-        axis_live = _primary_scroll_axis(live0, prefer_vertical=prefer_vertical)
-        prev = _round_scroll_percent(axis_live[1]) if axis_live else None
+        prev = live_value
         if prev is not None:
             samples.append(prev)
             if prev == target:
@@ -483,6 +493,7 @@ def drag_scrollbar_to_scroll_percent(
         "scroll_value_drag": bool(absolute_range_value),
         "start_percent": start_goal,
         "end_percent": target,
+        "direction_source": direction_source,
         "samples": samples,
         "crossed": crossed,
         "settle_ok": settle_ok,

@@ -1307,7 +1307,11 @@ def _instruction_from_hit(
     track_percent: int | None = None,
     hub_source: str | None = None,
 ) -> str | None:
-    from src.recorder.analyze import rebuild_pointer_instruction
+    from src.recorder.analyze import (
+        is_scrollbar_metric_drag_instruction,
+        rebuild_pointer_instruction,
+        restored_scrollbar_metric_drag_instruction,
+    )
 
     primary = _candidate(
         label, bbox, control_type=control_type, hub_source=hub_source
@@ -1369,6 +1373,13 @@ def _instruction_from_hit(
         promote_primary=False,
         run_dir=Path(request.recording_dir),
     )
+    stored = str(analysis.get("instruction") or "")
+    if rebuilt and is_scrollbar_metric_drag_instruction(rebuilt):
+        return rebuilt
+    if is_scrollbar_metric_drag_instruction(stored):
+        restored = restored_scrollbar_metric_drag_instruction(stored, repaired)
+        if restored:
+            return restored
     if rebuilt:
         return rebuilt
     return _replace_anchor(str(analysis.get("instruction") or ""), request, label)

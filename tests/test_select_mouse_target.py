@@ -8608,7 +8608,7 @@ async def test_uia_efp_hit_coreinput_soft_miss_keeps_uia_center(
         }
         return [1], ["shot.png"], [(1, frame)], [], timing
 
-    def fake_verify(pool, *, synth, geom_det, recorded_name, recorded_value):
+    def fake_verify(pool, *, synth, geom_det, recorded_name, recorded_value, **_k):
         # Return a det whose center will be snapped via leaf probe to pane.
         return pane_fallback, (pane_fallback.cx, pane_fallback.cy), "hit"
 
@@ -8631,7 +8631,7 @@ async def test_uia_efp_hit_coreinput_soft_miss_keeps_uia_center(
     monkeypatch.setattr(
         smt,
         "_finish_deferred_ocr_pendings",
-        lambda pendings, *, timing_base: (
+        lambda pendings, *, timing_base, **_k: (
             [
                 _detection_from_bbox(
                     text_a, YOLO_CLASS_TEXT, text="系統", source="ocr"
@@ -8645,6 +8645,11 @@ async def test_uia_efp_hit_coreinput_soft_miss_keeps_uia_center(
     )
     monkeypatch.setattr(smt, "_verify_geometry_candidates_with_efp", fake_verify)
     monkeypatch.setattr(smt, "_probe_efp_leaf_at", fake_probe)
+    monkeypatch.setattr(
+        smt,
+        "_parents_agree_at_point",
+        lambda *_a, **_k: True,
+    )
     monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
@@ -8744,7 +8749,7 @@ async def test_efp_path_hit_unique_twin_applies_twin_relative_offset(
     monkeypatch.setattr(
         smt,
         "_verify_geometry_candidates_with_efp",
-        lambda pool, *, synth, geom_det, recorded_name, recorded_value: (
+        lambda pool, *, synth, geom_det, recorded_name, recorded_value, **_k: (
             (pool[0], (pool[0].cx, pool[0].cy), "hit") if pool else (None, None, "miss")
         ),
     )
@@ -8859,7 +8864,7 @@ async def test_efp_path_hit_twin_offset_clamped_into_hub(
     monkeypatch.setattr(
         smt,
         "_verify_geometry_candidates_with_efp",
-        lambda pool, *, synth, geom_det, recorded_name, recorded_value: (
+        lambda pool, *, synth, geom_det, recorded_name, recorded_value, **_k: (
             (pool[0], (pool[0].cx, pool[0].cy), "hit") if pool else (None, None, "miss")
         ),
     )
@@ -9084,11 +9089,21 @@ async def test_anchor_efp_pick_unique_twin_applies_twin_offset(
     monkeypatch.setattr(
         smt,
         "_verify_geometry_candidates_with_efp",
-        lambda pool, *, synth, geom_det, recorded_name, recorded_value: (
+        lambda pool, *, synth, geom_det, recorded_name, recorded_value, **_k: (
             hub,
             (hub.cx, hub.cy),
             "hit",
         ),
+    )
+    monkeypatch.setattr(
+        smt,
+        "_probe_efp_leaf_at",
+        lambda x, y, **_k: ("空白活頁簿", "", tuple(hub.bbox)),
+    )
+    monkeypatch.setattr(
+        smt,
+        "_parents_agree_at_point",
+        lambda *_a, **_k: True,
     )
     monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
 
@@ -10318,3 +10333,249 @@ def test_offset_synth_lands_on_glyph_only_for_element_boxes() -> None:
     assert not smt._offset_synth_lands_on_glyph(icon, (971, 406))
     assert not smt._offset_synth_lands_on_glyph(text, (960, 406))
     assert not smt._offset_synth_lands_on_glyph(None, (960, 406))
+
+
+@pytest.mark.asyncio
+async def test_yolo_fallthrough_parents_miss_returns_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OCR unique pick with matching Name/Value but wrong parents → no click."""
+    import numpy as np
+
+    from cua_mcp import select_mouse_target as smt
+    from src.recorder.uia_replay_repair import (
+        YoloOcrMoveFallback,
+        bind_yolo_ocr_fallbacks,
+    )
+
+    ocr = _detection_from_bbox(
+        (970, 207, 118, 10),
+        YOLO_CLASS_TEXT,
+        text="LANNIE-W7X86\\Lannie",
+        source="ocr",
+    )
+    recorded_parents = [
+        {"control_type": "tree_item", "name": "Level2 row 17"},
+        {"automation_id": "grid_Info"},
+    ]
+
+    def fake_finish(*_a, **_k):
+        timing = {
+            "capture_s": 0.01,
+            "yolo_s": 0.05,
+            "line_s": 0.0,
+            "uia_input_s": 0.0,
+            "uia_scrollbar_s": 0.0,
+            "uia_text_s": 0.0,
+            "ocr_s": 0.02,
+            "icon_ocr_retry_s": 0.0,
+            "total_s": 0.08,
+        }
+        frame = np.zeros((880, 1918, 3), dtype=np.uint8)
+        return [1], ["shot.png"], [(1, frame)], [ocr], timing
+
+    monkeypatch.setattr(
+        smt,
+        "_grab_selected_monitors",
+        lambda *_a, **_k: (
+            [1],
+            ["shot.png"],
+            [(1, np.zeros((880, 1918, 3), dtype=np.uint8))],
+            0.01,
+        ),
+    )
+    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
+    monkeypatch.setattr(smt, "_capture_and_detect_mouse_candidates", fake_finish)
+    monkeypatch.setattr(
+        smt,
+        "_try_uia_first_unique_select",
+        lambda *_a, **_k: (None, "efp_path_miss"),
+    )
+    monkeypatch.setattr(
+        smt,
+        "_uia_only_detections_for_click_window",
+        lambda *_a, **_k: [],
+    )
+    monkeypatch.setattr(
+        smt,
+        "_verify_geometry_candidates_with_efp",
+        lambda *_a, **_k: (None, None, "miss"),
+    )
+    # Soft Name/Value so select_unique runs; parents still veto at final gate.
+    monkeypatch.setattr(smt, "_efp_gate_required_for_hub", lambda **_k: False)
+    monkeypatch.setattr(
+        smt,
+        "_probe_efp_leaf_at",
+        lambda x, y, **_k: (
+            "Value",
+            "LANNIE-W7X86\\Lannie",
+            (970, 207, 118, 10),
+        ),
+    )
+    monkeypatch.setattr(
+        smt,
+        "_parents_agree_at_point",
+        lambda *_a, **_k: False,
+    )
+    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    monkeypatch.setattr(
+        smt,
+        "similarity_match_required",
+        lambda: True,
+    )
+
+    fallback = YoloOcrMoveFallback(
+        instruction=(
+            "（YOLO+OCR）將滑鼠移到「LANNIE-W7X86\\Lannie」文字，並點擊滑鼠一下。"
+        ),
+    )
+    with bind_yolo_ocr_fallbacks([fallback]):
+        found = await smt.find_mouse_point(
+            "（UIA）將滑鼠移到「Value|LANNIE-W7X86\\Lannie」資料項目，並點擊滑鼠一下。",
+            click_window={
+                "hwnd": 5,
+                "title": "神網7",
+                "process_name": "WM7Ldr.exe",
+                "rect": [-8, -8, 1934, 888],
+            },
+            vision_mode="uia",
+            anchor_text="Value|LANNIE-W7X86\\Lannie",
+            control_type="data_item",
+            hub_source="uia_efp",
+            recorded_efp_name="Value",
+            recorded_efp_value="LANNIE-W7X86\\Lannie",
+            recorded_efp_parents=recorded_parents,
+        )
+    assert found is None
+
+
+@pytest.mark.asyncio
+async def test_yolo_fallthrough_parents_agree_commits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OCR unique pick with matching Name/Value + parents → click."""
+    import numpy as np
+
+    from cua_mcp import select_mouse_target as smt
+    from src.recorder.uia_replay_repair import (
+        YoloOcrMoveFallback,
+        bind_yolo_ocr_fallbacks,
+    )
+
+    ocr = _detection_from_bbox(
+        (580, 580, 118, 10),
+        YOLO_CLASS_TEXT,
+        text="LANNIE-W7X86\\Lannie",
+        source="ocr",
+    )
+    recorded_parents = [
+        {"control_type": "tree_item", "name": "Level2 row 17"},
+    ]
+
+    def fake_finish(*_a, **_k):
+        timing = {
+            "capture_s": 0.01,
+            "yolo_s": 0.05,
+            "line_s": 0.0,
+            "uia_input_s": 0.0,
+            "uia_scrollbar_s": 0.0,
+            "uia_text_s": 0.0,
+            "ocr_s": 0.02,
+            "icon_ocr_retry_s": 0.0,
+            "total_s": 0.08,
+        }
+        frame = np.zeros((880, 1918, 3), dtype=np.uint8)
+        return [1], ["shot.png"], [(1, frame)], [ocr], timing
+
+    monkeypatch.setattr(
+        smt,
+        "_grab_selected_monitors",
+        lambda *_a, **_k: (
+            [1],
+            ["shot.png"],
+            [(1, np.zeros((880, 1918, 3), dtype=np.uint8))],
+            0.01,
+        ),
+    )
+    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
+    monkeypatch.setattr(smt, "_capture_and_detect_mouse_candidates", fake_finish)
+    monkeypatch.setattr(
+        smt,
+        "_try_uia_first_unique_select",
+        lambda *_a, **_k: (None, "efp_path_miss"),
+    )
+    monkeypatch.setattr(
+        smt,
+        "_uia_only_detections_for_click_window",
+        lambda *_a, **_k: [],
+    )
+    monkeypatch.setattr(
+        smt,
+        "_verify_geometry_candidates_with_efp",
+        lambda *_a, **_k: (None, None, "miss"),
+    )
+    monkeypatch.setattr(smt, "_efp_gate_required_for_hub", lambda **_k: False)
+    monkeypatch.setattr(
+        smt,
+        "_probe_efp_leaf_at",
+        lambda x, y, **_k: (
+            "Value",
+            "LANNIE-W7X86\\Lannie",
+            tuple(ocr.bbox),
+        ),
+    )
+    monkeypatch.setattr(
+        smt,
+        "_parents_agree_at_point",
+        lambda *_a, **_k: True,
+    )
+    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    monkeypatch.setattr(smt, "similarity_match_required", lambda: True)
+
+    fallback = YoloOcrMoveFallback(
+        instruction=(
+            "（YOLO+OCR）將滑鼠移到「LANNIE-W7X86\\Lannie」文字，並點擊滑鼠一下。"
+        ),
+    )
+    with bind_yolo_ocr_fallbacks([fallback]):
+        found = await smt.find_mouse_point(
+            "（UIA）將滑鼠移到「Value|LANNIE-W7X86\\Lannie」資料項目，並點擊滑鼠一下。",
+            click_window={
+                "hwnd": 5,
+                "title": "神網7",
+                "process_name": "WM7Ldr.exe",
+                "rect": [-8, -8, 1934, 888],
+            },
+            vision_mode="uia",
+            anchor_text="Value|LANNIE-W7X86\\Lannie",
+            control_type="data_item",
+            hub_source="uia_efp",
+            recorded_efp_name="Value",
+            recorded_efp_value="LANNIE-W7X86\\Lannie",
+            recorded_efp_parents=recorded_parents,
+        )
+    assert found is not None
+    assert found[0:2] == (ocr.cx, ocr.cy)
+
+
+def test_efp_identity_and_parents_agree_at_helpers() -> None:
+    from cua_mcp import select_mouse_target as smt
+
+    assert smt._recorded_efp_sidecar_present("Value", "x", None) is True
+    assert smt._recorded_efp_sidecar_present(
+        "", "", [{"control_type": "tree_item", "name": "Level2 row 17"}]
+    ) is True
+    assert smt._recorded_efp_sidecar_present("", "", None) is False
+    assert smt._recorded_efp_sidecar_present("", "", []) is False
+
+    assert (
+        smt._efp_identity_and_parents_agree_at(
+            1,
+            2,
+            recorded_efp_name=None,
+            recorded_efp_value=None,
+            recorded_efp_parents=None,
+            require_name_value=True,
+        )
+        is True
+    )

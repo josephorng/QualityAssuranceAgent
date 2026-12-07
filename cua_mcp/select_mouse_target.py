@@ -4745,6 +4745,108 @@ def _efp_name_value_matches(
     return True
 
 
+def _parents_agree_at_point(
+    cx: int,
+    cy: int,
+    recorded_efp_parents: list[dict[str, str]] | None,
+    *,
+    parents_probe_fn: Any | None = None,
+    log_prefix: str = "move_mouse",
+) -> bool:
+    """True when live parents at ``(cx, cy)`` agree with recorded ancestors.
+
+    Empty recorded chain never vetoes (same as UIA-first). Probe errors veto.
+    """
+    from src.recorder.uia_probe import (
+        _normalize_parents_chain,
+        parents_chain_at_point,
+        parents_chains_agree,
+    )
+
+    parents = _normalize_parents_chain(recorded_efp_parents)
+    if not parents:
+        return True
+    try:
+        if parents_probe_fn is not None:
+            live = parents_probe_fn(int(cx), int(cy))
+        else:
+            live = parents_chain_at_point(int(cx), int(cy))
+    except Exception as exc:
+        _log_info(
+            f"{log_prefix} parents_probe error "
+            f"center=[{int(cx)},{int(cy)}] err={exc!r}"
+        )
+        return False
+    ok = parents_chains_agree(parents, live)
+    if not ok:
+        _log_info(
+            f"{log_prefix} parents_chain_miss "
+            f"center=[{int(cx)},{int(cy)}] "
+            f"recorded={parents!r} live={_normalize_parents_chain(live)!r}"
+        )
+    return ok
+
+
+def _efp_identity_and_parents_agree_at(
+    cx: int,
+    cy: int,
+    *,
+    recorded_efp_name: str | None = None,
+    recorded_efp_value: str | None = None,
+    recorded_efp_parents: list[dict[str, str]] | None = None,
+    point_probe_fn: Any | None = None,
+    parents_probe_fn: Any | None = None,
+    require_name_value: bool = True,
+    log_prefix: str = "move_mouse",
+) -> bool:
+    """Validate live EFP Name/Value and/or parents at a click center.
+
+    When ``require_name_value`` is True and recorded Name/Value is present,
+    live ElementFromPoint must match. Non-empty recorded parents always veto
+    on disagreement (UIA-first contract). Returns True when nothing recorded
+    needs checking.
+    """
+    has_identity = _recorded_efp_present(recorded_efp_name, recorded_efp_value)
+    if require_name_value and has_identity:
+        live_name, live_value, _leaf = _probe_efp_leaf_at(
+            int(cx), int(cy), point_probe_fn=point_probe_fn
+        )
+        if not _efp_name_value_matches(
+            live_name,
+            live_value,
+            str(recorded_efp_name or ""),
+            str(recorded_efp_value or ""),
+        ):
+            _log_info(
+                f"{log_prefix} efp_name_value_miss "
+                f"center=[{int(cx)},{int(cy)}] "
+                f"recorded_name={str(recorded_efp_name or '')!r} "
+                f"recorded_value={str(recorded_efp_value or '')!r} "
+                f"live_name={live_name!r} live_value={live_value!r}"
+            )
+            return False
+    return _parents_agree_at_point(
+        int(cx),
+        int(cy),
+        recorded_efp_parents,
+        parents_probe_fn=parents_probe_fn,
+        log_prefix=log_prefix,
+    )
+
+
+def _recorded_efp_sidecar_present(
+    recorded_efp_name: str | None,
+    recorded_efp_value: str | None,
+    recorded_efp_parents: list[dict[str, str]] | None,
+) -> bool:
+    """True when cache replay carried EFP Name/Value and/or parents."""
+    if _recorded_efp_present(recorded_efp_name, recorded_efp_value):
+        return True
+    from src.recorder.uia_probe import _normalize_parents_chain
+
+    return bool(_normalize_parents_chain(recorded_efp_parents))
+
+
 def _scrollbar_identity_probe(
     x: int,
     y: int,
@@ -5533,8 +5635,10 @@ def _verify_geometry_candidates_with_efp(
     point_probe_fn: Any | None = None,
     prefer_synth_first: bool = False,
     control_type_token: str | None = None,
+    recorded_efp_parents: list[dict[str, str]] | None = None,
+    parents_probe_fn: Any | None = None,
 ) -> tuple[UiDetection | None, tuple[int, int] | None, str]:
-    """Probe EFP on geometry candidates; return first Name/Value match.
+    """Probe EFP on geometry candidates; return first Name/Value (+ parents) match.
 
     Returns ``(detection_or_None, point_or_None, reason)`` where reason is
     ``hit``, ``synth_hit``, or ``miss``.
@@ -5543,6 +5647,10 @@ def _verify_geometry_candidates_with_efp(
     returns one) over the FindAll/YOLO pool box whose center was probed — so a
     tree-row hub snaps to the Value cell under that center. Child-hosting
     container hubs keep the constellation synth / probe point instead.
+
+    When ``recorded_efp_parents`` is non-empty, a Name/Value hit whose live
+    parent chain disagrees is skipped so the next pool/synth candidate can
+    still win (duplicate OCR text in another row).
 
     Default (and constellation UIA-first) is **pool-first**, then one synth
     probe last so a FindAll/YOLO box is preferred over a bare synth commit.
@@ -5555,10 +5663,37 @@ def _verify_geometry_candidates_with_efp(
     rv = str(recorded_value or "").strip()
     container_hub = is_child_hosting_container_control_type(control_type_token)
     empty_xy = (int(synth[0]), int(synth[1]))
+
+    def _parents_ok_for_commit(
+        committed: tuple[UiDetection | None, tuple[int, int] | None, str],
+    ) -> bool:
+        if committed[2] == "miss":
+            return False
+        det, point, _reason = committed
+        if point is not None:
+            px, py = int(point[0]), int(point[1])
+        elif det is not None:
+            px, py = int(det.cx), int(det.cy)
+        else:
+            return False
+        return _parents_agree_at_point(
+            px,
+            py,
+            recorded_efp_parents,
+            parents_probe_fn=parents_probe_fn,
+            log_prefix="move_mouse landmark_geometry_efp",
+        )
+
     if not rn and not rv:
         if geom_det is not None:
-            return geom_det, (int(geom_det.cx), int(geom_det.cy)), "hit"
-        return None, (int(synth[0]), int(synth[1])), "synth_hit"
+            committed = (geom_det, (int(geom_det.cx), int(geom_det.cy)), "hit")
+            if _parents_ok_for_commit(committed):
+                return committed
+            return None, None, "miss"
+        committed = (None, (int(synth[0]), int(synth[1])), "synth_hit")
+        if _parents_ok_for_commit(committed):
+            return committed
+        return None, None, "miss"
 
     if str(control_type_token or "").strip().lower() == "scrollbar":
         return _verify_scrollbar_hub_geometry(
@@ -5598,7 +5733,7 @@ def _verify_geometry_candidates_with_efp(
                 empty_container_xy=empty_xy,
                 container_hub=True,
             )
-            if committed[2] != "miss":
+            if committed[2] != "miss" and _parents_ok_for_commit(committed):
                 return committed
         probe_dump = "\n".join(probed) if probed else "(no probes)"
         _log_info(
@@ -5624,7 +5759,7 @@ def _verify_geometry_candidates_with_efp(
                     int(det.cx), int(det.cy), point_probe_fn=point_probe_fn
                 )
                 if _efp_name_value_matches(det_name, det_value, rn, rv):
-                    return _commit_geometry_efp_hit(
+                    committed = _commit_geometry_efp_hit(
                         pool_det=det,
                         leaf_bbox=det_bbox,
                         live_name=det_name,
@@ -5634,7 +5769,11 @@ def _verify_geometry_candidates_with_efp(
                         recorded_value=rv,
                         via="pool_after_synth",
                     )
-            return _commit_geometry_efp_hit(
+                    if committed[2] != "miss" and _parents_ok_for_commit(
+                        committed
+                    ):
+                        return committed
+            committed = _commit_geometry_efp_hit(
                 pool_det=None,
                 leaf_bbox=leaf_bbox,
                 live_name=live_name,
@@ -5644,6 +5783,8 @@ def _verify_geometry_candidates_with_efp(
                 recorded_value=rv,
                 via="synth",
             )
+            if committed[2] != "miss" and _parents_ok_for_commit(committed):
+                return committed
 
     candidates = _order_geometry_efp_candidates(pool, synth, geom_det)
     for det in candidates:
@@ -5652,7 +5793,7 @@ def _verify_geometry_candidates_with_efp(
         )
         _record_probe("pool", int(det.cx), int(det.cy), live_name, live_value)
         if _efp_name_value_matches(live_name, live_value, rn, rv):
-            return _commit_geometry_efp_hit(
+            committed = _commit_geometry_efp_hit(
                 pool_det=det,
                 leaf_bbox=leaf_bbox,
                 live_name=live_name,
@@ -5662,6 +5803,8 @@ def _verify_geometry_candidates_with_efp(
                 recorded_value=rv,
                 via="pool",
             )
+            if committed[2] != "miss" and _parents_ok_for_commit(committed):
+                return committed
 
     # Synth last: pool-first constellation contract (also when pool was empty).
     if geom_det is None:
@@ -5670,7 +5813,7 @@ def _verify_geometry_candidates_with_efp(
         )
         _record_probe("synth", int(synth[0]), int(synth[1]), live_name, live_value)
         if _efp_name_value_matches(live_name, live_value, rn, rv):
-            return _commit_geometry_efp_hit(
+            committed = _commit_geometry_efp_hit(
                 pool_det=None,
                 leaf_bbox=leaf_bbox,
                 live_name=live_name,
@@ -5680,6 +5823,8 @@ def _verify_geometry_candidates_with_efp(
                 recorded_value=rv,
                 via="synth",
             )
+            if committed[2] != "miss" and _parents_ok_for_commit(committed):
+                return committed
 
     probe_dump = "\n".join(probed) if probed else "(no probes)"
     _log_info(
@@ -6032,8 +6177,6 @@ def _try_uia_first_unique_select(
         _normalize_parents_chain,
         control_type_id_from_token,
         is_child_hosting_container_control_type,
-        parents_chain_at_point,
-        parents_chains_agree,
         split_uia_name_value_label,
         uia_label_combine_name_value,
     )
@@ -6047,27 +6190,13 @@ def _try_uia_first_unique_select(
     )
 
     def _parents_agree_at(cx: int, cy: int) -> bool:
-        if not parents:
-            return True
-        try:
-            if parents_probe_fn is not None:
-                live = parents_probe_fn(int(cx), int(cy))
-            else:
-                live = parents_chain_at_point(int(cx), int(cy))
-        except Exception as exc:
-            _log_info(
-                "move_mouse uia_first parents_probe error "
-                f"center=[{int(cx)},{int(cy)}] err={exc!r}"
-            )
-            return False
-        ok = parents_chains_agree(parents, live)
-        if not ok:
-            _log_info(
-                "move_mouse uia_first parents_chain_miss "
-                f"center=[{int(cx)},{int(cy)}] "
-                f"recorded={parents!r} live={_normalize_parents_chain(live)!r}"
-            )
-        return ok
+        return _parents_agree_at_point(
+            int(cx),
+            int(cy),
+            parents,
+            parents_probe_fn=parents_probe_fn,
+            log_prefix="move_mouse uia_first",
+        )
 
     def _commit_with_parents(
         det: UiDetection, reason: str
@@ -6339,6 +6468,8 @@ def _try_uia_first_unique_select(
                 point_probe_fn=point_probe_fn,
                 prefer_synth_first=False,
                 control_type_token=control_type_token,
+                recorded_efp_parents=recorded_efp_parents,
+                parents_probe_fn=parents_probe_fn,
             )
             if efp_reason == "hit" and efp_det is not None:
                 committed, commit_reason = _commit_with_parents(
@@ -8480,6 +8611,7 @@ async def _find_mouse_point_attempt(
                             recorded_name=recorded_efp_name,
                             recorded_value=recorded_efp_value,
                             control_type_token=control_type_token,
+                            recorded_efp_parents=recorded_efp_parents,
                         )
                     )
                     if efp_reason == "hit" and efp_det is not None:
@@ -8547,6 +8679,7 @@ async def _find_mouse_point_attempt(
                             recorded_name=recorded_efp_name,
                             recorded_value=recorded_efp_value,
                             control_type_token=control_type_token,
+                            recorded_efp_parents=recorded_efp_parents,
                         )
                     )
                     if efp_reason != "miss" and efp_det is not None:
@@ -9618,6 +9751,7 @@ async def _find_mouse_point_attempt(
                             recorded_name=recorded_efp_name,
                             recorded_value=recorded_efp_value,
                             control_type_token=control_type_token,
+                            recorded_efp_parents=recorded_efp_parents,
                         )
                     )
                     if efp_reason == "hit" and efp_det is not None:
@@ -9739,6 +9873,7 @@ async def _find_mouse_point_attempt(
                 recorded_name=recorded_efp_name,
                 recorded_value=recorded_efp_value,
                 control_type_token=control_type_token,
+                recorded_efp_parents=recorded_efp_parents,
             )
             if efp_reason == "hit" and efp_det is not None:
                 chosen = efp_det
@@ -9940,6 +10075,44 @@ async def _find_mouse_point_attempt(
         resolved_x, resolved_y = clamped_x, clamped_y
         offset_dx = int(resolved_x) - int(chosen.cx)
         offset_dy = int(resolved_y) - int(chosen.cy)
+
+    # YOLO+OCR fallthrough: same EFP Name/Value + parents gate as UIA-first.
+    # Labeled hubs hard-fail; input/scrollbar keep soft Name/Value but parents
+    # still veto. Empty UIA snapshot softens Name/Value only.
+    if _recorded_efp_sidecar_present(
+        recorded_efp_name, recorded_efp_value, recorded_efp_parents
+    ):
+        hard_nv = _efp_gate_required_for_hub(
+            instruction=instruction_text,
+            anchor=match_anchor or anchor,
+            control_type_token=control_type_token,
+            recorded_efp_name=recorded_efp_name,
+            recorded_efp_value=recorded_efp_value,
+        )
+        if hard_nv and uia_snapshot_was_empty:
+            hard_nv = False
+            _log_info(
+                "move_mouse: soft YOLO EFP name/value after empty UIA snapshot "
+                f"vision_mode={vision_mode!r} center=[{chosen.cx},{chosen.cy}]"
+            )
+        if not _efp_identity_and_parents_agree_at(
+            int(chosen.cx),
+            int(chosen.cy),
+            recorded_efp_name=recorded_efp_name,
+            recorded_efp_value=recorded_efp_value,
+            recorded_efp_parents=recorded_efp_parents,
+            require_name_value=hard_nv,
+            log_prefix="move_mouse yolo_ocr_efp_gate",
+        ):
+            _log_info(
+                "move_mouse: yolo_ocr_efp_gate_miss "
+                f"center=[{chosen.cx},{chosen.cy}] "
+                f"phase={select_phase!r} "
+                f"recorded_name={recorded_efp_name!r} "
+                f"recorded_value={recorded_efp_value!r} "
+                f"require_name_value={hard_nv}"
+            )
+            return _pack(None)
 
     image_path = image_paths[0] if image_paths else ""
     overlay = _live_html_overlay_fields(

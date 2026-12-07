@@ -2548,6 +2548,93 @@ def test_verify_non_container_still_snaps_to_leaf_center() -> None:
     assert point2 == (10 + 60 // 2, 10 + 24 // 2)
 
 
+def test_verify_geometry_skips_name_value_hit_when_parents_disagree() -> None:
+    """Duplicate Name/Value: parents miss on first pool box, second agrees."""
+    wrong = _det(
+        100, 200, text="LANNIE-W7X86\\Lannie", class_name="text", source="ocr"
+    )
+    right = _det(
+        600, 590, text="LANNIE-W7X86\\Lannie", class_name="text", source="ocr"
+    )
+    leaf_wrong = (80, 190, 40, 20)
+    leaf_right = (580, 580, 40, 20)
+    recorded_parents = [
+        {"control_type": "tree_item", "name": "Level2 row 17"},
+        {"automation_id": "grid_Info"},
+    ]
+
+    def probe(x: int, y: int):
+        if (x, y) == (wrong.cx, wrong.cy):
+            return ("Value", leaf_wrong, "data_item", "Value", "LANNIE-W7X86\\Lannie")
+        if (x, y) == (right.cx, right.cy):
+            return ("Value", leaf_right, "data_item", "Value", "LANNIE-W7X86\\Lannie")
+        return ("other", None, "text", "other", "")
+
+    def parents_probe(x: int, y: int):
+        if (x, y) == (
+            leaf_wrong[0] + leaf_wrong[2] // 2,
+            leaf_wrong[1] + leaf_wrong[3] // 2,
+        ) or (x, y) == (wrong.cx, wrong.cy):
+            return [{"control_type": "tree_item", "name": "Level2 row 1"}]
+        if (x, y) == (
+            leaf_right[0] + leaf_right[2] // 2,
+            leaf_right[1] + leaf_right[3] // 2,
+        ) or (x, y) == (right.cx, right.cy):
+            return list(recorded_parents)
+        return []
+
+    det, point, reason = _verify_geometry_candidates_with_efp(
+        [wrong, right],
+        synth=(wrong.cx, wrong.cy),
+        geom_det=None,
+        recorded_name="Value",
+        recorded_value="LANNIE-W7X86\\Lannie",
+        point_probe_fn=probe,
+        control_type_token="data_item",
+        recorded_efp_parents=recorded_parents,
+        parents_probe_fn=parents_probe,
+    )
+    assert reason == "hit"
+    assert det is not None
+    assert det.bbox == leaf_right
+    assert point == (
+        leaf_right[0] + leaf_right[2] // 2,
+        leaf_right[1] + leaf_right[3] // 2,
+    )
+
+
+def test_verify_geometry_parents_miss_alone_returns_miss() -> None:
+    """Single Name/Value match with disagreeing parents → miss."""
+    only = _det(
+        100, 200, text="LANNIE-W7X86\\Lannie", class_name="text", source="ocr"
+    )
+    leaf = (80, 190, 40, 20)
+    recorded_parents = [
+        {"control_type": "tree_item", "name": "Level2 row 17"},
+    ]
+
+    def probe(x: int, y: int):
+        if (x, y) == (only.cx, only.cy):
+            return ("Value", leaf, "data_item", "Value", "LANNIE-W7X86\\Lannie")
+        return ("other", None, "text", "other", "")
+
+    def parents_probe(_x: int, _y: int):
+        return [{"control_type": "tree_item", "name": "Level2 row 1"}]
+
+    det, point, reason = _verify_geometry_candidates_with_efp(
+        [only],
+        synth=(only.cx, only.cy),
+        geom_det=None,
+        recorded_name="Value",
+        recorded_value="LANNIE-W7X86\\Lannie",
+        point_probe_fn=probe,
+        control_type_token="data_item",
+        recorded_efp_parents=recorded_parents,
+        parents_probe_fn=parents_probe,
+    )
+    assert (det, point, reason) == (None, None, "miss")
+
+
 def test_scan_container_empty_skips_child_then_hits() -> None:
     """Occupied synth child bbox skipped; ring finds empty host background."""
     container = (100, 100, 400, 300)

@@ -221,6 +221,19 @@ Triggers:
 - No UIA hub (`hub_source` omitted) → pure `vision_mode=yolo_ocr`
 - Subtarget EFP soft-miss cleared unverified hub → twin already adopted
 
+When the cache step still carries recorded EFP Name/Value and/or `parents`,
+YOLO+OCR reuses the same live ElementFromPoint + `parents_chains_agree` gate
+as UIA-first before committing:
+
+- `_verify_geometry_candidates_with_efp` skips Name/Value hits whose live
+  parents disagree, so a later pool candidate can still win.
+- After `select_unique` / `llm_pick` (and other YOLO commits), a final gate
+  probes the chosen center. Labeled hubs hard-fail on Name/Value or parents
+  miss (`return None`). Input/scrollbar keep soft Name/Value preference, but
+  non-empty recorded parents still veto.
+
+Pure YOLO steps with no EFP sidecar stay ungated.
+
 ---
 
 ## 7. Same-run EFP replay repair

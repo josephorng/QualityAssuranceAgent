@@ -649,9 +649,12 @@ def capture_replay_after_signals(
     need_focused = isinstance(recorded.get("focused"), dict) and bool(recorded["focused"])
     need_scroll = _has_scroll_assertion(recorded.get("scroll"))
     need_combo = _has_combo_value_assertion(recorded.get("combo_value"))
-    cursor = _cursor_xy() if (need_scroll or need_combo) else None
+    cursor = _cursor_xy() if (need_scroll or need_combo or need_focused) else None
     if need_combo and cursor is None:
         cursor = last_combo_pin_xy()
+    # Scroll verify must use the drag pin: after a track-end drag the cursor can
+    # sit on an overlay (e.g. Chrome PiP) while the pin still names the bar.
+    scroll_xy = last_scroll_pin_xy() if need_scroll else None
     sample: dict[str, Any] = {}
     if need_foreground or need_caret:
         sample.update(
@@ -668,15 +671,40 @@ def capture_replay_after_signals(
         if text is not None:
             sample["clipboard"] = text
     if need_focused or need_scroll or need_combo:
-        sample.update(
-            read_uia_fields(
-                cursor_xy=cursor,
-                want_control=False,
-                want_focused=need_focused,
-                want_scroll=need_scroll,
-                want_combo=need_combo,
+        focused_combo_xy = cursor
+        if need_scroll and (need_focused or need_combo) and scroll_xy is not None and (
+            focused_combo_xy is None or tuple(scroll_xy) != tuple(focused_combo_xy)
+        ):
+            if need_focused or need_combo:
+                sample.update(
+                    read_uia_fields(
+                        cursor_xy=focused_combo_xy,
+                        want_control=False,
+                        want_focused=need_focused,
+                        want_scroll=False,
+                        want_combo=need_combo,
+                    )
+                )
+            sample.update(
+                read_uia_fields(
+                    cursor_xy=scroll_xy,
+                    want_control=False,
+                    want_focused=False,
+                    want_scroll=True,
+                    want_combo=False,
+                )
             )
-        )
+        else:
+            uia_xy = scroll_xy if need_scroll and scroll_xy is not None else focused_combo_xy
+            sample.update(
+                read_uia_fields(
+                    cursor_xy=uia_xy,
+                    want_control=False,
+                    want_focused=need_focused,
+                    want_scroll=need_scroll,
+                    want_combo=need_combo,
+                )
+            )
     # Under an open ComboLBox, UIA ValuePattern reflects the hovered item, not the
     # committed value (same reason the recorder strips it). Treat as not committed.
     if need_combo and cursor is not None:
@@ -2711,23 +2739,14 @@ def read_scroll_sample(
 
 
 def scroll_target_xy() -> tuple[int, int] | None:
-    """Point for scroll set/read repair: the drag pin only while it is still live.
+    """Point for scroll set/read repair: prefer the closed-loop drag pin.
 
-    The pin is set by a closed-loop scrollbar drag and never cleared. A later
-    non-drag step (e.g. a click on another window's scrollbar) must not reuse it,
-    so the pin is used only when the window under it matches the window under
-    the cursor; otherwise the cursor (where the step just acted) is used.
+    The pin is set by scrollbar drag settle. Prefer it even when the cursor sits
+    on a different window — track-end releases often land on overlays (Chrome
+    PiP, flyouts) while the pin still names the scrollable. Callers without a
+    pin fall back to the live pointer themselves.
     """
-    pin = last_scroll_pin_xy()
-    if pin is None:
-        return None  # callers fall back to the live pointer
-    cursor = _cursor_xy()
-    if cursor is None:
-        return pin
-    pin_win = _point_identity(pin)
-    cursor_win = _point_identity(cursor)
-    use_pin = identity_matches_recorded(pin_win, cursor_win)
-    return pin if use_pin else cursor
+    return last_scroll_pin_xy()
 
 
 def combo_popup_open_at(point: tuple[int, int] | None) -> bool | None:

@@ -2,6 +2,10 @@
 
 （每次成功的 `nuitka.bat` 發行建置會在此處新增一筆說明。）
 
+## v1.0.0.107 — 2026-12-07 14:09:04 （草稿／原文）
+
+- Speed up UIA-first replay by trying unique efp_path before constellation YOLO.
+
 ## v1.0.0.106 — 2026-12-07 12:04:54
 
 - （此版本無新的提交）

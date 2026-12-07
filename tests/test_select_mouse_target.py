@@ -1121,6 +1121,73 @@ def test_detect_uia_inputs_prefer_replace_skips_hough(
     assert dets[0].class_id == YOLO_CLASS_INPUT
 
 
+def test_detect_yolo_and_findall_overlap_prefer_replace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Live FindAll runs with YOLO; prefer-replace still keeps UIA input box."""
+    import threading
+    import time
+
+    import numpy as np
+    from cua_mcp.select_mouse_target import _detect_mouse_targets_from_bgr
+    from cua_mcp.yolo_onnx import YOLO_CLASS_INPUT
+
+    bgr = np.zeros((100, 200, 3), dtype=np.uint8)
+    xyxy = np.asarray([[10, 10, 40, 30]], dtype=np.float32)
+    scores = np.asarray([0.9], dtype=np.float32)
+    class_ids = np.asarray([YOLO_CLASS_INPUT], dtype=np.int32)
+    uia_input = (8, 8, 40, 28)
+    yolo_started = threading.Event()
+    findall_started = threading.Event()
+    both_running = threading.Event()
+
+    def fake_yolo(*_a, **_k):
+        yolo_started.set()
+        if not findall_started.wait(timeout=1.0):
+            raise AssertionError("FindAll did not start while YOLO ran")
+        both_running.set()
+        time.sleep(0.05)
+        return xyxy, scores, class_ids
+
+    def fake_findall(*_a, **_k):
+        findall_started.set()
+        if not yolo_started.wait(timeout=1.0):
+            raise AssertionError("YOLO did not start while FindAll ran")
+        time.sleep(0.05)
+        return [uia_input], [], []
+
+    monkeypatch.setattr(
+        "cua_mcp.select_mouse_target.run_yolo_onnx_end2end",
+        fake_yolo,
+    )
+    monkeypatch.setattr(
+        "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("hough")),
+    )
+    monkeypatch.setattr(
+        "src.recorder.uia_probe.list_uia_input_and_scrollbar_boxes_image_local",
+        fake_findall,
+    )
+    _patch_detect_passthrough(monkeypatch)
+
+    timing: dict[str, float] = {}
+    dets = _detect_mouse_targets_from_bgr(
+        bgr,
+        refine_with_uia=True,
+        ocr_class_ids=frozenset(),
+        live_input_hwnd=42,
+        live_input_monitor_offset=(0, 0),
+        live_input_window_screen_xywh=(0, 0, 200, 100),
+        timing_out=timing,
+    )
+    assert both_running.is_set()
+    assert len(dets) == 1
+    assert dets[0].bbox == uia_input
+    assert dets[0].source == "uia"
+    assert float(timing.get("yolo_s", 0.0)) > 0.0
+    assert float(timing.get("uia_input_s", 0.0)) > 0.0
+
+
 def test_detect_persists_debug_layers_yolo_and_uia(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -5815,6 +5882,202 @@ _GEOMETRY_NEARBY = [
     "在「晴時多雲」文字的右邊",
     "在「Ln1」文字的上面",
 ]
+
+
+def test_uia_first_efp_path_wins_before_constellation_landmarks() -> None:
+    """Unique efp_path commits even when landmark detections are present."""
+    from cua_mcp.select_mouse_target import (
+        YOLO_CLASS_SCROLLBAR,
+        YOLO_CLASS_TEXT,
+        _try_uia_first_unique_select,
+    )
+
+    path_calls: list[str] = []
+    hit = ((1724, 491, 17, 362), "Vertical scrollbar", "", "scrollbar")
+
+    def efp_path(name, value, type_id, parents):
+        path_calls.append(name)
+        return hit
+
+    landmarks = [
+        _detection_from_bbox(
+            (1811, 500, 40, 16), YOLO_CLASS_TEXT, text="遠端操作", source="yolo"
+        ),
+        _detection_from_bbox(
+            (1640, 450, 30, 16), YOLO_CLASS_TEXT, text="FCB", source="yolo"
+        ),
+    ]
+    geom = {
+        "version": 1,
+        "scale": 100.0,
+        "landmarks": [
+            {"label": "「遠端操作」文字", "side": "left", "xy": [1831.0, 508.0]},
+            {"label": "「FCB」文字", "side": "lower_right", "xy": [1655.0, 458.0]},
+        ],
+        "landmark_to_landmark": [],
+        "landmark_to_target": [
+            {"from": "「遠端操作」文字", "dx": -0.5, "dy": 0.2},
+            {"from": "「FCB」文字", "dx": 0.4, "dy": 0.5},
+        ],
+        "target_label": "（UIA）滾動條的值0處",
+    }
+    det, reason = _try_uia_first_unique_select(
+        landmarks,
+        anchor="（UIA）滾動條的值0處",
+        nearby_hints=[],
+        nearby_labels=[],
+        nearby_phrases=[],
+        control_type_token="scrollbar",
+        recorded_efp_name="Vertical scrollbar",
+        recorded_efp_value="",
+        hub_source="uia_efp",
+        landmark_geometry=geom,
+        efp_path_lookup_fn=efp_path,
+        point_probe_fn=lambda *_a, **_k: (
+            "Vertical scrollbar",
+            hit[0],
+            "scrollbar",
+            "Vertical scrollbar",
+            "",
+        ),
+    )
+    assert reason == "efp_path_hit"
+    assert det is not None
+    assert int(det.class_id) == YOLO_CLASS_SCROLLBAR
+    assert tuple(det.bbox) == hit[0]
+    assert path_calls == ["Vertical scrollbar"]
+
+
+def test_uia_first_path_miss_falls_through_to_constellation() -> None:
+    """Ambiguous/missing efp_path still allows landmark_efp_hit."""
+    from cua_mcp.select_mouse_target import (
+        YOLO_CLASS_INPUT,
+        _try_uia_first_unique_select,
+    )
+
+    near = _detection_from_bbox(
+        (52, 52, 16, 16), YOLO_CLASS_INPUT, text="", source="uia"
+    )
+    landmarks = _geometry_landmark_scene(include_target=False)
+    landmarks.append(near)
+
+    def probe(x: int, y: int):
+        if abs(x - near.cx) <= 2 and abs(y - near.cy) <= 2:
+            return ("密碼", near.bbox, "input", "密碼", "")
+        return ("其他", (0, 0, 1, 1), "text", "其他", "")
+
+    det, reason = _try_uia_first_unique_select(
+        landmarks,
+        anchor="輸入欄",
+        nearby_hints=[],
+        nearby_labels=[],
+        nearby_phrases=[],
+        control_type_token="input",
+        recorded_efp_name="密碼",
+        recorded_efp_value="",
+        hub_source="uia_efp",
+        landmark_geometry=_recorded_input_geometry(),
+        efp_path_lookup_fn=lambda *_a, **_k: None,
+        point_probe_fn=probe,
+    )
+    assert reason == "landmark_efp_hit"
+    assert det is not None
+    assert (det.cx, det.cy) == (near.cx, near.cy)
+
+
+def test_uia_first_container_hub_skips_path_first_center_click() -> None:
+    """Child-hosting containers must not path-first center-click the host."""
+    from cua_mcp.select_mouse_target import _try_uia_first_unique_select
+
+    hit = ((10, 10, 400, 300), "檔案清單", "", "list")
+
+    def efp_path(name, value, type_id, parents):
+        return hit
+
+    landmarks = _geometry_landmark_scene(include_target=False)
+    det, reason = _try_uia_first_unique_select(
+        landmarks,
+        anchor="檔案清單",
+        nearby_hints=[],
+        nearby_labels=[],
+        nearby_phrases=[],
+        control_type_token="list",
+        recorded_efp_name="檔案清單",
+        recorded_efp_value="",
+        hub_source="uia_efp",
+        landmark_geometry=_recorded_input_geometry(),
+        efp_path_lookup_fn=efp_path,
+        point_probe_fn=lambda *_a, **_k: ("其他", (0, 0, 1, 1), "text", "其他", ""),
+    )
+    assert reason == "landmark_efp_miss"
+    assert det is None
+
+
+@pytest.mark.asyncio
+async def test_find_mouse_point_efp_path_first_skips_constellation_yolo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Path-first unique hit must not run constellation YOLO+OCR."""
+    import numpy as np
+
+    from cua_mcp import select_mouse_target as smt
+
+    uia_bar = _detection_from_bbox(
+        (1724, 491, 17, 362),
+        YOLO_CLASS_SCROLLBAR,
+        text="Vertical scrollbar",
+        source="uia_efp",
+    )
+    finish_calls: list[str] = []
+    select_pools: list[int] = []
+
+    def fake_grab(*_a, **_k):
+        frame = np.zeros((200, 200, 3), dtype=np.uint8)
+        return [1], ["shot.png"], [(1, frame)], 0.01
+
+    def fake_finish(*_a, **_k):
+        finish_calls.append("yolo")
+        raise AssertionError("constellation YOLO must not run after efp_path hit")
+
+    def fake_select(dets, **_k):
+        select_pools.append(len(dets))
+        if not dets:
+            return uia_bar, "efp_path_hit"
+        raise AssertionError("second select with YOLO pool must not run")
+
+    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
+    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
+    monkeypatch.setattr(smt, "_try_uia_first_unique_select", fake_select)
+    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    monkeypatch.setattr(
+        "src.recorder.window_snapshot.ensure_recorded_click_window_on_screen",
+        lambda _cw: {"status": "ok", "hwnd": 1},
+    )
+    monkeypatch.setattr(
+        "src.recorder.window_snapshot.ensure_recorded_click_window_maximized",
+        lambda _cw: None,
+    )
+
+    found = await smt.find_mouse_point(
+        "（UIA）滾動條的值0處",
+        click_window={
+            "hwnd": 1,
+            "title": "App",
+            "process_name": "app.exe",
+            "rect": [0, 0, 200, 200],
+        },
+        vision_mode="uia",
+        control_type="scrollbar",
+        recorded_efp_name="Vertical scrollbar",
+        recorded_efp_value="",
+        hub_source="uia_efp",
+        landmark_geometry=_recorded_input_geometry(),
+    )
+    assert found is not None
+    assert found[2]["selection_method"] == "efp_path_hit"
+    assert finish_calls == []
+    assert select_pools == [0]
+    assert float(found[2]["timing"].get("yolo_s", 0.0)) == 0.0
 
 
 @pytest.mark.asyncio

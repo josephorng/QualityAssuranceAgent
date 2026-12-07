@@ -1526,11 +1526,12 @@ def _detect_mouse_targets_from_bgr(
     the same class. Source order: ``uia_prefetched`` when provided; else one
     live FindAll via ``live_input_hwnd`` + monitor offset + window rect
     (Edit|Document|ScrollBar|… labeled texts stay debug-only on this path).
-    Non-empty UIA inputs skip Hough line-refine (no H-scrollbar overlap drop).
-    Non-empty UIA scrollbars set ``used_uia_scrollbar`` so finalize skips
-    arrow-pair create/drop.
-    Otherwise horizontal line-pair rectangles refine YOLO ``input`` boxes
-    (IoU merge; still drops boxes overlapping horizontal scrollbars).
+    Live FindAll runs in parallel with YOLO when armed; prefer-replace waits
+    for both. Non-empty UIA inputs skip Hough line-refine (no H-scrollbar
+    overlap drop). Non-empty UIA scrollbars set ``used_uia_scrollbar`` so
+    finalize skips arrow-pair create/drop. Otherwise horizontal line-pair
+    rectangles refine YOLO ``input`` boxes (IoU merge; still drops boxes
+    overlapping horizontal scrollbars).
 
     When ``original_scrollbar_bboxes_out`` is provided, appends each pre-fit
     scrollbar bbox that differs from the post-fit box (for debug overlays).
@@ -1573,11 +1574,11 @@ def _detect_mouse_targets_from_bgr(
 
     h, w = bgr.shape[:2]
     vision_started = time.perf_counter()
-    yolo_started = time.perf_counter()
     yolo_crop_origin = (0, 0)
     yolo_input = bgr
     enhance_roi = ocr_roi
     enhance_pad = ocr_roi_pad
+    roi_pad = int(ocr_roi_pad)
     if yolo_crop_roi is not None:
         rx, ry, rw, rh = (int(v) for v in yolo_crop_roi)
         rx2 = max(rx, min(w, rx + max(0, rw)))
@@ -1600,6 +1601,78 @@ def _detect_mouse_targets_from_bgr(
                 "move_mouse yolo crop empty; falling back to full-frame "
                 f"roi={tuple(int(v) for v in yolo_crop_roi)}"
             )
+
+    line_elapsed = 0.0
+    uia_input_elapsed = 0.0
+    uia_scrollbar_elapsed = 0.0
+    uia_text_elapsed = 0.0
+    used_uia_scrollbar = False
+    uia_labeled_texts: list[tuple[tuple[int, int, int, int], str]] = []
+    debug_uia_inputs: list[tuple[int, int, int, int]] = []
+    debug_uia_scrollbars: list[tuple[int, int, int, int]] = []
+    uia_inputs: list[tuple[int, int, int, int]] = []
+    uia_scrollbars: list[tuple[int, int, int, int]] = []
+
+    # Live FindAll is independent of YOLO boxes — overlap with YOLO when armed.
+    live_findall_future = None
+    live_findall_executor: ThreadPoolExecutor | None = None
+    if uia_prefetched is not None:
+        from src.recorder.uia_probe import coerce_uia_input_xywh
+
+        pref_inputs, pref_scrollbars, uia_labeled_texts = uia_prefetched
+        uia_inputs = [
+            coerce_uia_input_xywh(item)[0] for item in (pref_inputs or [])
+        ]
+        uia_inputs = [box for box in uia_inputs if box[2] > 0 and box[3] > 0]
+        uia_scrollbars = list(pref_scrollbars or [])
+    elif (
+        live_input_hwnd is not None
+        and live_input_monitor_offset is not None
+        and live_input_window_screen_xywh is not None
+    ):
+        from src.recorder.uia_probe import (
+            list_uia_input_and_scrollbar_boxes_image_local,
+        )
+
+        def _live_findall() -> tuple[
+            list[tuple[int, int, int, int]],
+            list[tuple[int, int, int, int]],
+            list[tuple[tuple[int, int, int, int], str]],
+            float,
+        ]:
+            findall_started = time.perf_counter()
+            try:
+                live_inputs, live_scrollbars, live_labeled = (
+                    list_uia_input_and_scrollbar_boxes_image_local(
+                        int(live_input_hwnd),
+                        monitor_offset=(
+                            int(live_input_monitor_offset[0]),
+                            int(live_input_monitor_offset[1]),
+                        ),
+                        image_w=w,
+                        image_h=h,
+                        ocr_roi=ocr_roi,
+                        ocr_roi_pad=roi_pad,
+                        window_screen_xywh=live_input_window_screen_xywh,
+                    )
+                )
+            except Exception as exc:
+                _log_info(
+                    "move_mouse uia findall failed: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                live_inputs, live_scrollbars, live_labeled = [], [], []
+            return (
+                list(live_inputs or []),
+                list(live_scrollbars or []),
+                list(live_labeled or []),
+                time.perf_counter() - findall_started,
+            )
+
+        live_findall_executor = ThreadPoolExecutor(max_workers=1)
+        live_findall_future = live_findall_executor.submit(_live_findall)
+
+    yolo_started = time.perf_counter()
     try:
         xyxy, _scores, class_ids = run_yolo_onnx_end2end(
             yolo_input,
@@ -1609,11 +1682,34 @@ def _detect_mouse_targets_from_bgr(
             enhance_roi_pad=enhance_pad,
         )
     except Exception as exc:
+        if live_findall_future is not None:
+            try:
+                live_findall_future.cancel()
+            except Exception:
+                pass
+            if live_findall_executor is not None:
+                live_findall_executor.shutdown(wait=False, cancel_futures=True)
         _log_info(f"move_mouse YOLO failed: {type(exc).__name__}: {exc}")
         raise RuntimeError(f"move_mouse YOLO predict failed: {exc}") from exc
     if yolo_crop_origin != (0, 0) and xyxy.size != 0:
         xyxy = _offset_xyxy_rows(xyxy, yolo_crop_origin[0], yolo_crop_origin[1])
     yolo_elapsed = time.perf_counter() - yolo_started
+
+    if live_findall_future is not None:
+        try:
+            uia_inputs, uia_scrollbars, uia_labeled_texts, findall_elapsed = (
+                live_findall_future.result()
+            )
+        finally:
+            if live_findall_executor is not None:
+                live_findall_executor.shutdown(wait=False)
+        # One FindAll covers inputs + scrollbars; attribute time once.
+        if uia_inputs:
+            uia_input_elapsed = findall_elapsed
+        elif uia_scrollbars:
+            uia_scrollbar_elapsed = findall_elapsed
+        else:
+            uia_input_elapsed = findall_elapsed
 
     # Keep text vs element separate so dual-stream decode modes stay correct
     # after overlap merging.
@@ -1635,7 +1731,6 @@ def _detect_mouse_targets_from_bgr(
             else:
                 other_non_ocr.append((bbox, cls_id))
 
-    roi_pad = int(ocr_roi_pad)
     text_before_roi = len(text_boxes)
     element_before_roi = len(element_boxes)
     input_before_roi = len(input_boxes)
@@ -1696,67 +1791,6 @@ def _detect_mouse_targets_from_bgr(
         for bbox, cls_id in other_non_ocr
     )
 
-    line_elapsed = 0.0
-    uia_input_elapsed = 0.0
-    uia_scrollbar_elapsed = 0.0
-    uia_text_elapsed = 0.0
-    used_uia_scrollbar = False
-    uia_labeled_texts: list[tuple[tuple[int, int, int, int], str]] = []
-    debug_uia_inputs: list[tuple[int, int, int, int]] = []
-    debug_uia_scrollbars: list[tuple[int, int, int, int]] = []
-    uia_inputs: list[tuple[int, int, int, int]] = []
-    uia_scrollbars: list[tuple[int, int, int, int]] = []
-    if uia_prefetched is not None:
-        from src.recorder.uia_probe import coerce_uia_input_xywh
-
-        pref_inputs, pref_scrollbars, uia_labeled_texts = uia_prefetched
-        uia_inputs = [
-            coerce_uia_input_xywh(item)[0] for item in (pref_inputs or [])
-        ]
-        uia_inputs = [box for box in uia_inputs if box[2] > 0 and box[3] > 0]
-        uia_scrollbars = list(pref_scrollbars or [])
-    elif (
-        live_input_hwnd is not None
-        and live_input_monitor_offset is not None
-        and live_input_window_screen_xywh is not None
-    ):
-        from src.recorder.uia_probe import (
-            list_uia_input_and_scrollbar_boxes_image_local,
-        )
-
-        findall_started = time.perf_counter()
-        try:
-            live_inputs, live_scrollbars, live_labeled = (
-                list_uia_input_and_scrollbar_boxes_image_local(
-                    int(live_input_hwnd),
-                    monitor_offset=(
-                        int(live_input_monitor_offset[0]),
-                        int(live_input_monitor_offset[1]),
-                    ),
-                    image_w=w,
-                    image_h=h,
-                    ocr_roi=ocr_roi,
-                    ocr_roi_pad=roi_pad,
-                    window_screen_xywh=live_input_window_screen_xywh,
-                )
-            )
-        except Exception as exc:
-            _log_info(
-                "move_mouse uia findall failed: "
-                f"{type(exc).__name__}: {exc}"
-            )
-            live_inputs, live_scrollbars, live_labeled = [], [], []
-        findall_elapsed = time.perf_counter() - findall_started
-        uia_inputs = list(live_inputs or [])
-        uia_scrollbars = list(live_scrollbars or [])
-        uia_labeled_texts = list(live_labeled or [])
-        # One FindAll covers inputs + scrollbars; attribute time once.
-        if uia_inputs:
-            uia_input_elapsed = findall_elapsed
-        elif uia_scrollbars:
-            uia_scrollbar_elapsed = findall_elapsed
-        else:
-            uia_input_elapsed = findall_elapsed
     if uia_inputs:
         debug_uia_inputs = list(uia_inputs)
     if uia_scrollbars:
@@ -6159,11 +6193,12 @@ def _try_uia_first_unique_select(
     """UIA-first commit for ``hub_source=uia_efp`` (ancestor-path format).
 
     Order:
-    1. Constellation-EFP (geometry + live EFP verify) when
+    1. Unique ancestor-scoped Name lookup via ``efp_path_lookup_fn``
+       (``find_uia_leaf_by_efp_path``) → ``efp_path_hit`` for non-container
+       leaf hubs. Child-hosting containers skip this center-click.
+    2. Constellation-EFP (geometry + live EFP verify) when
        :func:`_should_run_constellation_efp`; on hit, require
        ``parents_chains_agree`` with the recorded ancestor chain.
-    2. Ancestor-scoped Name lookup via ``efp_path_lookup_fn``
-       (``find_uia_leaf_by_efp_path``) → ``efp_path_hit``.
     3. Excel ``data_item`` Name lookup (thin special case).
     4. Soft miss → caller falls through to YOLO+OCR.
 
@@ -6409,6 +6444,16 @@ def _try_uia_first_unique_select(
         ],
     )
 
+    # Unique efp_path first for leaf hubs (exactly-one Name match under ancestor
+    # scope). Skip center-click for child-hosting containers — those still need
+    # constellation empty-background / YOLO twin, not a container center.
+    path_attempted = False
+    if not container_hub and efp_path_lookup_fn is not None:
+        path_attempted = True
+        path_det, path_reason = _try_efp_path_lookup()
+        if path_det is not None and path_reason is not None:
+            return path_det, path_reason
+
     constellation_ran = False
     if _should_run_constellation_efp(
         hub_source=hub_source,
@@ -6563,10 +6608,17 @@ def _try_uia_first_unique_select(
                 )
                 else ""
             )
-            _log_info(
-                "move_mouse uia_first landmark_efp_miss "
-                f"{hub_note}pool={len(pool)}; continue efp_path"
-            )
+            if path_attempted:
+                _log_info(
+                    "move_mouse uia_first landmark_efp_miss "
+                    f"{hub_note}pool={len(pool)}; "
+                    "efp_path already missed"
+                )
+            else:
+                _log_info(
+                    "move_mouse uia_first landmark_efp_miss "
+                    f"{hub_note}pool={len(pool)}; continue efp_path"
+                )
 
     if not constellation_ran and token == "data_item":
         name_det, name_reason = _try_data_item_name_lookup()
@@ -6575,9 +6627,11 @@ def _try_uia_first_unique_select(
 
     # Case C / non-container: efp_path center remains available when no
     # landmark geometry ran, or constellation soft-missed a leaf hub.
-    path_det, path_reason = _try_efp_path_lookup()
-    if path_det is not None and path_reason is not None:
-        return path_det, path_reason
+    # Skip when path-first already attempted (unique miss → constellation).
+    if not path_attempted:
+        path_det, path_reason = _try_efp_path_lookup()
+        if path_det is not None and path_reason is not None:
+            return path_det, path_reason
 
     if token == "data_item":
         name_det, name_reason = _try_data_item_name_lookup()
@@ -8157,7 +8211,29 @@ async def _find_mouse_point_attempt(
         # for UIA-first — keep the path row on UIA until a YOLO+OCR *target*
         # commit (see below after ``uia_first_chosen is None`` select).
         _notify_replay_vision_path("uia")
-        if constellation_joint:
+        from src.recorder.uia_probe import is_child_hosting_container_control_type
+
+        # Cheap unique efp_path before constellation YOLO. Container hubs skip
+        # path-first center-click (empty-pool path would center the host).
+        path_first_hit = False
+        uia_first_chosen: UiDetection | None = None
+        uia_first_reason = ""
+        allow_path_first = (
+            use_uia_efp_path
+            and not is_child_hosting_container_control_type(control_type_token)
+        )
+        if allow_path_first:
+            _notify_replay_phase("選取 · EFP路徑", vision_path="uia")
+            early_chosen, early_reason = _select_uia_snapshot([])
+            if early_chosen is not None and early_reason == "efp_path_hit":
+                uia_first_chosen = early_chosen
+                uia_first_reason = early_reason
+                path_first_hit = True
+                _log_info(
+                    "move_mouse uia_first efp_path_hit before constellation YOLO "
+                    f"center=[{early_chosen.cx},{early_chosen.cy}]"
+                )
+        if constellation_joint and not path_first_hit:
             _notify_replay_phase("選取 · YOLO", vision_path="uia")
             vision = await asyncio.to_thread(
                 _finish_captured_mouse_candidates,
@@ -8226,8 +8302,9 @@ async def _find_mouse_point_attempt(
                 f"yolo_s={float(constellation_yolo_timing.get('yolo_s', 0.0)):.3f} "
                 f"ocr_s={float(constellation_yolo_timing.get('ocr_s', 0.0)):.3f}"
             )
-        _notify_replay_phase("選取 · EFP路徑", vision_path="uia")
-        uia_first_chosen, uia_first_reason = _select_uia_snapshot(select_pool)
+        if not path_first_hit:
+            _notify_replay_phase("選取 · EFP路徑", vision_path="uia")
+            uia_first_chosen, uia_first_reason = _select_uia_snapshot(select_pool)
         uia_first_s += time.perf_counter() - uia_first_started
         if uia_first_chosen is None:
             uia_snapshot_was_empty = not select_pool

@@ -327,6 +327,30 @@ def backfill_yolo_ocr_fallbacks(run_dir: Path) -> int:
     return updated
 
 
+def _drag_pins_destination_without_resolve(args: dict[str, Any]) -> bool:
+    """True when drag instructions pin dest on a scrollbar metric (no 2nd resolve)."""
+    from cua_mcp.instruction_offset import (
+        extract_scrollbar_drag_scroll_percents,
+        extract_scrollbar_drag_scroll_values,
+        extract_scroll_value,
+        extract_track_percent,
+    )
+
+    start = str(args.get("start_instruction") or "")
+    dest = str(args.get("destination_instruction") or "")
+    if extract_scrollbar_drag_scroll_values(start) is not None:
+        return True
+    start_v = extract_scroll_value(start)
+    end_v = extract_scroll_value(dest)
+    if start_v is not None and end_v is not None:
+        return True
+    if extract_scrollbar_drag_scroll_percents(start) is not None:
+        return True
+    start_pct = extract_track_percent(start)
+    end_pct = extract_track_percent(dest)
+    return start_pct is not None and end_pct is not None
+
+
 def yolo_ocr_fallback_slots(
     recording_dir: Path,
     event_index: int,
@@ -384,13 +408,18 @@ def yolo_ocr_fallback_slots(
                     hub_key="start_hub_source",
                 )
             )
-            slots.append(
-                _move_fallback_from_args(
-                    args,
-                    instruction_key="destination_instruction",
-                    nearby_key="destination_nearby_objects",
+            # Scroll value/percent drags pin destination on the start track —
+            # no second find_mouse_point, so do not arm a dest YOLO twin.
+            if _drag_pins_destination_without_resolve(args):
+                slots.append(None)
+            else:
+                slots.append(
+                    _move_fallback_from_args(
+                        args,
+                        instruction_key="destination_instruction",
+                        nearby_key="destination_nearby_objects",
+                    )
                 )
-            )
     if not any(slot is not None for slot in slots):
         return []
     return slots

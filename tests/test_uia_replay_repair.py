@@ -2307,3 +2307,90 @@ def test_persist_pinned_scrollbar_end_repair_writes_uia(tmp_path: Path) -> None:
         (run / "yolo_ocr" / "event_014_end.json").read_text(encoding="utf-8")
     )
     assert end_payload["vision_path"] == "uia"
+
+
+def test_yolo_ocr_fallback_slots_skips_dest_for_metric_drag(tmp_path: Path) -> None:
+    """Scroll value/percent drag arms start twin only (dest resolve is pinned)."""
+    from src.recorder.uia_replay_repair import yolo_ocr_fallback_slots
+
+    run = tmp_path / "rec"
+    (run / "analysis").mkdir(parents=True)
+    analysis = {
+        "yolo_ocr_fallback": {
+            "instruction": "（YOLO+OCR）從滾動條的值0處拖到值22處",
+            "tool_calls": [
+                {
+                    "name": "drag",
+                    "arguments": {
+                        "start_instruction": "（YOLO+OCR）滾動條的值0處",
+                        "destination_instruction": "（YOLO+OCR）值22處",
+                        "start_nearby_objects": ["在「FCB」文字的右邊"],
+                        "destination_nearby_objects": ["在「FCB」文字的右邊"],
+                        "start_landmark_geometry": {"version": 1},
+                        "start_hub_source": "uia_efp",
+                    },
+                }
+            ]
+        }
+    }
+    (run / "analysis" / "event_001.json").write_text(
+        json.dumps(analysis, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    calls = [
+        {
+            "name": "drag",
+            "arguments": {
+                "start_instruction": "（UIA）從滾動條的值0處拖到值22處",
+                "destination_instruction": "（UIA）值22處",
+            },
+        }
+    ]
+    slots = yolo_ocr_fallback_slots(run, 1, calls)
+    assert len(slots) == 2
+    assert slots[0] is not None
+    assert "滾動條的值0處" in str(slots[0].instruction)
+    assert slots[1] is None
+
+
+def test_yolo_ocr_fallback_slots_keeps_dest_for_non_metric_drag(
+    tmp_path: Path,
+) -> None:
+    from src.recorder.uia_replay_repair import yolo_ocr_fallback_slots
+
+    run = tmp_path / "rec"
+    (run / "analysis").mkdir(parents=True)
+    analysis = {
+        "yolo_ocr_fallback": {
+            "instruction": "（YOLO+OCR）將「檔案」圖示拖到「資料夾」圖示",
+            "tool_calls": [
+                {
+                    "name": "drag",
+                    "arguments": {
+                        "start_instruction": "（YOLO+OCR）「檔案」圖示",
+                        "destination_instruction": "（YOLO+OCR）「資料夾」圖示",
+                        "start_nearby_objects": [],
+                        "destination_nearby_objects": [],
+                    },
+                }
+            ]
+        }
+    }
+    (run / "analysis" / "event_002.json").write_text(
+        json.dumps(analysis, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    calls = [
+        {
+            "name": "drag",
+            "arguments": {
+                "start_instruction": "（UIA）「檔案」圖示",
+                "destination_instruction": "（UIA）「資料夾」圖示",
+            },
+        }
+    ]
+    slots = yolo_ocr_fallback_slots(run, 2, calls)
+    assert len(slots) == 2
+    assert slots[0] is not None
+    assert slots[1] is not None
+    assert "資料夾" in str(slots[1].instruction)

@@ -1056,6 +1056,8 @@ _last_scroll_pin_xy: tuple[int, int] | None = None
 _last_combo_pin_xy: tuple[int, int] | None = None
 # Last combo ValuePattern sampled outside an open ComboLBox (committed host).
 _last_committed_combo_value: str | None = None
+# Last thumb click after absolute SetValue (old WinForms refresh).
+_last_scroll_thumb_refresh_xy: tuple[int, int] | None = None
 
 
 def remember_scroll_pin(cursor_xy: tuple[int, int] | None) -> None:
@@ -1070,6 +1072,20 @@ def remember_scroll_pin(cursor_xy: tuple[int, int] | None) -> None:
 def last_scroll_pin_xy() -> tuple[int, int] | None:
     """Return the pin from the most recent scrollbar ScrollPercent drag, if any."""
     return _last_scroll_pin_xy
+
+
+def remember_scroll_thumb_refresh_xy(cursor_xy: tuple[int, int] | None) -> None:
+    """Store the thumb point clicked after absolute SetValue, if any."""
+    global _last_scroll_thumb_refresh_xy
+    if cursor_xy is None:
+        _last_scroll_thumb_refresh_xy = None
+        return
+    _last_scroll_thumb_refresh_xy = (int(cursor_xy[0]), int(cursor_xy[1]))
+
+
+def last_scroll_thumb_refresh_xy() -> tuple[int, int] | None:
+    """Return the thumb refresh click from the most recent absolute SetValue."""
+    return _last_scroll_thumb_refresh_xy
 
 
 def remember_combo_pin(cursor_xy: tuple[int, int] | None) -> None:
@@ -1839,6 +1855,16 @@ def _uia_element_bbox_wh(
     element: ctypes.c_void_p,
 ) -> tuple[int, int] | None:
     """Return ``(width, height)`` from CurrentBoundingRectangle, if valid."""
+    xywh = _uia_element_xywh(element)
+    if xywh is None:
+        return None
+    return xywh[2], xywh[3]
+
+
+def _uia_element_xywh(
+    element: ctypes.c_void_p,
+) -> tuple[int, int, int, int] | None:
+    """Return ``(x, y, w, h)`` from CurrentBoundingRectangle, if valid."""
     getter = ctypes.WINFUNCTYPE(
         ctypes.HRESULT,
         ctypes.c_void_p,
@@ -1851,11 +1877,219 @@ def _uia_element_bbox_wh(
     rect = wintypes.RECT()
     if getter(element, ctypes.byref(rect)) != _S_OK:
         return None
-    width = int(rect.right) - int(rect.left)
-    height = int(rect.bottom) - int(rect.top)
+    left = int(rect.left)
+    top = int(rect.top)
+    width = int(rect.right) - left
+    height = int(rect.bottom) - top
     if width <= 0 or height <= 0:
         return None
-    return width, height
+    return left, top, width, height
+
+
+def _log_scroll_thumb_refresh(message: str) -> None:
+    """Best-effort info log for SetValue thumb refresh (no hard dependency)."""
+    try:
+        from cua_mcp.select_mouse_target import _log_info
+
+        _log_info(message)
+    except Exception:
+        pass
+    try:
+        from src.common.run_state import log_info_if_ready
+
+        log_info_if_ready(message)
+    except Exception:
+        pass
+
+
+def _uia_thumb_center_under_element(
+    automation: ctypes.c_void_p | None,
+    element: ctypes.c_void_p,
+) -> tuple[int, int] | None:
+    """FindAll Thumb descendants under ``element``; return matched center."""
+    if automation is None:
+        return None
+    track = _uia_element_xywh(element)
+    if track is None:
+        return None
+    try:
+        from src.recorder.uia_probe import (
+            _UIA_ARRAY_GET_ELEMENT,
+            _UIA_ARRAY_GET_LENGTH,
+            _UIA_FIND_ALL,
+            _UIA_THUMB_CONTROL_TYPE_ID,
+            _TREE_SCOPE_DESCENDANTS,
+            _create_control_type_condition,
+            _element_bounding_xyxy,
+            match_scrollbar_thumb_center,
+        )
+    except Exception:
+        return None
+
+    type_cond: ctypes.c_void_p | None = None
+    found: ctypes.c_void_p | None = None
+    thumbs: list[tuple[int, int, int, int]] = []
+    try:
+        type_cond = _create_control_type_condition(
+            automation, int(_UIA_THUMB_CONTROL_TYPE_ID)
+        )
+        if type_cond is None:
+            return None
+        find_all = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        )(_com_vtable(element, _UIA_FIND_ALL + 1)[_UIA_FIND_ALL])
+        found_ptr = ctypes.c_void_p()
+        hr = find_all(
+            element,
+            int(_TREE_SCOPE_DESCENDANTS),
+            type_cond,
+            ctypes.byref(found_ptr),
+        )
+        if hr != _S_OK or not found_ptr:
+            return None
+        found = found_ptr
+        get_length = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_int),
+        )(_com_vtable(found, _UIA_ARRAY_GET_LENGTH + 1)[_UIA_ARRAY_GET_LENGTH])
+        get_element = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_void_p),
+        )(_com_vtable(found, _UIA_ARRAY_GET_ELEMENT + 1)[_UIA_ARRAY_GET_ELEMENT])
+        length = ctypes.c_int(0)
+        if get_length(found, ctypes.byref(length)) != _S_OK:
+            return None
+        for index in range(min(int(length.value), 32)):
+            elem_ptr = ctypes.c_void_p()
+            if get_element(found, index, ctypes.byref(elem_ptr)) != _S_OK or not elem_ptr:
+                continue
+            child = elem_ptr
+            try:
+                bounds = _element_bounding_xyxy(child)
+                if bounds is None:
+                    continue
+                x1, y1, x2, y2 = (int(v) for v in bounds)
+                if x2 <= x1 or y2 <= y1:
+                    continue
+                thumbs.append((x1, y1, x2, y2))
+            finally:
+                _com_release(child)
+        return match_scrollbar_thumb_center(track, thumbs)
+    except Exception:
+        return None
+    finally:
+        _com_release(found)
+        _com_release(type_cond)
+
+
+def _thumb_refresh_point_for_set_host(
+    automation: ctypes.c_void_p | None,
+    host: ctypes.c_void_p,
+) -> tuple[tuple[int, int] | None, tuple[int, int, int, int] | None]:
+    """Thumb click point + track bbox for the element absolute SetValue used."""
+    track = _uia_element_xywh(host)
+    if _uia_is_scrollbar_control(host):
+        thumb = _uia_thumb_center_under_element(automation, host)
+        return thumb, track
+    # Leaf RangeValue is often the thumb itself — use its center.
+    if track is None:
+        return None, None
+    sx, sy, sw, sh = track
+    return (sx + sw // 2, sy + sh // 2), track
+
+
+def _grab_scrollbar_region_bgr_for_thumb(
+    scrollbar_xywh: tuple[int, int, int, int],
+) -> tuple[Any, tuple[int, int]] | None:
+    """Screen crop covering ``scrollbar_xywh`` as BGR + origin (pixel thumb)."""
+    try:
+        import mss
+        import numpy as np
+    except Exception:
+        return None
+    sx, sy, sw, sh = (int(v) for v in scrollbar_xywh[:4])
+    if sw <= 0 or sh <= 0:
+        return None
+    pad = 2
+    left = sx - pad
+    top = sy - pad
+    width = sw + 2 * pad
+    height = sh + 2 * pad
+    try:
+        with mss.mss() as sct:
+            shot = sct.grab(
+                {"left": left, "top": top, "width": width, "height": height}
+            )
+            bgra = np.asarray(shot, dtype=np.uint8)
+            if bgra.ndim != 3 or bgra.shape[2] < 3:
+                return None
+            bgr = bgra[:, :, :3].copy()
+            return bgr, (left, top)
+    except Exception:
+        return None
+
+
+def _resolve_absolute_set_thumb_click(
+    thumb_xy: tuple[int, int] | None,
+    track_xywh: tuple[int, int, int, int] | None,
+) -> tuple[int, int] | None:
+    """Prefer UIA thumb; optional pixel estimate on track. Never use track center."""
+    if thumb_xy is not None:
+        return int(thumb_xy[0]), int(thumb_xy[1])
+    if track_xywh is None:
+        return None
+    grabbed = _grab_scrollbar_region_bgr_for_thumb(track_xywh)
+    if grabbed is None:
+        return None
+    bgr, origin = grabbed
+    try:
+        from cua_mcp.scrollbar_arrows import estimate_scrollbar_thumb_center_from_bgr
+
+        estimated = estimate_scrollbar_thumb_center_from_bgr(
+            bgr, track_xywh, screen_origin=origin
+        )
+    except Exception:
+        return None
+    if estimated is None:
+        return None
+    return int(estimated[0]), int(estimated[1])
+
+
+def _click_scroll_thumb_refresh(xy: tuple[int, int]) -> bool:
+    """Left-click ``xy`` to refresh old hosts after absolute SetValue."""
+    try:
+        import pyautogui
+    except Exception:
+        return False
+    rx, ry = int(xy[0]), int(xy[1])
+    try:
+        pyautogui.click(x=rx, y=ry, button="left")
+        return True
+    except Exception:
+        try:
+            # Fail-safe corner: nudge inward then retry once.
+            previous = bool(getattr(pyautogui, "FAILSAFE", True))
+            pyautogui.FAILSAFE = False
+            try:
+                pos = pyautogui.position()
+                pyautogui.moveTo(
+                    x=max(1, int(pos.x)),
+                    y=max(1, int(pos.y)),
+                    duration=0,
+                )
+            finally:
+                pyautogui.FAILSAFE = previous
+            pyautogui.click(x=rx, y=ry, button="left")
+            return True
+        except Exception:
+            return False
 
 
 def _uia_control_type_id(element: ctypes.c_void_p) -> int | None:
@@ -2025,14 +2259,18 @@ def _apply_scroll_percents(
     horizontal: float | None = None,
     limit: int = _UIA_PARENT_WALK_SCROLL,
     absolute_range_value: bool = False,
-) -> bool:
+    automation: ctypes.c_void_p | None = None,
+) -> tuple[bool, tuple[int, int] | None, tuple[int, int, int, int] | None]:
     """Set requested scroll axes under ``element`` using the same walk as read.
 
     When ``absolute_range_value`` is True, tries RangeValue.SetValue(absolute)
     then ValuePattern.SetValue on a ScrollBar host (old WinForms bars).
     Otherwise prefers ScrollPattern.SetScrollPercent, then RangeValue
     percent-of-span for legacy callers.
-    Returns True only when every requested axis was set.
+
+    Returns ``(ok, thumb_xy, track_xywh)``. ``thumb_xy`` / ``track_xywh`` are
+    filled only after a successful absolute SetValue (for a follow-up thumb
+    refresh click). Percent-path settle leaves them ``None``.
     """
     requested: dict[str, float] = {}
     if vertical is not None:
@@ -2040,11 +2278,22 @@ def _apply_scroll_percents(
     if horizontal is not None:
         requested["horizontal"] = float(horizontal)
     if not requested:
-        return False
+        return False, None, None
 
     current: ctypes.c_void_p | None = element
     owned = False
     set_axes: set[str] = set()
+    # Snapshot thumb/track while the SetValue host COM pointer is still live.
+    thumb_xy_out: tuple[int, int] | None = None
+    track_xywh_out: tuple[int, int, int, int] | None = None
+
+    def _result(
+        ok: bool,
+    ) -> tuple[bool, tuple[int, int] | None, tuple[int, int, int, int] | None]:
+        if not ok or not absolute_range_value:
+            return ok, None, None
+        return ok, thumb_xy_out, track_xywh_out
+
     try:
         for _index in range(max(1, limit)):
             if current is None:
@@ -2055,9 +2304,10 @@ def _apply_scroll_percents(
                 if axis not in set_axes
             }
             if not remaining:
-                return True
+                return _result(True)
 
             if absolute_range_value:
+                before_count = len(set_axes)
                 oriented = _uia_range_value_axis_value(current)
                 if oriented is not None:
                     axis, _current = oriented
@@ -2086,6 +2336,10 @@ def _apply_scroll_percents(
                         )
                         if _uia_value_pattern_set(current, token):
                             set_axes.add(axis)
+                if len(set_axes) > before_count:
+                    thumb_xy_out, track_xywh_out = _thumb_refresh_point_for_set_host(
+                        automation, current
+                    )
             else:
                 pattern_axes = _uia_scroll_pattern_percents(current)
                 if isinstance(pattern_axes, dict) and pattern_axes:
@@ -2111,7 +2365,7 @@ def _apply_scroll_percents(
                                 set_axes.add("vertical")
                     # ScrollPattern owns this scrollable; do not keep walking for
                     # sibling RangeValue bars once a pattern is present.
-                    return set_axes.issuperset(requested.keys())
+                    return set_axes.issuperset(requested.keys()), None, None
 
                 oriented = _uia_range_value_axis_value(current)
                 if oriented is not None:
@@ -2128,7 +2382,7 @@ def _apply_scroll_percents(
                             set_axes.add("vertical")
 
             if set_axes.issuperset(requested.keys()):
-                return True
+                return _result(True)
             if walker is None:
                 break
             parent = _uia_parent(walker, current)
@@ -2136,7 +2390,7 @@ def _apply_scroll_percents(
                 _com_release(current)
             current = parent
             owned = parent is not None
-        return set_axes.issuperset(requested.keys())
+        return _result(set_axes.issuperset(requested.keys()))
     finally:
         if owned and current is not None:
             _com_release(current)
@@ -2362,19 +2616,19 @@ def _set_scroll_percents_impl(
     vertical: float | None,
     horizontal: float | None,
     absolute_range_value: bool = False,
-) -> bool:
+) -> tuple[bool, tuple[int, int] | None, tuple[int, int, int, int] | None]:
     """ElementFromPoint + parent walk, then SetScrollPercent / RangeValue SetValue."""
     if os.name != "nt":
-        return False
+        return False, None, None
     if vertical is None and horizontal is None:
-        return False
+        return False, None, None
     ole32 = ctypes.windll.ole32
     initialized_here = False
     hr = ole32.CoInitializeEx(None, _COINIT_MULTITHREADED)
     if hr == _S_OK:
         initialized_here = True
     elif hr not in (_S_OK, _S_FALSE) and (hr & 0xFFFFFFFF) != 0x80010106:
-        return False
+        return False, None, None
 
     automation: ctypes.c_void_p | None = None
     walker: ctypes.c_void_p | None = None
@@ -2391,7 +2645,7 @@ def _set_scroll_percents_impl(
             ctypes.byref(automation_ptr),
         )
         if hr != _S_OK or not automation_ptr:
-            return False
+            return False, None, None
         automation = automation_ptr
 
         from src.recorder.uia_probe import _element_from_point
@@ -2400,7 +2654,7 @@ def _set_scroll_percents_impl(
             automation, int(cursor_xy[0]), int(cursor_xy[1])
         )
         if not point_element:
-            return False
+            return False, None, None
 
         get_walker = ctypes.WINFUNCTYPE(
             ctypes.HRESULT,
@@ -2419,9 +2673,10 @@ def _set_scroll_percents_impl(
             horizontal=horizontal,
             limit=_UIA_PARENT_WALK_SCROLL,
             absolute_range_value=absolute_range_value,
+            automation=automation,
         )
     except Exception:
-        return False
+        return False, None, None
     finally:
         _com_release(point_element)
         _com_release(walker)
@@ -2431,6 +2686,39 @@ def _set_scroll_percents_impl(
                 ole32.CoUninitialize()
             except Exception:
                 pass
+
+
+def _unpack_set_scroll_result(
+    result: Any,
+) -> tuple[bool, tuple[int, int] | None, tuple[int, int, int, int] | None]:
+    """Normalize uia_call result from bool or ``(ok, thumb, track)``."""
+    if isinstance(result, tuple) and result:
+        ok = bool(result[0])
+        thumb: tuple[int, int] | None = None
+        track: tuple[int, int, int, int] | None = None
+        if len(result) >= 2 and result[1] is not None:
+            raw_thumb = result[1]
+            if (
+                isinstance(raw_thumb, tuple)
+                and len(raw_thumb) == 2
+                and all(isinstance(v, (int, float)) for v in raw_thumb)
+            ):
+                thumb = (int(raw_thumb[0]), int(raw_thumb[1]))
+        if len(result) >= 3 and result[2] is not None:
+            raw_track = result[2]
+            if (
+                isinstance(raw_track, tuple)
+                and len(raw_track) == 4
+                and all(isinstance(v, (int, float)) for v in raw_track)
+            ):
+                track = (
+                    int(raw_track[0]),
+                    int(raw_track[1]),
+                    int(raw_track[2]),
+                    int(raw_track[3]),
+                )
+        return ok, thumb, track
+    return bool(result), None, None
 
 
 def set_scroll_percents(
@@ -2445,7 +2733,11 @@ def set_scroll_percents(
     ``cursor_xy`` defaults to the last scrollbar drag pin, then the current
     pointer. Returns True only when every requested axis was set via
     ScrollPattern or RangeValue. ``absolute_range_value`` uses raw SetValue.
+    After a successful absolute SetValue, left-clicks the live thumb once so
+    old WinForms hosts refresh (skips the click when the thumb cannot be
+    resolved — never falls back to track center).
     """
+    remember_scroll_thumb_refresh_xy(None)
     if vertical is None and horizontal is None:
         return False
     point = (
@@ -2468,7 +2760,28 @@ def set_scroll_percents(
         )
     except Exception:
         return False
-    return bool(result)
+    ok, thumb_xy, track_xywh = _unpack_set_scroll_result(result)
+    if not ok or not absolute_range_value:
+        return ok
+
+    click_xy = _resolve_absolute_set_thumb_click(thumb_xy, track_xywh)
+    if click_xy is None:
+        _log_scroll_thumb_refresh(
+            "scrollbar SetValue thumb refresh skipped; thumb unresolved"
+        )
+        return True
+    if _click_scroll_thumb_refresh(click_xy):
+        remember_scroll_thumb_refresh_xy(click_xy)
+        _log_scroll_thumb_refresh(
+            f"scrollbar SetValue thumb refresh click at "
+            f"({click_xy[0]}, {click_xy[1]})"
+        )
+    else:
+        _log_scroll_thumb_refresh(
+            f"scrollbar SetValue thumb refresh click failed at "
+            f"({click_xy[0]}, {click_xy[1]})"
+        )
+    return True
 
 
 def _apply_combo_value_set(

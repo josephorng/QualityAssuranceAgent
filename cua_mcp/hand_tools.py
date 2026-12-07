@@ -482,7 +482,7 @@ def drag_scrollbar_to_scroll_percent(
         )
     )
     live_after = read_scroll_percents(cursor_xy=pin_xy)
-    return {
+    out: dict[str, Any] = {
         "x1": int(x1),
         "y1": int(y1),
         "x2": stopped_x,
@@ -500,6 +500,19 @@ def drag_scrollbar_to_scroll_percent(
         "live_after": live_after,
         "pin_xy": {"x": int(pin_xy[0]), "y": int(pin_xy[1])},
     }
+    if absolute_range_value:
+        from src.recorder.verify_signals import last_scroll_thumb_refresh_xy
+
+        refresh_xy = last_scroll_thumb_refresh_xy()
+        if refresh_xy is not None:
+            out["thumb_refresh_clicked"] = True
+            out["thumb_refresh_xy"] = {
+                "x": int(refresh_xy[0]),
+                "y": int(refresh_xy[1]),
+            }
+        else:
+            out["thumb_refresh_clicked"] = False
+    return out
 
 
 def screenshot_to_file(path: str | None = None) -> dict[str, Any]:

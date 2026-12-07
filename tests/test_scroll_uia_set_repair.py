@@ -346,3 +346,179 @@ async def test_retry_set_recorded_scroll_absolute_for_value_pattern(
             "absolute_range_value": True,
         }
     ]
+
+
+def test_set_scroll_percents_absolute_clicks_thumb(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.recorder import verify_signals
+    import src.recorder.uia_thread as uia_thread
+
+    clicks: list[tuple[int, int]] = []
+
+    monkeypatch.setattr(
+        uia_thread,
+        "uia_call",
+        lambda fn, **kwargs: (True, (1732, 510), (1722, 494, 20, 356)),
+    )
+    monkeypatch.setattr(
+        verify_signals,
+        "_click_scroll_thumb_refresh",
+        lambda xy: clicks.append((int(xy[0]), int(xy[1]))) or True,
+    )
+    verify_signals.remember_scroll_thumb_refresh_xy(None)
+
+    ok = verify_signals.set_scroll_percents(
+        cursor_xy=(1732, 672),
+        vertical=13.0,
+        absolute_range_value=True,
+    )
+
+    assert ok is True
+    assert clicks == [(1732, 510)]
+    assert verify_signals.last_scroll_thumb_refresh_xy() == (1732, 510)
+
+
+def test_set_scroll_percents_percent_path_does_not_click(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.recorder import verify_signals
+    import src.recorder.uia_thread as uia_thread
+
+    clicks: list[tuple[int, int]] = []
+
+    monkeypatch.setattr(
+        uia_thread,
+        "uia_call",
+        lambda fn, **kwargs: (True, (1732, 510), (1722, 494, 20, 356)),
+    )
+    monkeypatch.setattr(
+        verify_signals,
+        "_click_scroll_thumb_refresh",
+        lambda xy: clicks.append((int(xy[0]), int(xy[1]))) or True,
+    )
+    verify_signals.remember_scroll_thumb_refresh_xy(None)
+
+    ok = verify_signals.set_scroll_percents(
+        cursor_xy=(1732, 672),
+        vertical=13.0,
+        absolute_range_value=False,
+    )
+
+    assert ok is True
+    assert clicks == []
+    assert verify_signals.last_scroll_thumb_refresh_xy() is None
+
+
+def test_set_scroll_percents_failed_set_does_not_click(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.recorder import verify_signals
+    import src.recorder.uia_thread as uia_thread
+
+    clicks: list[tuple[int, int]] = []
+
+    monkeypatch.setattr(
+        uia_thread,
+        "uia_call",
+        lambda fn, **kwargs: (False, None, None),
+    )
+    monkeypatch.setattr(
+        verify_signals,
+        "_click_scroll_thumb_refresh",
+        lambda xy: clicks.append((int(xy[0]), int(xy[1]))) or True,
+    )
+    verify_signals.remember_scroll_thumb_refresh_xy(None)
+
+    ok = verify_signals.set_scroll_percents(
+        cursor_xy=(1732, 672),
+        vertical=13.0,
+        absolute_range_value=True,
+    )
+
+    assert ok is False
+    assert clicks == []
+    assert verify_signals.last_scroll_thumb_refresh_xy() is None
+
+
+def test_set_scroll_percents_skips_click_when_thumb_unresolved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.recorder import verify_signals
+    import src.recorder.uia_thread as uia_thread
+
+    clicks: list[tuple[int, int]] = []
+
+    monkeypatch.setattr(
+        uia_thread,
+        "uia_call",
+        lambda fn, **kwargs: (True, None, None),
+    )
+    monkeypatch.setattr(
+        verify_signals,
+        "_resolve_absolute_set_thumb_click",
+        lambda thumb_xy, track_xywh: None,
+    )
+    monkeypatch.setattr(
+        verify_signals,
+        "_click_scroll_thumb_refresh",
+        lambda xy: clicks.append((int(xy[0]), int(xy[1]))) or True,
+    )
+    verify_signals.remember_scroll_thumb_refresh_xy(None)
+
+    ok = verify_signals.set_scroll_percents(
+        cursor_xy=(1732, 672),
+        vertical=13.0,
+        absolute_range_value=True,
+    )
+
+    assert ok is True
+    assert clicks == []
+    assert verify_signals.last_scroll_thumb_refresh_xy() is None
+
+
+def test_drag_scrollbar_absolute_reports_thumb_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cua_mcp import hand_tools
+    from src.recorder import verify_signals
+
+    monkeypatch.setattr(
+        hand_tools.pyautogui,
+        "moveTo",
+        lambda *a, **k: None,
+    )
+    monkeypatch.setattr(hand_tools.pyautogui, "mouseDown", lambda **k: None)
+    monkeypatch.setattr(hand_tools.pyautogui, "mouseUp", lambda **k: None)
+    monkeypatch.setattr(
+        "src.recorder.verify_signals.read_scroll_percents",
+        lambda cursor_xy=None: {"vertical": 13.0},
+    )
+
+    def _fake_set(**kwargs: object) -> bool:
+        verify_signals.remember_scroll_thumb_refresh_xy((1732, 510))
+        return True
+
+    monkeypatch.setattr(
+        "src.recorder.verify_signals.set_scroll_percents",
+        _fake_set,
+    )
+    monkeypatch.setattr(
+        "src.recorder.verify_signals.remember_scroll_pin",
+        lambda _xy: None,
+    )
+
+    out = hand_tools.drag_scrollbar_to_scroll_percent(
+        1732,
+        672,
+        track_bbox=(1722, 494, 20, 356),
+        start_percent=0.0,
+        end_percent=13.0,
+        pin_xy=(1732, 672),
+        duration=0.0,
+        max_steps=2,
+        absolute_range_value=True,
+    )
+    assert out["settle_ok"] is True
+    assert out["thumb_refresh_clicked"] is True
+    assert out["thumb_refresh_xy"] == {"x": 1732, "y": 510}

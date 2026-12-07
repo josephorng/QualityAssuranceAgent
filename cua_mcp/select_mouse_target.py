@@ -6172,8 +6172,18 @@ def _try_uia_first_unique_select(
             return None
         raw_value = str(recorded_efp_value or "").strip()
         type_id = control_type_id_from_token(token)
+        lookup_parents = parents
+        if token == "scrollbar" and parents:
+            from src.recorder.uia_probe import _efp_parent_signature_is_scrollbar
+
+            if _efp_parent_signature_is_scrollbar(parents[0]):
+                # The recorded chain starts at the ScrollBar itself (the target).
+                # As an ancestor scope it would make the descendant FindAll look
+                # *inside* the ScrollBar and never find it, so scope by its
+                # real ancestors only.
+                lookup_parents = list(parents[1:])
         try:
-            hit = efp_path_lookup_fn(raw_name, raw_value, type_id, parents)
+            hit = efp_path_lookup_fn(raw_name, raw_value, type_id, lookup_parents)
         except TypeError:
             try:
                 hit = efp_path_lookup_fn(raw_name, raw_value, type_id)

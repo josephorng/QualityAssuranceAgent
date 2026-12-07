@@ -1,8 +1,4 @@
 {
-  "last_logged_commit": "1b21486959e724cdbb8246b1b6c351e4b2c9b60d",
-  "pending": {
-    "1.0.0.107": [
-      "Speed up UIA-first replay by trying unique efp_path before constellation YOLO.\nDefer YOLO/FindAll/OCR until path miss, overlap YOLO with FindAll on fallback, and skip unused dest twins for metric scrollbar drags.\n\nCo-authored-by: Cursor <cursoragent@cursor.com>"
-    ]
-  }
+  "last_logged_commit": "85cc882ea88fc4025bff6b4901ec4fe27471fe20",
+  "pending": {}
 }

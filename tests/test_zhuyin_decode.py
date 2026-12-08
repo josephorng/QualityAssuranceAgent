@@ -75,3 +75,27 @@ def test_decode_failed_parse_leaves_ok_false() -> None:
     result = decode_zhuyin_recorded("hello world")
     assert not result.ok
     assert result.decoded_text == ""
+
+
+def test_decode_rejects_latin_garbage_hello() -> None:
+    result = decode_zhuyin_recorded("hello")
+    assert not result.ok
+
+
+def test_decode_glued_syllables_and_typo_skip_word_phrase() -> None:
+    """Word event_004: glued tones + extra ``r`` before ``fu6`` + trailing ``?``."""
+    result = decode_zhuyin_recorded(
+        "rup wu0 g4vu/ rfu6ru3?",
+        ocr_hint="合天是是期幾?",
+    )
+    assert result.ok
+    assert [s.key for s in result.syllables] == [
+        "rup",
+        "wu0",
+        "g4",
+        "vu/",
+        "fu6",
+        "ru3",
+    ]
+    assert result.reconciled_text == "今天是星期幾?"
+    assert result.extra.get("literal_suffix") == "?"

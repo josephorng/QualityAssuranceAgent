@@ -293,6 +293,40 @@ PROMPTS: dict[str, list[dict[str, Any]]] = {
             "models": ["gemma4:e2b", "gemma3:4b"],
         }
     ],
+    "recording_text_input_choose_vision": [
+        {
+            "image_usage": "use_image",
+            "prompt": (
+                "You read the committed typed text for one recorded desktop typing action.\n"
+                "A screenshot after typing is attached. Zhuyin/IME keystroke decode failed, "
+                "so trust the characters visible in the edit field near the caret.\n\n"
+                "Recorded keystrokes (IME composition codes; often not final text):\n"
+                "{recorded_text}\n\n"
+                "OCR hint (may contain recognition errors):\n"
+                "{ocr_text}\n\n"
+                "Other candidate strings (hints only; you may correct them):\n"
+                "{candidates_block}\n"
+            ),
+            "instructions": [
+                "Return the exact committed text visible in the document/field after typing.",
+                "Correct obvious OCR mistakes using the screenshot (e.g. 合→今, doubled chars).",
+                "Include trailing punctuation that is part of the typed text (e.g. ?).",
+                "Do not invent unrelated UI chrome labels from the screenshot.",
+                'Return strict JSON only: {{"text": "<typed text>", "reason": "<short string>"}}',
+            ],
+            "models": ["gemma4:e2b", "gemma3:4b"],
+        }
+    ],
+    "recording_text_input_choose_vision_retry": [
+        {
+            "image_usage": "use_image",
+            "prompt": (
+                'Reply with ONLY: {{"text": "<typed text>", "reason": "<short string>"}}. '
+                "No text before or after the JSON."
+            ),
+            "models": ["gemma4:e2b", "gemma3:4b"],
+        }
+    ],
     "recording_expected_outcome": [
         {
             "image_usage": "use_image",

@@ -817,9 +817,17 @@ async def _refine_all_text_resolutions(
                 f"ocr={text_resolution.get('ocr_text')!r}"
             )
             started = time.perf_counter()
+            image_paths: list[str] = []
+            for shot in (
+                event.end_screenshot_path,
+                event.screenshot_path,
+            ):
+                if isinstance(shot, str) and shot.strip():
+                    image_paths.append(shot.strip())
             refined = await choose_text_input_with_llm(
                 text_resolution,
                 log_info=log_info,
+                image_paths=image_paths,
             )
             prepared.text_choice_seconds = _round_seconds(
                 time.perf_counter() - started

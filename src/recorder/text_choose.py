@@ -23,6 +23,15 @@ _TEXT_CHOICE_RESPONSE_SCHEMA: dict[str, Any] = {
     "required": ["chosen_index", "reason"],
 }
 
+_TEXT_VISION_RESPONSE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "text": {"type": "string"},
+        "reason": {"type": "string"},
+    },
+    "required": ["text", "reason"],
+}
+
 
 def normalize_text_for_compare(text: str) -> str:
     """Normalize typed/OCR text for agreement checks."""
@@ -141,11 +150,15 @@ def build_choice_candidates(text_resolution: dict[str, Any]) -> list[str]:
 def needs_llm_text_choice(text_resolution: dict[str, Any]) -> bool:
     """True only when hard rules leave a real multi-candidate ambiguity.
 
-    UIA, IME-gated Chinese/English, and legacy CJK-OCR paths skip the LLM.
+    UIA, IME-gated Chinese/English, and legacy CJK-OCR paths skip the LLM,
+    except Zhuyin-decode failure which requests a vision read of the screenshot.
     """
     source = str(text_resolution.get("source") or "").strip().lower()
     if source in {"user", "llm", "uia"}:
         return False
+
+    if text_resolution.get("needs_vision_text") is True:
+        return True
 
     if normalize_uia_text(text_resolution.get("uia_text")):
         return False
@@ -257,7 +270,10 @@ def apply_text_choice_hard_rules(text_resolution: dict[str, Any]) -> dict[str, A
             return updated
 
         # zh-TW Microsoft Zhuyin: decode keystrokes and phonetically check OCR.
-        if ime_is_zhuyin(updated.get("ime")) and recorded_has_latin_letters(recorded):
+        _zhuyin_gate = ime_is_zhuyin(updated.get("ime")) and recorded_has_latin_letters(
+            recorded
+        )
+        if _zhuyin_gate:
             ocr_hint = (
                 primary_ocr
                 if primary_ocr and text_contains_cjk(primary_ocr)
@@ -278,6 +294,7 @@ def apply_text_choice_hard_rules(text_resolution: dict[str, Any]) -> dict[str, A
             )
             zhuyin_text = _strip_ocr_caret(str(zh.get("zhuyin_text") or "")).strip()
             if zhuyin_text:
+                updated.pop("needs_vision_text", None)
                 if zh.get("zhuyin_ocr_compatible") and ocr_hint:
                     chosen_ocr = (
                         primary_ocr if text_contains_cjk(primary_ocr) else cjk_ocr
@@ -302,12 +319,25 @@ def apply_text_choice_hard_rules(text_resolution: dict[str, Any]) -> dict[str, A
             chosen_ocr = primary_ocr if text_contains_cjk(primary_ocr) else cjk_ocr
             updated["resolved_text"] = chosen_ocr
             updated["source"] = "ocr"
-            updated["reason"] = "Chinese IME; prefer OCR"
+            # Zhuyin was attempted and failed → ask Gemma to read the screenshot.
+            if _zhuyin_gate and not _strip_ocr_caret(
+                str(updated.get("zhuyin_text") or "")
+            ).strip():
+                updated["reason"] = "Chinese IME; Zhuyin decode failed; need vision"
+                updated["needs_vision_text"] = True
+            else:
+                updated["reason"] = "Chinese IME; prefer OCR"
+                updated.pop("needs_vision_text", None)
             return updated
         if recorded:
             updated["resolved_text"] = recorded
             updated["source"] = "recorded"
             updated["reason"] = "Chinese IME; no CJK OCR, prefer recorded"
+            if _zhuyin_gate:
+                updated["needs_vision_text"] = True
+                updated["reason"] = (
+                    "Chinese IME; Zhuyin decode failed; no CJK OCR; need vision"
+                )
             return updated
 
     # 5. Legacy (no ime): Chinese typing inferred from CJK in OCR → OCR.
@@ -363,31 +393,104 @@ def _parse_text_choice_reply(raw: str, *, candidate_count: int) -> dict[str, Any
     return {"chosen_index": index, "reason": reason.strip()}
 
 
+def _parse_text_vision_reply(raw: str) -> dict[str, Any]:
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("response is not an object")
+    text = data.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("text missing or empty")
+    reason = data.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        reason = "vision read"
+    return {"text": text.strip(), "reason": reason.strip()}
+
+
 def _candidates_block(candidates: list[str]) -> str:
     lines = [f"[{i}] {text}" for i, text in enumerate(candidates)]
     return "\n".join(lines) if lines else "(none)"
+
+
+def _existing_image_paths(image_paths: list[str] | None) -> list[str]:
+    from pathlib import Path
+
+    out: list[str] = []
+    for raw in image_paths or []:
+        path = str(raw or "").strip()
+        if path and Path(path).is_file():
+            out.append(path)
+    return out
 
 
 async def choose_text_input_with_llm(
     text_resolution: dict[str, Any],
     *,
     log_info: Callable[[str], None] | None = None,
+    image_paths: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Pick among recorded/OCR candidates via text-only LLM; soft-fail to input."""
+    """Pick typed text via LLM; vision screenshot when Zhuyin decode failed."""
     gated = apply_text_choice_hard_rules(text_resolution)
     if not needs_llm_text_choice(gated):
         return gated
 
+    recorded = _strip_ocr_caret(str(gated.get("recorded_text") or "")).strip()
+    images = _existing_image_paths(image_paths)
+    want_vision = gated.get("needs_vision_text") is True
+
+    if want_vision and images:
+        ocr_text = _strip_ocr_caret(str(gated.get("ocr_text") or "")).strip()
+        prompt = get_prompt("recording_text_input_choose_vision").format(
+            recorded_text=recorded or "(empty)",
+            ocr_text=ocr_text or "(empty)",
+            candidates_block=_candidates_block(build_choice_candidates(gated)),
+        )
+        messages: list[dict[str, Any]] = [
+            {"role": "user", "content": prompt, "images": images}
+        ]
+        try:
+            result = await request_json_with_retry(
+                messages=messages,
+                response_schema=_TEXT_VISION_RESPONSE_SCHEMA,
+                parse_reply=_parse_text_vision_reply,
+                retry_instruction=get_prompt(
+                    "recording_text_input_choose_vision_retry"
+                ),
+                log_info=log_info,
+                append_image_sizes=True,
+            )
+        except Exception as exc:
+            if log_info is not None:
+                log_info(
+                    f"choose_text_input_with_llm vision failed: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+            updated = dict(gated)
+            updated.pop("needs_vision_text", None)
+            return updated
+        chosen = str(result["text"]).strip()
+        updated = dict(gated)
+        updated["resolved_text"] = chosen
+        updated["source"] = "llm"
+        updated["reason"] = f"vision: {result['reason']}"
+        updated.pop("needs_vision_text", None)
+        if log_info is not None:
+            log_info(
+                f"choose_text_input_with_llm vision text={chosen!r} "
+                f"reason={result['reason']!r}"
+            )
+        return updated
+
     candidates = build_choice_candidates(gated)
     if len(candidates) < 2:
-        return gated
+        updated = dict(gated)
+        updated.pop("needs_vision_text", None)
+        return updated
 
-    recorded = _strip_ocr_caret(str(gated.get("recorded_text") or "")).strip()
     prompt = get_prompt("recording_text_input_choose").format(
         recorded_text=recorded or "(empty)",
         candidates_block=_candidates_block(candidates),
     )
-    messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
+    messages = [{"role": "user", "content": prompt}]
 
     try:
         result = await request_json_with_retry(
@@ -412,6 +515,7 @@ async def choose_text_input_with_llm(
     updated["resolved_text"] = chosen
     updated["source"] = "llm"
     updated["reason"] = f"llm: {result['reason']}"
+    updated.pop("needs_vision_text", None)
     if log_info is not None:
         log_info(
             f"choose_text_input_with_llm chose index={result['chosen_index']} "

@@ -370,6 +370,38 @@ def test_apply_hard_rules_zhuyin_corrects_wrong_sound_ocr() -> None:
     assert updated.get("zhuyin_ocr_compatible") is False
 
 
+def test_apply_hard_rules_zhuyin_glued_week_phrase() -> None:
+    """Glued Zhuyin + OCR misread → reconciled 今天是星期幾?."""
+    updated = apply_text_choice_hard_rules(
+        {
+            "recorded_text": "rup wu0 g4vu/ rfu6ru3?",
+            "uia_text": None,
+            "ime": {"chinese": True, "lang_id": 1028},
+            "ocr_text": "合天是是期幾?",
+            "ocr_options": ["合天是是期幾?"],
+            "resolved_text": "rup wu0 g4vu/ rfu6ru3?",
+            "source": "recorded",
+            "reason": "",
+        }
+    )
+    assert updated["resolved_text"] == "今天是星期幾?"
+    assert updated["source"] == "zhuyin"
+    assert updated.get("needs_vision_text") is not True
+
+
+def test_needs_llm_text_choice_true_when_vision_requested() -> None:
+    assert needs_llm_text_choice(
+        {
+            "recorded_text": "zzzz",
+            "ime": {"chinese": True, "lang_id": 1028},
+            "ocr_text": "測試",
+            "ocr_options": ["測試"],
+            "source": "ocr",
+            "needs_vision_text": True,
+        }
+    )
+
+
 def test_apply_hard_rules_zhuyin_keeps_matching_ocr_jintian() -> None:
     updated = apply_text_choice_hard_rules(
         {

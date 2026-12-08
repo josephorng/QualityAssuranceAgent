@@ -187,12 +187,81 @@ def _split_literal_and_syllable_token(token: str) -> tuple[str, str]:
     return "", raw
 
 
+def _peel_trailing_non_keys(body: str) -> tuple[str, str]:
+    """Split trailing non-Zhuyin-key chars (e.g. ``?``) from a syllable body."""
+    raw = str(body or "")
+    i = len(raw)
+    while i > 0:
+        ch = raw[i - 1]
+        key_ch = ch.lower() if ("A" <= ch <= "Z") or ("a" <= ch <= "z") else ch
+        if key_ch in _PHONEME_KEYS or key_ch in _TONE_KEYS:
+            break
+        i -= 1
+    return raw[:i], raw[i:]
+
+
+@lru_cache(maxsize=1)
+def _lexicon_keys_by_first() -> dict[str, tuple[str, ...]]:
+    """Lexicon keys grouped by first char, longest-first (glued-stream keys only).
+
+    Length-1 keys are excluded here so Latin junk (e.g. ``hello``) cannot be
+    carved into one-key syllables. Whole-token single keys still work via
+    ``_normalize_syllable_key`` in ``_keys_from_body``.
+    """
+    buckets: dict[str, list[str]] = {}
+    for key in _load_lexicon():
+        if len(key) < 2 or _normalize_syllable_key(key) != key:
+            continue
+        buckets.setdefault(key[0], []).append(key)
+    return {
+        ch: tuple(sorted(keys, key=len, reverse=True)) for ch, keys in buckets.items()
+    }
+
+
+def _segment_key_stream(body: str, *, max_skips: int = 1) -> list[str] | None:
+    """Greedy/backtracking split of a glued Zhuyin key stream into lexicon keys.
+
+    Allows skipping up to ``max_skips`` phoneme keys (IME typos like an extra ``r``
+    before ``fu6``) when no prefix matches.
+    """
+    raw = str(body or "").strip().lower()
+    if not raw:
+        return None
+    keys_by_first = _lexicon_keys_by_first()
+
+    def dfs(index: int, skips_left: int) -> list[str] | None:
+        if index >= len(raw):
+            return []
+        ch = raw[index]
+        for key in keys_by_first.get(ch, ()):
+            if not raw.startswith(key, index):
+                continue
+            rest = dfs(index + len(key), skips_left)
+            if rest is not None:
+                return [key, *rest]
+        if skips_left > 0 and ch in _PHONEME_KEYS:
+            rest = dfs(index + 1, skips_left - 1)
+            if rest is not None:
+                return rest
+        return None
+
+    return dfs(0, max_skips)
+
+
+def _keys_from_body(body: str) -> list[str] | None:
+    """Return one or more syllable keys for a token body, or None."""
+    key = _normalize_syllable_key(body)
+    if key is not None and _lookup_candidates(key) is not None:
+        return [key]
+    return _segment_key_stream(body)
+
+
 def _parse_syllables(
     recorded: str,
     *,
     ocr_hint: str | None,
-) -> tuple[str, list[SyllableMatch]] | None:
-    """Parse ``recorded`` into literal prefix + syllable list, or None on failure."""
+) -> tuple[str, list[SyllableMatch], str] | None:
+    """Parse ``recorded`` into literal prefix, syllables, and literal suffix."""
     text = str(recorded or "")
     if not text.strip():
         return None
@@ -201,35 +270,46 @@ def _parse_syllables(
     remainder = text[len(shared) :]
     literal_parts: list[str] = [shared] if shared else []
     syllables: list[SyllableMatch] = []
+    literal_suffix = ""
 
     # Whitespace separates syllables when space is used as 1st-tone commit.
     tokens = remainder.split(" ")
     # Trailing space yields an empty final token; drop empties but keep structure.
-    for idx, token in enumerate(tokens):
-        if token == "":
-            continue
+    non_empty = [tok for tok in tokens if tok != ""]
+    for idx, token in enumerate(non_empty):
         lit, body = _split_literal_and_syllable_token(token)
         if lit:
             # Only allow an extra literal on the first non-empty token after shared.
             if syllables:
                 return None
             literal_parts.append(lit)
-        key = _normalize_syllable_key(body)
-        if key is None:
+        is_last = idx == len(non_empty) - 1
+        if is_last:
+            body, trailing = _peel_trailing_non_keys(body)
+            if trailing:
+                literal_suffix = trailing
+        keys = _keys_from_body(body)
+        if keys is None:
             return None
-        candidates = _lookup_candidates(key)
-        if candidates is None:
-            return None
-        syllables.append(SyllableMatch(key=key, candidates=candidates))
+        for key in keys:
+            candidates = _lookup_candidates(key)
+            if candidates is None:
+                return None
+            syllables.append(SyllableMatch(key=key, candidates=candidates))
 
     if not syllables:
         return None
-    return "".join(literal_parts), syllables
+    return "".join(literal_parts), syllables, literal_suffix
 
 
-def _default_decoded(literal: str, syllables: list[SyllableMatch]) -> str:
+def _default_decoded(
+    literal: str,
+    syllables: list[SyllableMatch],
+    *,
+    literal_suffix: str = "",
+) -> str:
     chars = [syl.candidates[0] for syl in syllables]
-    return literal + "".join(chars)
+    return literal + "".join(chars) + literal_suffix
 
 
 def _ocr_cjk_suffix(ocr_hint: str | None, literal: str) -> str | None:
@@ -251,13 +331,15 @@ def reconcile_with_ocr(
     literal: str,
     syllables: list[SyllableMatch],
     ocr_hint: str | None,
+    *,
+    literal_suffix: str = "",
 ) -> tuple[str, bool]:
     """Return ``(text, ocr_compatible)`` after phonetic OCR reconcile.
 
     Same-sound OCR chars (今/金 for ``rup``) are kept; wrong-sound chars
     (合 for ``rup``) are replaced with the top lexicon candidate.
     """
-    default = _default_decoded(literal, syllables)
+    default = _default_decoded(literal, syllables, literal_suffix=literal_suffix)
     cjk = _ocr_cjk_suffix(ocr_hint, literal)
     if cjk is None:
         return default, False
@@ -282,7 +364,7 @@ def reconcile_with_ocr(
             out_chars.extend(syl.candidates[0] for syl in syllables[n:])
         elif len(cjk) > n:
             compatible = False
-        return literal + "".join(out_chars), compatible
+        return literal + "".join(out_chars) + literal_suffix, compatible
 
     out_chars = []
     compatible = True
@@ -292,7 +374,28 @@ def reconcile_with_ocr(
         else:
             out_chars.append(syl.candidates[0])
             compatible = False
-    return literal + "".join(out_chars), compatible
+    suffix = literal_suffix
+    if not suffix and ocr_hint:
+        # Keep trailing non-CJK from OCR (e.g. ``?``) when recorded omitted it.
+        ocr = str(ocr_hint)
+        m = _ASCII_RUN_RE.match(ocr) if not (literal and ocr.startswith(literal)) else None
+        rest = (
+            ocr[len(literal) :]
+            if literal and ocr.startswith(literal)
+            else (ocr[m.end() :] if m else ocr)
+        )
+        idx = 0
+        cjk_seen = 0
+        while idx < len(rest) and cjk_seen < len(cjk):
+            if _CJK_RE.match(rest[idx]):
+                cjk_seen += 1
+            idx += 1
+        punct = "".join(
+            ch for ch in rest[idx:] if not _CJK_RE.match(ch) and not ch.isspace()
+        )
+        if punct:
+            suffix = punct
+    return literal + "".join(out_chars) + suffix, compatible
 
 
 def decode_zhuyin_recorded(
@@ -308,9 +411,11 @@ def decode_zhuyin_recorded(
     parsed = _parse_syllables(recorded, ocr_hint=ocr_hint)
     if parsed is None:
         return DecodeResult(ok=False, reason="zhuyin parse failed")
-    literal, syllables = parsed
-    decoded = _default_decoded(literal, syllables)
-    reconciled, compatible = reconcile_with_ocr(literal, syllables, ocr_hint)
+    literal, syllables, literal_suffix = parsed
+    decoded = _default_decoded(literal, syllables, literal_suffix=literal_suffix)
+    reconciled, compatible = reconcile_with_ocr(
+        literal, syllables, ocr_hint, literal_suffix=literal_suffix
+    )
     return DecodeResult(
         ok=True,
         literal_prefix=literal,
@@ -321,6 +426,7 @@ def decode_zhuyin_recorded(
         reason="zhuyin decode ok",
         extra={
             "syllable_keys": [s.key for s in syllables],
+            "literal_suffix": literal_suffix,
         },
     )
 

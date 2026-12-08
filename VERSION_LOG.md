@@ -2,6 +2,10 @@
 
 （每次成功的 `nuitka.bat` 發行建置會在此處新增一筆說明。）
 
+## v1.0.0.119 — 2026-12-08 14:46:14 （草稿／原文）
+
+- Fix Zhuyin decode for glued syllables and add Gemma vision fallback.
+
 ## v1.0.0.118 — 2026-12-08 13:47:49
 
 - 修復視窗關閉時可能導致對話框意外消失的問題

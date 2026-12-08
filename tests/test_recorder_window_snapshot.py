@@ -3011,6 +3011,29 @@ def test_window_verify_keeps_titled_close_when_blank_sibling_appears() -> None:
     }
 
 
+def test_window_verify_keeps_titled_appear_when_blank_sibling_disappears() -> None:
+    """Untitled WinForms residue close must not cancel a real dialog open."""
+    form_class = "WindowsForms10.Window.8.app.0.141b42a_r6_ad1"
+    main = _win(
+        1,
+        "神網7 (Ver: 2026/12/02 | Cert:2034/04/25)   Joseph(Joseph)",
+        class_name=form_class,
+        process_name="WM7Ldr.exe",
+    )
+    blank = _win(2, "", class_name=form_class, process_name="WM7Ldr.exe")
+    dialog = _win(3, "資產回報設定", class_name=form_class, process_name="WM7Ldr.exe")
+    predicate = build_window_verify_predicate([main, blank], [main, dialog])
+    assert predicate == {
+        "appeared": [
+            {
+                "class_name": form_class,
+                "title": "資產回報設定",
+                "process_name": "WM7Ldr.exe",
+            }
+        ]
+    }
+
+
 def test_window_verify_drops_blank_sibling_teardown() -> None:
     """Untitled hwnd vanish is never a disappeared assertion."""
     form_class = "WindowsForms10.Window.8.app.0.141b42a_r8_ad1"

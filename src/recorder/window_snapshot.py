@@ -1387,12 +1387,14 @@ def _is_titled_replacement(
 ) -> bool:
     """True when a same-app appear can stand in for a close (retitle / swap).
 
-    A blank-titled appear is teardown residue (e.g. ``Loading ...`` → untitled
-    WinForms sibling), not a replacement window, so the titled close stays.
+    Both sides must be titled. A blank-titled appear is teardown residue
+    (e.g. ``Loading ...`` → untitled WinForms sibling), not a replacement, so
+    the titled close stays. An untitled disappear is also residue and must not
+    cancel a titled appear (e.g. blank hwnd vanishing when a dialog opens).
     """
     if not _same_class_and_process(disappeared, appeared):
         return False
-    if _entry_has_title(disappeared) and not _entry_has_title(appeared):
+    if not _entry_has_title(disappeared) or not _entry_has_title(appeared):
         return False
     return True
 
@@ -1407,10 +1409,11 @@ def build_window_verify_predicate(
     change on an hwnd that is still present. Flyouts such as 「快顯主機」 are
     included here; script instructions still ignore them. An appeared window
     and a disappeared window that share class and process cancel one-to-one
-    when the appear has a title (or both lack one). A blank-titled appear does
-    not cancel a titled close. Untitled disappeared entries are dropped
-    (same as ignoring untitled closes for ``window_change``), and a blank
-    appear beside a titled same-class/process sibling is dropped as residue.
+    only when both entries have titles (retitle / swap). A blank-titled appear
+    does not cancel a titled close, and an untitled disappear does not cancel
+    a titled appear. Untitled disappeared entries are dropped (same as ignoring
+    untitled closes for ``window_change``), and a blank appear beside a titled
+    same-class/process sibling is dropped as residue.
     """
     before_wins = [
         win

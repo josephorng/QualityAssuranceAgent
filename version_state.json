@@ -1,8 +1,4 @@
 {
-  "last_logged_commit": "f153777697d357ad1e194bdd09bcf60d71961875",
-  "pending": {
-    "1.0.0.119": [
-      "Fix Zhuyin decode for glued syllables and add Gemma vision fallback.\nSegment concatenated Zhuyin keys, skip one-key typos, and reconcile OCR so phrases like event_004 resolve to real CJK; when decode still fails, send the screenshot to Gemma.\n\nCo-authored-by: Cursor <cursoragent@cursor.com>"
-    ]
-  }
+  "last_logged_commit": "e60f905e522015b816200707ed29d6ccfa30eefd",
+  "pending": {}
 }

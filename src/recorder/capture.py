@@ -6469,8 +6469,10 @@ class RecordingSession:
         step, and so type-start edit hosts (e.g. Excel ``EXCEL6``) are not
         baked into ``ready.caret``.
 
-        Focused value is replaced only when the focused control **name** changes
-        (or was missing). Same-name refreshes keep the settle value so an IME
+        Focused value is replaced when the focused control **name** changes
+        (including empty vs non-empty — click→type onto an unnamed edit must
+        not keep the previous field's AccName) or when prior focused was
+        missing. Same-name refreshes keep the settle value so an IME
         composition before-cache is not overwritten by a mid-burst live sample.
         """
         merged = dict(existing) if isinstance(existing, dict) else {}
@@ -6481,9 +6483,12 @@ class RecordingSession:
             prior_name = ""
             if isinstance(prior, dict):
                 prior_name = str(prior.get("name") or "").strip()
-            if live_name and live_name != prior_name:
+            if not isinstance(prior, dict) or not prior:
                 merged["focused"] = dict(focused)
-            elif not isinstance(prior, dict) or not prior:
+            elif live_name != prior_name:
+                # Empty live name (WinForms grid cell) after a named field click
+                # is a real focus change; keeping the prior AccName poisons
+                # ``ready.focused``.
                 merged["focused"] = dict(focused)
         return merged
 

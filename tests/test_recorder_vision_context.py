@@ -525,6 +525,28 @@ def test_select_click_primary_prefers_nested_icon_over_textless_input() -> None:
     assert promoted[1] is inp
 
 
+def test_select_click_primary_prefers_chrome_icon_over_huge_efp_scrolling_region() -> None:
+    """Checkbox under Syncfusion ``Scrolling Region`` EFP text wins the click."""
+    region = {
+        "bbox": [120, 174, 1515, 605],
+        "center": [877, 476],
+        "class_name": "text",
+        "text": "Scrolling Region",
+        "source": "uia_efp",
+    }
+    icon = {
+        "bbox": [1080, 419, 25, 26],
+        "center": [1092, 432],
+        "class_name": "element",
+        "text": "\ue099",
+        "icons": [{"chinese_id": "已勾選方框"}],
+        "source": "ocr",
+    }
+    candidates = [region, icon]
+    primary = select_click_primary_candidate(candidates, 1092, 433)
+    assert primary is icon
+
+
 def test_select_click_primary_prefers_nested_icon_over_named_input() -> None:
     """Chevron / eye on a named Edit still wins over 「…」輸入欄."""
     inp = {

@@ -1341,6 +1341,64 @@ def _prefer_nested_icon_over_containing_input(
     return best
 
 
+#: Injected EFP text hubs larger than this multiple of a nested chrome icon's
+#: area lose the containing-click primary to that icon (grid ``Scrolling
+#: Region`` / ``Data Area`` vs checkbox).
+_EFP_TEXT_OVER_CHROME_ICON_AREA_RATIO = 8
+
+
+def _prefer_nested_chrome_icon_over_containing_efp_text(
+    hits: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Prefer a small control-chrome icon over a huge containing ``uia_efp`` text.
+
+    Empty-background Syncfusion ``group`` EFP can still inject a giant labeled
+    text peer; UIA precedence would then beat the OCR checkbox under the click.
+    When a chrome icon's center sits inside that EFP text and the text area is
+    much larger, the icon owns the click.
+    """
+    efp_texts = [
+        c
+        for c in hits
+        if isinstance(c, dict)
+        and str(c.get("class_name") or "").strip() == "text"
+        and str(c.get("source") or "").strip().lower() == "uia_efp"
+        and len(_visible_text(c.get("text"))) > 1
+    ]
+    chrome_icons = [
+        c
+        for c in hits
+        if isinstance(c, dict) and _icons_include_control_chrome(c.get("icons"))
+    ]
+    if not efp_texts or not chrome_icons:
+        return None
+
+    best: dict[str, Any] | None = None
+    best_area: int | None = None
+    for text in efp_texts:
+        tb = _as_bbox_xywh(text.get("bbox"))
+        if tb is None:
+            continue
+        text_area = _bbox_area(tb)
+        if text_area <= 0:
+            continue
+        for icon in chrome_icons:
+            ib = _as_bbox_xywh(icon.get("bbox"))
+            if ib is None:
+                continue
+            icon_area = _bbox_area(ib)
+            if icon_area <= 0:
+                continue
+            if text_area < int(_EFP_TEXT_OVER_CHROME_ICON_AREA_RATIO) * icon_area:
+                continue
+            if not _bbox_center_inside(tb, ib):
+                continue
+            if best_area is None or icon_area < best_area:
+                best = icon
+                best_area = icon_area
+    return best
+
+
 def _prefer_coextensive_named_input(
     hits: list[dict[str, Any]],
 ) -> dict[str, Any] | None:
@@ -1489,6 +1547,12 @@ def _candidate_containing_click(
     nested_icon = _prefer_nested_icon_over_containing_input(hits)
     if nested_icon is not None:
         return nested_icon[0]
+
+    # Chrome checkbox/chevron inside a huge injected EFP text hub (e.g. failed
+    # group drill that still leaked ``Scrolling Region``) — prefer the icon.
+    chrome_over_efp = _prefer_nested_chrome_icon_over_containing_efp_text(hits)
+    if chrome_over_efp is not None:
+        return chrome_over_efp
 
     named_input = _prefer_coextensive_named_input(hits)
     if named_input is not None:

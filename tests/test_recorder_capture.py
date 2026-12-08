@@ -5800,6 +5800,20 @@ def test_merge_typing_ready_signals_accepts_live_focused_when_missing() -> None:
     assert merged["clipboard"] == "clip"
 
 
+def test_merge_typing_ready_signals_replaces_named_prior_with_empty_live_name() -> None:
+    """Click→type onto an unnamed WinForms edit must drop the prior AccName."""
+    existing = {"focused": {"name": "模組名稱", "value": "123"}}
+    live = {"focused": {"name": "", "value": "456"}}
+    merged = RecordingSession._merge_typing_ready_signals(existing, live)
+    assert merged["focused"] == {"name": "", "value": "456"}
+
+    same_name = RecordingSession._merge_typing_ready_signals(
+        {"focused": {"name": "模組名稱", "value": ""}},
+        {"focused": {"name": "模組名稱", "value": "123"}},
+    )
+    assert same_name["focused"] == {"name": "模組名稱", "value": ""}
+
+
 
 def test_press_latch_ignores_read_from_before_previous_release(
     tmp_path, monkeypatch

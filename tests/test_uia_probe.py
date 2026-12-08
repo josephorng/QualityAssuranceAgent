@@ -1656,6 +1656,36 @@ def test_efp_payload_opens_uia_hub() -> None:
             },
         }
     )
+    # Syncfusion/grid ``group`` hosts must NOT reopen after a failed drill —
+    # ``Scrolling Region`` / ``Data Area`` otherwise steal checkbox clicks.
+    scrolling_region = {
+        "name": "Scrolling Region",
+        "value": "",
+        "control_type": "group",
+        "bbox": [120, 174, 1515, 605],
+        "efp_host": {
+            "name": "Scrolling Region",
+            "value": "",
+            "control_type": "group",
+            "bbox": [120, 174, 1515, 605],
+        },
+    }
+    assert efp_payload_is_child_hosting_container(scrolling_region)
+    assert not efp_payload_opens_uia_hub(scrolling_region)
+    data_area = {
+        "name": "Data Area",
+        "value": "",
+        "control_type": "group",
+        "bbox": [810, 446, 109, 137],
+        "efp_host": {
+            "name": "Data Area",
+            "value": "",
+            "control_type": "group",
+            "bbox": [810, 446, 109, 137],
+        },
+    }
+    assert efp_payload_is_child_hosting_container(data_area)
+    assert not efp_payload_opens_uia_hub(data_area)
     # Small pane (well under any former ~40% window-area gate) with efp_host.
     small_pane = {
         "name": "內容區",

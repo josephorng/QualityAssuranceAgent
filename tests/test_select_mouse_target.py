@@ -6739,6 +6739,89 @@ async def test_find_mouse_point_replay_replaces_llm_pick_with_constellation(
     assert (found[0], found[1]) == (right.cx, right.cy)
 
 
+def test_resolve_text_anchor_time_grid_prefers_exact_landmarks() -> None:
+    """Dense HH:MM lookalikes must not displace exact landmark matches.
+
+    Regression for replay that bound 「10:30」→09:30 by box preference, then
+    radius-picked 「09:00」 for anchor 「10:00」.
+    """
+    from cua_mcp.select_mouse_target import (
+        _resolve_text_anchor_with_landmark_geometry,
+    )
+
+    times = [
+        ("07:00", 828, 452, 28, 12),
+        ("07:30", 827, 469, 29, 12),
+        ("08:00", 828, 486, 28, 12),
+        ("08:30", 827, 503, 29, 11),
+        ("09:00", 827, 520, 29, 12),
+        ("09:30", 827, 537, 29, 13),
+        ("10:00", 827, 554, 29, 11),
+        ("10:30", 827, 571, 29, 12),
+    ]
+    detections = [
+        _detection_from_bbox(
+            (cx - w // 2, cy - h // 2, w, h), YOLO_CLASS_TEXT, text=text
+        )
+        for text, cx, cy, w, h in times
+    ]
+    # Recorded constellation around 「10:00」 with neighbors excluding the target.
+    scale = 50.5
+    landmarks = [
+        ("「10:30」文字", 827.5, 571.0, "above"),
+        ("「09:30」文字", 827.5, 537.5, "below"),
+        ("「09:00」文字", 827.5, 520.0, "below"),
+        ("「08:30」文字", 828.0, 503.5, "below"),
+        ("「08:00」文字", 828.5, 486.0, "below"),
+        ("「07:30」文字", 828.0, 469.5, "below"),
+        ("「07:00」文字", 828.0, 452.0, "below"),
+    ]
+    target = (827.0, 553.0)
+    landmark_to_landmark = []
+    for i, (li, xi, yi, _) in enumerate(landmarks):
+        for j, (lj, xj, yj, _) in enumerate(landmarks):
+            if i == j:
+                continue
+            landmark_to_landmark.append(
+                {
+                    "from": li,
+                    "to": lj,
+                    "dx": (xj - xi) / scale,
+                    "dy": (yj - yi) / scale,
+                }
+            )
+    geometry = {
+        "version": 1,
+        "scale": scale,
+        "landmarks": [
+            {"label": lab, "side": side, "xy": [x, y]}
+            for lab, x, y, side in landmarks
+        ],
+        "landmark_to_landmark": landmark_to_landmark,
+        "landmark_to_target": [
+            {
+                "from": lab,
+                "dx": (target[0] - x) / scale,
+                "dy": (target[1] - y) / scale,
+            }
+            for lab, x, y, _ in landmarks
+        ],
+        "target_label": "（YOLO+OCR）「10:00」文字",
+    }
+
+    hit = _resolve_text_anchor_with_landmark_geometry(
+        detections,
+        geometry,
+        match_anchor="「10:00」文字",
+        recorded_anchor=False,
+    )
+    assert hit is not None
+    chosen, point, method = hit
+    assert method == "landmark_geometry_pick"
+    assert chosen.text == "10:00"
+    assert point == (827, 554)
+
+
 @pytest.mark.asyncio
 async def test_find_mouse_point_replay_offset_uses_constellation_not_pixels(
     monkeypatch: pytest.MonkeyPatch,

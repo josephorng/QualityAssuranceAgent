@@ -4074,8 +4074,22 @@ def _match_geometry_landmark_centers(
         ]
         if not candidates:
             continue
-        if len(candidates) == 1 or not matched:
-            best = max(candidates, key=_detection_preference_score)
+        # Prefer exact label matches when present so dense lookalike grids
+        # (e.g. HH:MM rows) cannot win on box preference / edge geometry alone.
+        exact = [
+            det
+            for det in candidates
+            if _detection_similarity_to_query(det, label) >= 0.999
+        ]
+        pool = exact or candidates
+        if len(pool) == 1 or not matched:
+            best = max(
+                pool,
+                key=lambda det: (
+                    _detection_similarity_to_query(det, label),
+                    _detection_preference_score(det),
+                ),
+            )
             matched[label] = (float(best.cx), float(best.cy))
             continue
 
@@ -4084,7 +4098,7 @@ def _match_geometry_landmark_centers(
         except (TypeError, ValueError):
             recorded_scale = 1.0
 
-        def _score(det: UiDetection) -> tuple[int, float]:
+        def _score(det: UiDetection) -> tuple[float, int, float]:
             agree = 0
             err = 0.0
             center = (float(det.cx), float(det.cy))
@@ -4098,9 +4112,14 @@ def _match_geometry_landmark_centers(
                 err += abs(live_vec[0] - recorded_vec[0]) + abs(
                     live_vec[1] - recorded_vec[1]
                 )
-            return (-agree, err)
+            # Highest similarity first, then most agreeing edges, then least err.
+            return (
+                -_detection_similarity_to_query(det, label),
+                -agree,
+                err,
+            )
 
-        best = min(candidates, key=_score)
+        best = min(pool, key=_score)
         matched[label] = (float(best.cx), float(best.cy))
     return matched
 

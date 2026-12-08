@@ -4,20 +4,21 @@ SETLOCAL EnableDelayedExpansion
 :: --- CONFIGURATION ---
 :: Release / publish build: single onefile exe with splash screen.
 :: Day-to-day iteration: use nuitka-dev.bat (standalone, no onefile packing).
-:: Incremental RELEASE still takes ~10+ min for this app because of --onefile;
-:: that is expected. Keep dist\main.build; only run nuitka-clean.bat after
-:: major dependency changes if incremental builds misbehave.
+:: RELEASE always wipes dist\main.build and passes --remove-output.
+:: Stale/parallel C trees cause AssertionError on module.*.c (Nuitka refuses
+:: to overwrite). Expect a cold compile each RELEASE (~10+ min).
 ::
-:: Windows speed tips (often the largest free win):
-:: - Exclude this repo's dist\ folder (or the whole repo) from Defender realtime scan.
+:: Windows speed tips:
+:: - Exclude this repo's dist\ folder from Defender realtime scan.
 :: - Build on a local SSD; avoid OneDrive-synced trees for dist\.
-:: - Optional later: install ccache and point Nuitka at it for cold/partial rebuilds.
+:: - ONLY one nuitka.bat at a time (atomic lock dir below).
 SET ENTRYSCRIPT=main.py
 SET APPNAME=ComputerAgent
 @REM SET MODEL_DIR=models
 SET OUTPUT_DIR=dist
 SET BUILD_LOG=build.log
 SET BUILD_KIND=RELEASE
+SET "NUITKA_LOCK_DIR=%OUTPUT_DIR%\.nuitka_release.lock.dir"
 
 :: --- VERSION (bump persisted only after a successful build) ---
 if not exist VERSION (
@@ -30,14 +31,45 @@ for /f "usebackq delims=" %%I in (`powershell -NoProfile -Command "$v='!LAST_VER
 echo Last released version: !LAST_VERSION!
 echo Building as version: !APP_VERSION!
 
+if not exist %OUTPUT_DIR% mkdir %OUTPUT_DIR%
+
+:: Atomic lock: mkdir fails if another RELEASE holds the lock dir.
+:: Stale lock (dir left behind after a killed bat) is cleared when no Nuitka is alive.
+mkdir "%NUITKA_LOCK_DIR%" 2>nul
+if errorlevel 1 (
+    set "NUITKA_RUNNING=0"
+    for /f %%I in ('powershell -NoProfile -Command "$n=@(Get-CimInstance Win32_Process -Filter \"Name = 'python.exe'\" | Where-Object { $_.CommandLine -match 'nuitka|scons\.py' }).Count; Write-Output $n"') do set "NUITKA_RUNNING=%%I"
+    if not "!NUITKA_RUNNING!"=="0" (
+        echo.
+        echo !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+        echo Another Nuitka RELEASE holds the lock and is running.
+        echo Do not start a second nuitka.bat.
+        echo !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+        set "NOTIFY_MSG=Nuitka already running — refused second build."
+        set "NOTIFY_ICON=Warning"
+        set "NOTIFY_TITLE=%APPNAME% build - refused"
+        powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show(\"!NOTIFY_MSG!\", \"!NOTIFY_TITLE!\", 'OK', '!NOTIFY_ICON!')"
+        pause
+        exit /b 1
+    )
+    echo Removing stale lock dir ^(no Nuitka process running^)...
+    rd /s /q "%NUITKA_LOCK_DIR%" >nul 2>&1
+    mkdir "%NUITKA_LOCK_DIR%" 2>nul
+    if errorlevel 1 (
+        echo Failed to recreate lock dir %NUITKA_LOCK_DIR%
+        pause
+        exit /b 1
+    )
+)
+
 :: --- CLEANUP ---
-echo Stopping any running %APPNAME%.exe (required to replace dist\%APPNAME%.exe)...
+echo Stopping any running %APPNAME%.exe...
 taskkill /F /IM %APPNAME%.exe >nul 2>&1
+
+echo Stopping leftover Nuitka/scons/cl workers from prior failed builds...
+powershell -NoProfile -Command "Get-Process cl -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Get-CimInstance Win32_Process -Filter \"Name = 'python.exe'\" | Where-Object { $_.CommandLine -match 'nuitka|scons\\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Seconds 2"
 timeout /t 1 /nobreak <nul >nul 2>&1
 
-:: Keep %OUTPUT_DIR%\%ENTRYSCRIPT:.py=.build% (Nuitka cache under --output-dir).
-echo Cleaning previous packaged output (keeping %OUTPUT_DIR%\%ENTRYSCRIPT:.py=.build%)...
-if not exist %OUTPUT_DIR% mkdir %OUTPUT_DIR%
 :: Archive previous exe as old version instead of deleting it.
 if exist %OUTPUT_DIR%\%APPNAME%.exe (
     for /f %%I in ('powershell -NoProfile -Command "(Get-Date).ToString('yyyyMMdd_HHmmss')"') do set "EXE_BACKUP_STAMP=%%I"
@@ -45,14 +77,27 @@ if exist %OUTPUT_DIR%\%APPNAME%.exe (
     echo Keeping previous build as !EXE_BACKUP!
     move /Y "%OUTPUT_DIR%\%APPNAME%.exe" "!EXE_BACKUP!" >nul
 )
+
+echo Wiping prior Nuitka output trees...
+if exist %OUTPUT_DIR%\%ENTRYSCRIPT:.py=.build% rd /s /q %OUTPUT_DIR%\%ENTRYSCRIPT:.py=.build%
+if exist %OUTPUT_DIR%\%APPNAME%.build rd /s /q %OUTPUT_DIR%\%APPNAME%.build
 if exist %OUTPUT_DIR%\%ENTRYSCRIPT:.py=.dist% rd /s /q %OUTPUT_DIR%\%ENTRYSCRIPT:.py=.dist%
 if exist %OUTPUT_DIR%\%APPNAME%.dist rd /s /q %OUTPUT_DIR%\%APPNAME%.dist
 if exist %OUTPUT_DIR%\%ENTRYSCRIPT:.py=.onefile-build% rd /s /q %OUTPUT_DIR%\%ENTRYSCRIPT:.py=.onefile-build%
 if exist %OUTPUT_DIR%\%APPNAME%.onefile-build rd /s /q %OUTPUT_DIR%\%APPNAME%.onefile-build
+if exist %OUTPUT_DIR%\.nuitka_release.lock del /F /Q %OUTPUT_DIR%\.nuitka_release.lock >nul 2>&1
+
+if exist %OUTPUT_DIR%\%ENTRYSCRIPT:.py=.build% (
+    echo Failed to remove %OUTPUT_DIR%\%ENTRYSCRIPT:.py=.build% — close Explorer/AV locks and retry.
+    rd /s /q "%NUITKA_LOCK_DIR%" >nul 2>&1
+    pause
+    exit /b 1
+)
 
 :: --- RUN NUITKA ---
 echo Starting Nuitka RELEASE build for %APPNAME%...
-echo First/cold builds are still slow; later runs reuse %OUTPUT_DIR%\%ENTRYSCRIPT:.py=.build% when kept.
+echo Cold compile with --remove-output; expect a long run.
+echo ONLY run one nuitka.bat at a time.
 
 for /f %%I in ('powershell -NoProfile -Command "(Get-Date).ToString('yyyy-MM-dd HH:mm:ss')"') do set "BUILD_START_WALL=%%I"
 for /f %%I in ('powershell -NoProfile -Command "[DateTimeOffset]::Now.ToUnixTimeSeconds()"') do set "BUILD_START_EPOCH=%%I"
@@ -60,6 +105,7 @@ for /f %%I in ('powershell -NoProfile -Command "[DateTimeOffset]::Now.ToUnixTime
 python -m nuitka ^
     --standalone ^
     --onefile ^
+    --remove-output ^
     --jobs=0 ^
     --lto=no ^
     --assume-yes-for-downloads ^
@@ -129,7 +175,8 @@ if !BUILD_EXIT! EQU 0 (
     set "NOTIFY_TITLE=%APPNAME% build - failed"
 )
 
-:: Popup so you notice when a long RELEASE build finishes (even if the console is buried).
+rd /s /q "%NUITKA_LOCK_DIR%" >nul 2>&1
+
 powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show(\"!NOTIFY_MSG!\", \"!NOTIFY_TITLE!\", 'OK', '!NOTIFY_ICON!')"
 
 pause

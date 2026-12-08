@@ -6,13 +6,14 @@ import asyncio
 import os
 import queue
 import shutil
+import sys
 import tempfile
 import threading
 import time
 import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import customtkinter as ctk
 from tkinter import filedialog
@@ -103,22 +104,73 @@ from src.common.settings import (
     load_settings,
     reports_serve_root,
 )
-from src.recorder.capture import RecordingSession
-from src.recorder.hotkey import RECORDING_HOTKEY_DISPLAY, RecordingHotkeyManager
-from src.recorder.rerecord_step import (
-    EmptyRerecordError,
-    RerecordMode,
-    StepRerecordSession,
-    event_kind_is_rerecordable,
-)
-from src.recorder.stop_overlay import (
-    RecordingStopOverlay,
-    RecordingUiaStatusOverlay,
-    ReplayControlOverlay,
-    ReplayMonitorFrameOverlay,
-)
-from src.recorder.models import RecordedEvent
-from src.recorder.vision_prefetch import VisionPrefetchWorker
+# Heavy recorder stack (uia_probe / mss / pynput / vision) is imported lazily in
+# ``_ensure_recorder_imports`` so hub window + splash dismiss are not blocked by it.
+if TYPE_CHECKING:
+    from src.recorder.capture import RecordingSession
+    from src.recorder.hotkey import RECORDING_HOTKEY_DISPLAY, RecordingHotkeyManager
+    from src.recorder.rerecord_step import (
+        EmptyRerecordError,
+        RerecordMode,
+        StepRerecordSession,
+        event_kind_is_rerecordable,
+    )
+    from src.recorder.stop_overlay import (
+        RecordingStopOverlay,
+        RecordingUiaStatusOverlay,
+        ReplayControlOverlay,
+        ReplayMonitorFrameOverlay,
+    )
+    from src.recorder.models import RecordedEvent
+    from src.recorder.vision_prefetch import VisionPrefetchWorker
+
+_recorder_imports_ready = False
+
+
+def _ensure_recorder_imports() -> None:
+    """Load recorder modules on first hub construction (not at app_main_hub import)."""
+    global _recorder_imports_ready
+    global RecordingSession, RECORDING_HOTKEY_DISPLAY, RecordingHotkeyManager
+    global EmptyRerecordError, RerecordMode, StepRerecordSession, event_kind_is_rerecordable
+    global RecordingStopOverlay, RecordingUiaStatusOverlay
+    global ReplayControlOverlay, ReplayMonitorFrameOverlay
+    global RecordedEvent, VisionPrefetchWorker
+    if _recorder_imports_ready:
+        return
+    from src.recorder.capture import RecordingSession as _RecordingSession
+    from src.recorder.hotkey import (
+        RECORDING_HOTKEY_DISPLAY as _RECORDING_HOTKEY_DISPLAY,
+        RecordingHotkeyManager as _RecordingHotkeyManager,
+    )
+    from src.recorder.rerecord_step import (
+        EmptyRerecordError as _EmptyRerecordError,
+        RerecordMode as _RerecordMode,
+        StepRerecordSession as _StepRerecordSession,
+        event_kind_is_rerecordable as _event_kind_is_rerecordable,
+    )
+    from src.recorder.stop_overlay import (
+        RecordingStopOverlay as _RecordingStopOverlay,
+        RecordingUiaStatusOverlay as _RecordingUiaStatusOverlay,
+        ReplayControlOverlay as _ReplayControlOverlay,
+        ReplayMonitorFrameOverlay as _ReplayMonitorFrameOverlay,
+    )
+    from src.recorder.models import RecordedEvent as _RecordedEvent
+    from src.recorder.vision_prefetch import VisionPrefetchWorker as _VisionPrefetchWorker
+
+    RecordingSession = _RecordingSession
+    RECORDING_HOTKEY_DISPLAY = _RECORDING_HOTKEY_DISPLAY
+    RecordingHotkeyManager = _RecordingHotkeyManager
+    EmptyRerecordError = _EmptyRerecordError
+    RerecordMode = _RerecordMode
+    StepRerecordSession = _StepRerecordSession
+    event_kind_is_rerecordable = _event_kind_is_rerecordable
+    RecordingStopOverlay = _RecordingStopOverlay
+    RecordingUiaStatusOverlay = _RecordingUiaStatusOverlay
+    ReplayControlOverlay = _ReplayControlOverlay
+    ReplayMonitorFrameOverlay = _ReplayMonitorFrameOverlay
+    RecordedEvent = _RecordedEvent
+    VisionPrefetchWorker = _VisionPrefetchWorker
+    _recorder_imports_ready = True
 
 # Step-mode runtime command transcript (append during run); not hub UI preferences.
 _RUNTIME_COMMAND_TRANSCRIPT_NAME = "runtime_commands_cache.txt"
@@ -175,6 +227,7 @@ def _default_hub_ui_dict() -> dict[str, Any]:
         "recording_hotkey_enabled": True,
         "skip_verification": False,
         "queue_script_paths": [],
+        "queue_script_enabled": [],
     }
 
 
@@ -182,6 +235,12 @@ def _coerce_str_list(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
     return [x for x in value if isinstance(x, str) and x.strip()]
+
+
+def _coerce_bool_list(value: Any) -> list[bool]:
+    if not isinstance(value, list):
+        return []
+    return [bool(x) for x in value]
 
 
 def _coerce_int_list(value: Any) -> list[int]:
@@ -227,6 +286,10 @@ def _normalize_hub_ui_state(raw: Any) -> dict[str, Any]:
         raw.get("skip_verification", raw.get("queue_skip_verification", False))
     )
     base["queue_script_paths"] = _coerce_str_list(raw.get("queue_script_paths"))
+    enabled = _coerce_bool_list(raw.get("queue_script_enabled"))
+    if len(enabled) != len(base["queue_script_paths"]):
+        enabled = [True] * len(base["queue_script_paths"])
+    base["queue_script_enabled"] = enabled
     return base
 
 
@@ -266,14 +329,42 @@ class _WorkerArgs:
         return self.run_mode == "runtime"
 
 
+def _path_is_runnable_with_timeout(path: Path, timeout_s: float = 2.0) -> tuple[bool, float]:
+    """Check runnable path without hanging the UI on dead UNC / slow disks."""
+    box: list[bool] = [False]
+
+    def _work() -> None:
+        try:
+            box[0] = bool(is_runnable_script_path(path))
+        except Exception:
+            box[0] = False
+
+    t0 = time.perf_counter()
+    thread = threading.Thread(target=_work, daemon=True, name="path-runnable-check")
+    thread.start()
+    thread.join(timeout_s)
+    elapsed = time.perf_counter() - t0
+    if thread.is_alive():
+        return False, elapsed
+    return box[0], elapsed
+
+
 class MainHub(ctk.CTk):
     def __init__(self) -> None:
         super().__init__()
         self.title("電腦使用代理")
         self.geometry("960x620")
         self.minsize(880, 680)
+        # Show a real window ASAP, then dismiss Nuitka splash. Heavy recorder imports
+        # and saved-script restore are deferred until after mainloop starts.
+        self.update_idletasks()
+        try:
+            dismiss_nuitka_onefile_splash()
+        except Exception:
+            pass
 
         hub = _read_hub_ui_state()
+        self._pending_hub_restore = hub
         self._remember_monitor_indices: list[int] = list(hub["selected_monitor_indices"])
         self._appearance_dark = bool(hub["appearance_dark"])
         self._script_font_size = clamp_script_font_size(hub.get("script_font_size", 14))
@@ -302,6 +393,7 @@ class MainHub(ctk.CTk):
         self._queue_controls: list[Any] = []
         self._queue_item_controls: list[Any] = []
         self._queue_paths: list[Path] = []
+        self._queue_enabled: list[bool] = []
         self._queue_selected: int | None = None
         self._queue_mode_active = False
         self._queue_results: list[tuple[str, str]] = []
@@ -317,15 +409,15 @@ class MainHub(ctk.CTk):
         self._report_write_threads: list[threading.Thread] = []
         self._smart_baseline = "\n"
 
-        self._recording_session = RecordingSession()
-        self._recording_session.set_on_event(self._on_recording_event)
-        self._recording_session.set_on_uia_status(self._on_recording_uia_status)
-        self._recording_hotkey = RecordingHotkeyManager()
+        # Recorder stack is filled in ``_finish_deferred_recorder_init`` (after mainloop).
+        self._recorder_ready = False
+        self._recording_session: Any = None
+        self._recording_hotkey: Any = None
         self._recording_stop_overlay: RecordingStopOverlay | None = None
         self._recording_uia_status_overlay: RecordingUiaStatusOverlay | None = None
         self._replay_overlay: ReplayControlOverlay | None = None
         self._replay_monitor_frames: ReplayMonitorFrameOverlay | None = None
-        self._step_rerecord = StepRerecordSession()
+        self._step_rerecord: Any = None
         self._active_recording_dir: Path | None = None
         self._replay_step_instructions: list[str] = []
         self._replay_event_indices: list[int | None] = []
@@ -348,9 +440,7 @@ class MainHub(ctk.CTk):
         self._replay_progress_step_index: int | None = None
         self._recording_analysis_thread: threading.Thread | None = None
         self._recording_finalize_thread: threading.Thread | None = None
-        # Live capture must stay serial: parallel YOLO+OCR twins during scroll
-        # bursts have hard-killed the process (exit 1, no Python crash log).
-        self._vision_prefetch = VisionPrefetchWorker(max_workers=1)
+        self._vision_prefetch: Any = None
         self._analysis_cancel_event = threading.Event()
         self._suppress_script_cache_sync = False
         self._sync_cache_after_id: str | None = None
@@ -377,51 +467,146 @@ class MainHub(ctk.CTk):
         self._build_status()
         self._build_actions_row()
         self._build_script_section()
+
+        # Saved script/queue/smart restore + recorder import after first paint.
+        self._mark_script_clean()
+        self._apply_script_editor_lock()
+        if self._record_btn is not None:
+            self._record_btn.configure(state="disabled")
+        self._status.configure(text="正在載入…")
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.after(1, self._finish_deferred_hub_startup)
+
+    def _finish_deferred_hub_startup(self) -> None:
+        """Kick off restore I/O + recorder init without blocking first paint."""
+        hub = getattr(self, "_pending_hub_restore", None) or _default_hub_ui_dict()
+        self._pending_hub_restore = None
+        self._status.configure(text="正在載入錄製元件…")
+        self._start_startup_probes()
+        # Recorder stack on a worker so GlobalHotKeys / session setup cannot freeze Tk.
+        threading.Thread(
+            target=self._build_recorder_stack_worker,
+            daemon=True,
+            name="hub-recorder-init",
+        ).start()
+        # Path checks + recording script text load can take minutes on slow VM disks.
+        threading.Thread(
+            target=self._prepare_hub_restore_worker,
+            args=(hub,),
+            daemon=True,
+            name="hub-restore",
+        ).start()
+
+    def _prepare_hub_restore_worker(self, hub: dict[str, Any]) -> None:
+        """Resolve saved paths and load script text off the UI thread."""
+        payload: dict[str, Any] = {
+            "selected_mode": hub.get("selected_mode"),
+            "script_path": None,
+            "script_text": None,
+            "smart_path": None,
+            "smart_text": None,
+            "queue_paths": [],
+            "queue_enabled": [],
+            "queue_missing": [],
+        }
+
         last_script = hub.get("last_script_path")
         if isinstance(last_script, str) and last_script.strip():
             p = resolve_runnable_script_path(Path(last_script))
-            if is_runnable_script_path(p):
-                self._load_script_into_editor(p)
-        if self._script_path is None:
-            self._try_load_last_runtime_command_cache()
-        self._mark_script_clean()
-        self._apply_script_editor_lock()
+            ok, _check_s = _path_is_runnable_with_timeout(p, timeout_s=2.0)
+            if ok:
+                try:
+                    text = load_runnable_script_text(p)
+                except OSError:
+                    text = ""
+                payload["script_path"] = p
+                payload["script_text"] = text
 
         last_smart = hub.get("last_smart_goal_path")
         if isinstance(last_smart, str) and last_smart.strip():
             sp = Path(last_smart)
-            try:
-                smart_readable = sp.is_file()
-            except OSError:
-                smart_readable = False
-            if smart_readable:
-                self._smart_goal_path = sp
-                self._suppress_smart_cache_sync = True
+            smart_box: list[bool] = [False]
+
+            def _smart_file() -> None:
                 try:
-                    self._smart_text.delete("0.0", "end")
-                    self._smart_text.insert("0.0", sp.read_text(encoding="utf-8"))
-                    self._reset_textbox_undo(self._smart_text)
+                    smart_box[0] = sp.is_file()
                 except OSError:
-                    self._smart_goal_path = None
-                finally:
-                    self._suppress_smart_cache_sync = False
-                if self._smart_goal_path is not None:
-                    self._refresh_smart_path_label()
-                    self._mark_smart_clean()
-        if self._smart_goal_path is None:
-            self._try_load_smart_goal_cache()
+                    smart_box[0] = False
+
+            th = threading.Thread(target=_smart_file, daemon=True)
+            th.start()
+            th.join(2.0)
+            smart_ok = (not th.is_alive()) and smart_box[0]
+            if smart_ok:
+                try:
+                    payload["smart_path"] = sp
+                    payload["smart_text"] = sp.read_text(encoding="utf-8")
+                except OSError:
+                    pass
 
         restored_queue: list[Path] = []
-        for raw_path in hub.get("queue_script_paths", []):
+        restored_enabled: list[bool] = []
+        restored_missing: list[bool] = []
+        saved_enabled = hub.get("queue_script_enabled", [])
+        for i, raw_path in enumerate(hub.get("queue_script_paths", [])):
             if not str(raw_path).strip():
                 continue
             p = resolve_runnable_script_path(Path(raw_path))
-            if is_runnable_script_path(p):
-                restored_queue.append(p)
-        self._queue_paths = restored_queue
-        self._refresh_queue_list()
+            ok, _check_s = _path_is_runnable_with_timeout(p, timeout_s=1.0)
+            # Keep the path even when the check times out so the user can retry later.
+            restored_queue.append(p)
+            restored_missing.append(not ok)
+            if isinstance(saved_enabled, list) and i < len(saved_enabled):
+                restored_enabled.append(bool(saved_enabled[i]))
+            else:
+                restored_enabled.append(True)
+        payload["queue_paths"] = restored_queue
+        payload["queue_enabled"] = restored_enabled
+        payload["queue_missing"] = restored_missing
+        try:
+            self.after(0, lambda: self._apply_prepared_hub_restore(payload))
+        except Exception:
+            pass
 
-        selected_mode = hub.get("selected_mode")
+    def _apply_prepared_hub_restore(self, payload: dict[str, Any]) -> None:
+        """Apply background-prepared restore data on the Tk thread."""
+        script_path = payload.get("script_path")
+        script_text = payload.get("script_text")
+        if isinstance(script_path, Path) and isinstance(script_text, str):
+            self._apply_script_editor_content(script_path, script_text)
+        elif self._script_path is None:
+            self._try_load_last_runtime_command_cache()
+        self._mark_script_clean()
+        self._apply_script_editor_lock()
+
+        smart_path = payload.get("smart_path")
+        smart_text = payload.get("smart_text")
+        if isinstance(smart_path, Path) and isinstance(smart_text, str):
+            self._smart_goal_path = smart_path
+            self._suppress_smart_cache_sync = True
+            try:
+                self._smart_text.delete("0.0", "end")
+                self._smart_text.insert("0.0", smart_text)
+                self._reset_textbox_undo(self._smart_text)
+            finally:
+                self._suppress_smart_cache_sync = False
+            self._refresh_smart_path_label()
+            self._mark_smart_clean()
+        elif self._smart_goal_path is None:
+            self._try_load_smart_goal_cache()
+
+        queue_paths = payload.get("queue_paths") or []
+        queue_enabled = payload.get("queue_enabled") or []
+        queue_missing = payload.get("queue_missing")
+        if isinstance(queue_paths, list):
+            self._queue_paths = [Path(p) for p in queue_paths]
+            self._queue_enabled = [bool(x) for x in queue_enabled]
+            missing_flags = None
+            if isinstance(queue_missing, list) and len(queue_missing) == len(self._queue_paths):
+                missing_flags = [bool(x) for x in queue_missing]
+            self._refresh_queue_list(missing_flags=missing_flags)
+
+        selected_mode = payload.get("selected_mode")
         if selected_mode in (_MODE_TAB_SINGLE, _MODE_TAB_QUEUE, _MODE_TAB_SMART):
             try:
                 self._mode_tabs.set(selected_mode)
@@ -429,12 +614,77 @@ class MainHub(ctk.CTk):
                 pass
         self._sync_tool_cache_checkbox_for_mode()
 
-        self._status.configure(text="正在檢查 vLLM 與 Triton…")
-        self._start_startup_probes()
+    def _apply_script_editor_content(self, path: Path, text: str) -> None:
+        """Set editor path + text without re-reading disk (used by async restore)."""
+        p = resolve_runnable_script_path(Path(path))
+        self._script_path = p
+        self._runtime_commands_cache_path = None
+        self._suppress_script_cache_sync = True
+        try:
+            self._script_text.configure(state="normal")
+            self._script_text.delete("0.0", "end")
+            self._script_text.insert("0.0", text)
+            self._reset_textbox_undo(self._script_text)
+        finally:
+            self._suppress_script_cache_sync = False
+        self._clear_script_step_statuses()
+        self._refresh_script_line_numbers()
+        self._refresh_script_path_label()
+        self._mark_script_clean()
+        self._apply_script_editor_lock()
+        self._refresh_record_button_idle_label()
+        self._reset_script_step_entry()
+        self._persist_hub_ui_state()
 
+    def _build_recorder_stack_worker(self) -> None:
+        """Construct recorder objects off the UI thread; marshal attach via after()."""
+        if self._recorder_ready:
+            return
+        _ensure_recorder_imports()
+        session = RecordingSession()
+        hotkey = RecordingHotkeyManager()
+        step_rerecord = StepRerecordSession()
+        vision_prefetch = VisionPrefetchWorker(max_workers=1)
+        try:
+            self.after(
+                0,
+                lambda: self._attach_recorder_stack(
+                    session, hotkey, step_rerecord, vision_prefetch
+                ),
+            )
+        except Exception:
+            pass
+
+    def _attach_recorder_stack(
+        self,
+        session: Any,
+        hotkey: Any,
+        step_rerecord: Any,
+        vision_prefetch: Any,
+    ) -> None:
+        if self._recorder_ready:
+            return
+        self._recording_session = session
+        self._recording_session.set_on_event(self._on_recording_event)
+        self._recording_session.set_on_uia_status(self._on_recording_uia_status)
+        self._recording_hotkey = hotkey
+        self._step_rerecord = step_rerecord
+        # Live capture must stay serial: parallel YOLO+OCR twins during scroll
+        # bursts have hard-killed the process (exit 1, no Python crash log).
+        self._vision_prefetch = vision_prefetch
+        self._recorder_ready = True
         if self._recording_hotkey_enabled:
             self._recording_hotkey.register(self._schedule_toggle_recording)
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        if self._record_btn is not None and self._worker_thread is None:
+            self._record_btn.configure(state="normal")
+        # Don't clobber an in-flight probe status string.
+        current = ""
+        try:
+            current = str(self._status.cget("text") or "")
+        except Exception:
+            current = ""
+        if current.startswith("正在載入"):
+            self._status.configure(text="正在檢查 vLLM 與 Triton…")
 
     def _start_startup_probes(self) -> None:
         results: queue.SimpleQueue[tuple[bool, str, bool, str]] = queue.SimpleQueue()
@@ -503,7 +753,8 @@ class MainHub(ctk.CTk):
     def _refresh_record_button_idle_label(self) -> None:
         if self._record_btn is None:
             return
-        if self._recording_session.is_active() or self._is_recording_finalizing():
+        session = self._recording_session
+        if (session is not None and session.is_active()) or self._is_recording_finalizing():
             return
         if self._is_analysis_running():
             return
@@ -1367,6 +1618,10 @@ class MainHub(ctk.CTk):
                 "recording_hotkey_enabled": self._recording_hotkey_enabled,
                 "skip_verification": bool(self._skip_verification),
                 "queue_script_paths": [str(p) for p in self._queue_paths],
+                "queue_script_enabled": [
+                    bool(self._queue_enabled[i]) if i < len(self._queue_enabled) else True
+                    for i in range(len(self._queue_paths))
+                ],
             }
             write_json(_hub_ui_state_path(), data)
             self._remember_monitor_indices = list(data["selected_monitor_indices"])
@@ -1587,12 +1842,15 @@ class MainHub(ctk.CTk):
             except Exception:
                 pass
 
-    def _update_queue_missing_warning(self) -> None:
+    def _update_queue_missing_warning(self, *, missing_flags: list[bool] | None = None) -> None:
         label = getattr(self, "_queue_warning_label", None)
         list_frame = getattr(self, "_queue_list_frame", None)
         if label is None or list_frame is None:
             return
-        missing = [p for p in self._queue_paths if not is_runnable_script_path(p)]
+        if missing_flags is not None and len(missing_flags) == len(self._queue_paths):
+            missing = [p for p, flag in zip(self._queue_paths, missing_flags) if flag]
+        else:
+            missing = [p for p in self._queue_paths if not is_runnable_script_path(p)]
         if missing:
             names = "、".join(script_display_name(p) for p in missing)
             label.configure(
@@ -1607,14 +1865,35 @@ class MainHub(ctk.CTk):
             if label.winfo_ismapped():
                 label.pack_forget()
 
-    def _refresh_queue_list(self) -> None:
+    def _sync_queue_enabled_length(self) -> None:
+        """Keep ``_queue_enabled`` aligned with ``_queue_paths`` (default True)."""
+        while len(self._queue_enabled) < len(self._queue_paths):
+            self._queue_enabled.append(True)
+        if len(self._queue_enabled) > len(self._queue_paths):
+            self._queue_enabled = self._queue_enabled[: len(self._queue_paths)]
+
+    def _queue_is_enabled(self, index: int) -> bool:
+        self._sync_queue_enabled_length()
+        if index < 0 or index >= len(self._queue_enabled):
+            return True
+        return bool(self._queue_enabled[index])
+
+    def _queue_set_enabled_from_checkbox(self, index: int, checkbox: Any) -> None:
+        self._sync_queue_enabled_length()
+        if index < 0 or index >= len(self._queue_enabled):
+            return
+        self._queue_enabled[index] = checkbox.get() == 1
+        self._persist_hub_ui_state()
+
+    def _refresh_queue_list(self, *, missing_flags: list[bool] | None = None) -> None:
         frame = getattr(self, "_queue_list_frame", None)
         if frame is None:
             return
+        self._sync_queue_enabled_length()
         self._queue_item_controls = []
         for w in frame.winfo_children():
             w.destroy()
-        self._update_queue_missing_warning()
+        self._update_queue_missing_warning(missing_flags=missing_flags)
         if not self._queue_paths:
             ctk.CTkLabel(
                 frame,
@@ -1629,9 +1908,31 @@ class MainHub(ctk.CTk):
         for i, p in enumerate(self._queue_paths):
             selected = i == self._queue_selected
             fg = ("gray75", "gray28") if selected else "transparent"
-            missing = not is_runnable_script_path(p)
+            if missing_flags is not None and i < len(missing_flags):
+                missing = bool(missing_flags[i])
+            else:
+                missing = not is_runnable_script_path(p)
             row = ctk.CTkFrame(frame, fg_color="transparent")
             row.pack(fill="x", padx=4, pady=2)
+            enable_cb = ctk.CTkCheckBox(
+                row,
+                text="",
+                width=24,
+                checkbox_width=20,
+                checkbox_height=20,
+                state=item_state,
+            )
+            if self._queue_is_enabled(i):
+                enable_cb.select()
+            else:
+                enable_cb.deselect()
+            enable_cb.configure(
+                command=lambda idx=i, box=enable_cb: self._queue_set_enabled_from_checkbox(
+                    idx, box
+                )
+            )
+            enable_cb.pack(side="left", padx=(0, 4))
+            self._queue_item_controls.append(enable_cb)
             status = self._queue_status_by_index.get(i)
             if status is None and missing:
                 icon, icon_color = "\u26a0", missing_color
@@ -1751,7 +2052,8 @@ class MainHub(ctk.CTk):
 
     def _queue_start_from(self, index: int) -> None:
         """Start queue execution from the given list item through the end."""
-        if self._recording_session.is_active():
+        session = self._recording_session
+        if session is not None and session.is_active():
             show_ctk_message(self, "執行", "請先停止錄製再開始執行。", kind="warning")
             return
         if self._is_recording_finalizing():
@@ -1816,6 +2118,7 @@ class MainHub(ctk.CTk):
             return
         for path in paths:
             self._queue_paths.append(Path(path))
+            self._queue_enabled.append(True)
         self._queue_status_by_index = {}
         self._queue_run_root_by_index = {}
         self._refresh_queue_list()
@@ -1830,6 +2133,7 @@ class MainHub(ctk.CTk):
         added, invalid = partition_recording_dirs(folders, existing=self._queue_paths)
         for script in added:
             self._queue_paths.append(script)
+            self._queue_enabled.append(True)
         if added:
             self._queue_status_by_index = {}
             self._queue_run_root_by_index = {}
@@ -1861,9 +2165,14 @@ class MainHub(ctk.CTk):
     def _queue_move_up(self, index: int) -> None:
         if index <= 0 or index >= len(self._queue_paths):
             return
+        self._sync_queue_enabled_length()
         self._queue_paths[index - 1], self._queue_paths[index] = (
             self._queue_paths[index],
             self._queue_paths[index - 1],
+        )
+        self._queue_enabled[index - 1], self._queue_enabled[index] = (
+            self._queue_enabled[index],
+            self._queue_enabled[index - 1],
         )
         self._queue_selected = index - 1
         self._queue_status_by_index = {}
@@ -1874,9 +2183,14 @@ class MainHub(ctk.CTk):
     def _queue_move_down(self, index: int) -> None:
         if index < 0 or index >= len(self._queue_paths) - 1:
             return
+        self._sync_queue_enabled_length()
         self._queue_paths[index + 1], self._queue_paths[index] = (
             self._queue_paths[index],
             self._queue_paths[index + 1],
+        )
+        self._queue_enabled[index + 1], self._queue_enabled[index] = (
+            self._queue_enabled[index],
+            self._queue_enabled[index + 1],
         )
         self._queue_selected = index + 1
         self._queue_status_by_index = {}
@@ -1887,7 +2201,9 @@ class MainHub(ctk.CTk):
     def _queue_remove_at(self, index: int) -> None:
         if index < 0 or index >= len(self._queue_paths):
             return
+        self._sync_queue_enabled_length()
         del self._queue_paths[index]
+        del self._queue_enabled[index]
         self._queue_status_by_index = {}
         self._queue_run_root_by_index = {}
         if not self._queue_paths:
@@ -1902,6 +2218,7 @@ class MainHub(ctk.CTk):
 
     def _queue_clear(self) -> None:
         self._queue_paths = []
+        self._queue_enabled = []
         self._queue_selected = None
         self._queue_status_by_index = {}
         self._queue_run_root_by_index = {}
@@ -2391,13 +2708,15 @@ class MainHub(ctk.CTk):
 
     def _is_recording_finalizing(self) -> bool:
         thread = self._recording_finalize_thread
+        session = self._recording_session
         return (
-            self._recording_session.is_finalizing()
+            (session is not None and session.is_finalizing())
             or (thread is not None and thread.is_alive())
         )
 
     def _is_recording_busy(self) -> bool:
-        return self._recording_session.is_active() or self._is_recording_finalizing()
+        session = self._recording_session
+        return (session is not None and session.is_active()) or self._is_recording_finalizing()
 
     def _show_analysis_progress(self, *, reset: bool = True) -> None:
         if self._analysis_progress_frame is not None:
@@ -2862,14 +3181,20 @@ class MainHub(ctk.CTk):
             self._analysis_cancel_event.set()
         self._destroy_recording_stop_overlay()
         self._destroy_replay_overlay()
-        if self._recording_session.is_active():
+        session = self._recording_session
+        prefetch = self._vision_prefetch
+        hotkey = self._recording_hotkey
+        if session is not None and session.is_active():
             self._hide_hub_before_final_capture()
-            self._recording_session.stop()
-            self._vision_prefetch.drain_and_stop(timeout=5.0)
+            session.stop()
+            if prefetch is not None:
+                prefetch.drain_and_stop(timeout=5.0)
         elif self._is_recording_finalizing():
             self._wait_for_recording_finalize()
-            self._vision_prefetch.drain_and_stop(timeout=5.0)
-        self._recording_hotkey.unregister()
+            if prefetch is not None:
+                prefetch.drain_and_stop(timeout=5.0)
+        if hotkey is not None:
+            hotkey.unregister()
         stop_runs_report_server()
         self._join_report_write_threads()
         self.destroy()
@@ -4067,6 +4392,8 @@ class MainHub(ctk.CTk):
         self._destroy_recording_uia_status_overlay()
 
     def _schedule_toggle_recording(self) -> None:
+        if not self._recorder_ready:
+            return
         self.after(0, self._toggle_recording)
 
     @staticmethod
@@ -4089,6 +4416,9 @@ class MainHub(ctk.CTk):
 
     def _on_analyze_recording_folder(self) -> None:
         if self._is_analysis_running():
+            return
+        if not self._recorder_ready or self._recording_session is None:
+            show_ctk_message(self, "錄製分析", "錄製元件仍在載入，請稍候。", kind="warning")
             return
         if self._worker_thread and self._worker_thread.is_alive():
             show_ctk_message(self, "錄製分析", "請先停止執行再分析錄製。", kind="warning")
@@ -4137,6 +4467,9 @@ class MainHub(ctk.CTk):
         if self._is_analysis_running():
             return
         if self._is_recording_finalizing():
+            return
+        if not self._recorder_ready or self._recording_session is None:
+            show_ctk_message(self, "錄製", "錄製元件仍在載入，請稍候。", kind="warning")
             return
         if self._worker_thread and self._worker_thread.is_alive():
             show_ctk_message(self, "錄製", "請先停止執行再開始錄製。", kind="warning")
@@ -4557,6 +4890,7 @@ class MainHub(ctk.CTk):
         if added:
             for script in added:
                 self._queue_paths.append(script)
+                self._queue_enabled.append(True)
             self._queue_status_by_index = {}
             self._queue_run_root_by_index = {}
             self._refresh_queue_list()
@@ -4719,13 +5053,16 @@ class MainHub(ctk.CTk):
             self._refresh_record_button_idle_label()
             changed = True
 
-        kept = [
-            path
-            for path in self._queue_paths
-            if not _path_is_recording_folder(path, folder_key)
-        ]
-        if len(kept) != len(self._queue_paths):
-            self._queue_paths = kept
+        self._sync_queue_enabled_length()
+        kept_paths: list[Path] = []
+        kept_enabled: list[bool] = []
+        for path, enabled in zip(self._queue_paths, self._queue_enabled):
+            if not _path_is_recording_folder(path, folder_key):
+                kept_paths.append(path)
+                kept_enabled.append(enabled)
+        if len(kept_paths) != len(self._queue_paths):
+            self._queue_paths = kept_paths
+            self._queue_enabled = kept_enabled
             self._refresh_queue_list()
             changed = True
 
@@ -4899,17 +5236,25 @@ class MainHub(ctk.CTk):
         self._begin_worker_run(args)
 
     def _start_queue_run(self, eye_indices: list[int], *, start_index: int = 0) -> None:
+        self._sync_queue_enabled_length()
         indexed = [
             (i, p)
             for i, p in enumerate(self._queue_paths)
-            if i >= start_index and is_runnable_script_path(p)
+            if i >= start_index
+            and self._queue_is_enabled(i)
+            and is_runnable_script_path(p)
         ]
         if not indexed:
-            msg = (
-                "請先新增至少一個存在的腳本檔案。"
-                if not self._queue_paths
-                else "從此項目起沒有可執行的腳本檔案。"
+            has_checked = any(
+                self._queue_is_enabled(i)
+                for i in range(start_index, len(self._queue_paths))
             )
+            if not self._queue_paths:
+                msg = "請先新增至少一個存在的腳本檔案。"
+            elif not has_checked:
+                msg = "沒有勾選可執行的腳本。"
+            else:
+                msg = "從此項目起沒有可執行的腳本檔案。"
             show_ctk_message(self, "佇列執行", msg, kind="warning")
             return
         paths = [p for _, p in indexed]
@@ -4918,6 +5263,9 @@ class MainHub(ctk.CTk):
         self._queue_results = []
         self._queue_status_by_index = {}
         self._queue_run_root_by_index = {}
+        for i in range(start_index, len(self._queue_paths)):
+            if not self._queue_is_enabled(i):
+                self._queue_status_by_index[i] = "skipped"
         self._refresh_queue_list()
         self._last_run_was_script_mode = False
         self._bridge = None
@@ -5557,6 +5905,9 @@ def run_main_hub() -> None:
     app = MainHub()
     app.update_idletasks()
     dismiss_nuitka_onefile_splash()
+    # Retry hide after the Tk loop is live — parent may recreate/repaint layered splash.
+    app.after(200, dismiss_nuitka_onefile_splash)
+    app.after(1000, dismiss_nuitka_onefile_splash)
     app.mainloop()
 
 

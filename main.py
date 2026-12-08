@@ -10,6 +10,7 @@ import signal
 import sys
 import tempfile
 import threading
+import time
 import traceback
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -628,6 +629,140 @@ def run_coordinator_sync(*, smart_mode: bool = False) -> None:
         hand_tools.restore_clipboard()
 
 
+def _force_close_nuitka_splash_windows(target_pids: set[int]) -> None:
+    """Hide Nuitka Splash HWNDs owned by ``target_pids``.
+
+    Nuitka paints via ``UpdateLayeredWindow``. On VMs the parent may never DestroyWindow
+    after the feedback file is deleted, and ``SetLayeredWindowAttributes`` does not clear
+    ``UpdateLayeredWindow`` content. Wipe with ``UpdateLayeredWindow`` (transparent 1x1),
+    then strip ``WS_VISIBLE`` / hide / move off-screen — no parent message pump required.
+    """
+    if os.name != "nt" or not target_pids:
+        return
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
+    SW_HIDE = 0
+    GWL_STYLE = -16
+    GWL_EXSTYLE = -20
+    SWP_NOZORDER = 0x0004
+    SWP_NOACTIVATE = 0x0010
+    SWP_HIDEWINDOW = 0x0080
+    SWP_FRAMECHANGED = 0x0020
+    WS_VISIBLE = 0x10000000
+    WS_EX_LAYERED = 0x00080000
+    ULW_ALPHA = 0x00000002
+    AC_SRC_OVER = 0x00
+    AC_SRC_ALPHA = 0x01
+
+    class _POINT(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+    class _SIZE(ctypes.Structure):
+        _fields_ = [("cx", ctypes.c_long), ("cy", ctypes.c_long)]
+
+    class _BLENDFUNCTION(ctypes.Structure):
+        _fields_ = [
+            ("BlendOp", ctypes.c_byte),
+            ("BlendFlags", ctypes.c_byte),
+            ("SourceConstantAlpha", ctypes.c_byte),
+            ("AlphaFormat", ctypes.c_byte),
+        ]
+
+    def _wipe_layered(hwnd: int) -> None:
+        """Replace UpdateLayeredWindow content with a transparent 1x1 bitmap."""
+        hdc_screen = user32.GetDC(0)
+        if not hdc_screen:
+            return
+        hdc_mem = gdi32.CreateCompatibleDC(hdc_screen)
+        if not hdc_mem:
+            user32.ReleaseDC(0, hdc_screen)
+            return
+        # 32bpp top-down DIB; pixel left as 0 => fully transparent.
+        class _BITMAPINFOHEADER(ctypes.Structure):
+            _fields_ = [
+                ("biSize", ctypes.c_uint32),
+                ("biWidth", ctypes.c_int32),
+                ("biHeight", ctypes.c_int32),
+                ("biPlanes", ctypes.c_uint16),
+                ("biBitCount", ctypes.c_uint16),
+                ("biCompression", ctypes.c_uint32),
+                ("biSizeImage", ctypes.c_uint32),
+                ("biXPelsPerMeter", ctypes.c_int32),
+                ("biYPelsPerMeter", ctypes.c_int32),
+                ("biClrUsed", ctypes.c_uint32),
+                ("biClrImportant", ctypes.c_uint32),
+            ]
+
+        class _BITMAPINFO(ctypes.Structure):
+            _fields_ = [("bmiHeader", _BITMAPINFOHEADER), ("bmiColors", ctypes.c_uint32 * 1)]
+
+        bmi = _BITMAPINFO()
+        bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+        bmi.bmiHeader.biWidth = 1
+        bmi.bmiHeader.biHeight = -1
+        bmi.bmiHeader.biPlanes = 1
+        bmi.bmiHeader.biBitCount = 32
+        bmi.bmiHeader.biCompression = 0  # BI_RGB
+        bits = ctypes.c_void_p()
+        hbmp = gdi32.CreateDIBSection(hdc_mem, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
+        if not hbmp:
+            gdi32.DeleteDC(hdc_mem)
+            user32.ReleaseDC(0, hdc_screen)
+            return
+        old = gdi32.SelectObject(hdc_mem, hbmp)
+        pt_dst = _POINT(-32000, -32000)
+        size = _SIZE(1, 1)
+        pt_src = _POINT(0, 0)
+        blend = _BLENDFUNCTION(AC_SRC_OVER, 0, 255, AC_SRC_ALPHA)
+        user32.UpdateLayeredWindow(
+            hwnd,
+            hdc_screen,
+            ctypes.byref(pt_dst),
+            ctypes.byref(size),
+            hdc_mem,
+            ctypes.byref(pt_src),
+            0,
+            ctypes.byref(blend),
+            ULW_ALPHA,
+        )
+        gdi32.SelectObject(hdc_mem, old)
+        gdi32.DeleteObject(hbmp)
+        gdi32.DeleteDC(hdc_mem)
+        user32.ReleaseDC(0, hdc_screen)
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def _enum(hwnd: int, _lparam: int) -> bool:
+        if not user32.IsWindow(hwnd):
+            return True
+        cls = ctypes.create_unicode_buffer(256)
+        if user32.GetClassNameW(hwnd, cls, 256) <= 0 or cls.value != "Splash":
+            return True
+        pid = ctypes.c_ulong(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if int(pid.value) not in target_pids:
+            return True
+
+        style_before = int(user32.GetWindowLongW(hwnd, GWL_STYLE))
+        exstyle_before = int(user32.GetWindowLongW(hwnd, GWL_EXSTYLE))
+        if exstyle_before & WS_EX_LAYERED:
+            _wipe_layered(hwnd)
+
+        user32.SetWindowLongW(hwnd, GWL_STYLE, style_before & ~WS_VISIBLE)
+        user32.ShowWindow(hwnd, SW_HIDE)
+        user32.SetWindowPos(
+            hwnd,
+            0,
+            -32000,
+            -32000,
+            1,
+            1,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW | SWP_FRAMECHANGED,
+        )
+        return True
+
+    user32.EnumWindows(_enum, 0)
+
+
 def dismiss_nuitka_onefile_splash() -> None:
     """Close Nuitka's onefile splash once the hub window is ready (Windows onefile builds only)."""
     parent = os.environ.get("NUITKA_ONEFILE_PARENT")
@@ -642,8 +777,21 @@ def dismiss_nuitka_onefile_splash() -> None:
         f"onefile_{pid}_splash_feedback.tmp",
     )
     if os.path.exists(splash_filename):
-        os.unlink(splash_filename)
+        try:
+            os.unlink(splash_filename)
+        except OSError:
+            pass
 
+    # Nuitka parent should DestroyWindow after the indicator file vanishes, but on some
+    # VMs the Splash HWND stays visible even after a successful unlink.
+    force_pids = {pid, os.getpid()}
+    try:
+        ppid = os.getppid()
+        if ppid:
+            force_pids.add(int(ppid))
+    except Exception:
+        pass
+    _force_close_nuitka_splash_windows(force_pids)
 
 
 def analyze_screen_recording(
@@ -686,6 +834,11 @@ if __name__ == "__main__":
     _ensure_stdio_streams()
     _install_crash_logging()
     _install_faulthandler()
+    # Dismiss splash as soon as the child is alive — hub import can take minutes on VMs.
+    try:
+        dismiss_nuitka_onefile_splash()
+    except Exception:
+        pass
     try:
         if os.name == "nt":
             signal.signal(signal.SIGINT, signal.default_int_handler)

@@ -27,7 +27,6 @@ from cua_mcp.geometry import (
     boxes_overlap,
     clip_box,
     iou_xywh,
-    merge_overlapping_boxes,
     merge_same_line_boxes,
     point_in_rect_xywh,
 )
@@ -1516,11 +1515,14 @@ def _detect_mouse_targets_from_bgr(
     """Detect mouse-target UI elements on ``bgr`` via YOLO + OCR.
 
     Returns local-coordinate ``UiDetection`` candidates (text, icons, inputs,
-    scrollbars) for move_mouse / recording vision. Overlapping boxes are merged per
-    class before OCR — ``text`` only within a line (see
+    scrollbars) for move_mouse / recording vision. Overlapping ``text`` boxes are
+    merged within a line before OCR (see
     :func:`cua_mcp.geometry.merge_same_line_boxes`), so stacked list items that
-    overlap by a pixel stay separate; results are sorted in reading order. PUA-only element OCR with 2+ icons is split into one
-    single-icon detection per glyph (via character spans).
+    overlap by a pixel stay separate; ``element`` boxes are not union-merged
+    before OCR so side-by-side icons that touch/overlap by a pixel stay separate
+    (nested elements are already dropped by :func:`merge_nested_element_boxes`).
+    Results are sorted in reading order. PUA-only element OCR with 2+ icons is
+    split into one single-icon detection per glyph (via character spans).
 
     After YOLO, UIA inputs/scrollbars prefer-replace overlapping YOLO boxes of
     the same class. Source order: ``uia_prefetched`` when provided; else one
@@ -1959,7 +1961,9 @@ def _detect_mouse_targets_from_bgr(
             ocr_boxes.append(bbox)
             ocr_class_id_list.append(YOLO_CLASS_TEXT)
     if YOLO_CLASS_ELEMENT in ocr_wanted:
-        for bbox in merge_overlapping_boxes(yolo_element_for_ocr):
+        # Keep side-by-side icons separate; nested/duplicate element boxes are
+        # already dropped by ``merge_nested_element_boxes`` above.
+        for bbox in yolo_element_for_ocr:
             ocr_boxes.append(bbox)
             ocr_class_id_list.append(YOLO_CLASS_ELEMENT)
 

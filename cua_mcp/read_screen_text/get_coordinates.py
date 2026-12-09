@@ -228,13 +228,12 @@ def ocr_regions_from_image_path(
         (element_boxes, YOLO_CLASS_ELEMENT),
     ):
         # Text merges only within a line; stacked list items overlap by a pixel or two
-        # and must not chain into one multi-line box.
-        merge = (
-            merge_same_line_boxes
-            if cls_id == YOLO_CLASS_TEXT
-            else _merge_overlapping_boxes
+        # and must not chain into one multi-line box. Elements stay unmerged so
+        # side-by-side icons that slightly overlap are not fused into one crop.
+        merged_boxes = (
+            merge_same_line_boxes(boxes) if cls_id == YOLO_CLASS_TEXT else list(boxes)
         )
-        merged = _sort_boxes_reading_order(merge(boxes))
+        merged = _sort_boxes_reading_order(merged_boxes)
         for bbox in merged:
             ocr_classed.append((bbox, cls_id))
 

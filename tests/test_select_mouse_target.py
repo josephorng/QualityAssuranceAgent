@@ -11009,3 +11009,39 @@ def test_efp_identity_and_parents_agree_at_helpers() -> None:
         )
         is True
     )
+
+
+def test_detect_mouse_targets_keeps_side_by_side_overlapping_elements_separate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Side-by-side icons overlapping by 1–2px stay separate instead of union-merging before OCR."""
+    import numpy as np
+
+    from cua_mcp import select_mouse_target as smt
+
+    bgr = np.zeros((100, 120, 3), dtype=np.uint8)
+    # Checkbox (15x15 at x=10..25) and adjacent folder (20x20 at x=23..43) overlap by 2px.
+    xyxy = np.array(
+        [
+            [10, 20, 25, 35],
+            [23, 18, 43, 38],
+        ],
+        dtype=np.int32,
+    )
+    scores = np.array([0.9, 0.9], dtype=np.float32)
+    cls_ids = np.array([YOLO_CLASS_ELEMENT, YOLO_CLASS_ELEMENT], dtype=np.int64)
+
+    seen_ocr_boxes: list[tuple[int, int, int, int]] = []
+
+    def fake_recognize(_bgr, boxes, _modes, **_kwargs):
+        seen_ocr_boxes.extend(boxes)
+        return ["" for _ in boxes], 0, len(boxes)
+
+    monkeypatch.setattr(smt, "run_yolo_onnx_end2end", lambda *_a, **_k: (xyxy, scores, cls_ids))
+    monkeypatch.setattr(smt, "_recognize_ocr_boxes", fake_recognize)
+    monkeypatch.setattr(smt, "_retry_empty_unknown_icon_ocr", lambda *_a, **_k: 0)
+
+    smt._detect_mouse_targets_from_bgr(bgr, refine_with_uia=False)
+
+    assert set(seen_ocr_boxes) == {(10, 20, 15, 15), (23, 18, 20, 20)}
+    assert len(seen_ocr_boxes) == 2

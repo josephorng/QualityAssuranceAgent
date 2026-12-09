@@ -8001,6 +8001,90 @@ def test_yolo_subtargets_inside_uia_filters_and_matches() -> None:
     assert matched == [icon_in]
 
 
+def test_soft_efp_miss_for_painted_icon_scrolling_region() -> None:
+    """Unique checkbox under empty live EFP + Scrolling Region soft-continues."""
+    from cua_mcp import select_mouse_target as smt
+
+    icon = _detection_from_bbox(
+        (1080, 419, 25, 26),
+        YOLO_CLASS_ELEMENT,
+        icons=[{"chinese_id": "已勾選方框"}],
+        source="ocr",
+    )
+
+    def _empty_probe(x: int, y: int):
+        return ("", (x, y, 1, 1), "group", "", "")
+
+    monkey_probe = _empty_probe
+    original = smt._probe_efp_leaf_at
+
+    def _patched(x, y, *, point_probe_fn=None):
+        return original(x, y, point_probe_fn=monkey_probe)
+
+    smt._probe_efp_leaf_at = _patched  # type: ignore[method-assign]
+    try:
+        assert smt._soft_efp_miss_for_painted_icon(
+            instruction="（YOLO+OCR）「已勾選方框」圖示",
+            anchor="「已勾選方框」圖示",
+            control_type_token="icon",
+            recorded_efp_name="Scrolling Region",
+            anchor_matches=[icon],
+        )
+        assert not smt._soft_efp_miss_for_painted_icon(
+            instruction="（YOLO+OCR）「已勾選方框」圖示",
+            anchor="「已勾選方框」圖示",
+            control_type_token="icon",
+            recorded_efp_name="確定",
+            anchor_matches=[icon],
+        )
+    finally:
+        smt._probe_efp_leaf_at = original  # type: ignore[method-assign]
+
+
+def test_yolo_subtargets_inside_uia_prefers_exact_hhmm_lookalikes() -> None:
+    """Dense HH:MM rows inside a Data Area hub must collapse to exact twin.
+
+    Regression for uia_replay_repair keeping the list center when fuzzy
+    similarity (≥0.5) matched every time row for anchor 「18:00」.
+    """
+    from cua_mcp.select_mouse_target import _yolo_subtargets_inside_uia
+
+    hub = _detection_from_bbox(
+        (967, 446, 109, 137),
+        YOLO_CLASS_TEXT,
+        text="Data Area",
+        source="uia",
+    )
+    times = [
+        ("15:30", 985, 452),
+        ("16:00", 985, 469),
+        ("16:30", 985, 486),
+        ("17:00", 985, 503),
+        ("17:30", 985, 520),
+        ("18:00", 985, 537),
+        ("18:30", 985, 554),
+        ("19:00", 985, 571),
+    ]
+    detections = [
+        _detection_from_bbox(
+            (cx - 12, cy - 4, 25, 9),
+            YOLO_CLASS_TEXT,
+            text=text,
+            source="ocr",
+        )
+        for text, cx, cy in times
+    ]
+    matched = _yolo_subtargets_inside_uia(
+        hub,
+        detections,
+        "18:00",
+        ocr_class_ids=frozenset({YOLO_CLASS_TEXT}),
+    )
+    assert len(matched) == 1
+    assert matched[0].text == "18:00"
+    assert (matched[0].cx, matched[0].cy) == (985, 537)
+
+
 def _ocr_pending_for_boxes(
     boxes: list[tuple[tuple[int, int, int, int], int]],
     *,

@@ -3803,6 +3803,63 @@ def _efp_gate_required_for_hub(
     return True
 
 
+# Syncfusion/WinForms group hosts that steal chrome-icon clicks when used as
+# recorded EFP Name (see efp_payload_opens_uia_hub / vision_context comments).
+_GENERIC_CONTAINER_EFP_NAMES = frozenset(
+    {
+        "Scrolling Region",
+        "Data Area",
+    }
+)
+
+
+def _hub_is_icon_or_element(
+    *,
+    instruction: str = "",
+    anchor: str = "",
+    control_type_token: str | None = None,
+) -> bool:
+    """True when the click hub is a painted ``圖示`` / ``元素`` glyph."""
+    token = (control_type_token or "").strip().lower()
+    if token in ("icon", "element"):
+        return True
+    for phrase in (anchor, instruction):
+        suffix = _anchor_type_suffix(phrase or "")
+        if suffix in ("圖示", "元素"):
+            return True
+    return False
+
+
+def _soft_efp_miss_for_painted_icon(
+    *,
+    instruction: str = "",
+    anchor: str = "",
+    control_type_token: str | None = None,
+    recorded_efp_name: str | None = None,
+    anchor_matches: list[UiDetection],
+) -> bool:
+    """True when hard EFP should soft-continue for a unique painted icon.
+
+    WinForms/Syncfusion often stamp generic container Names (``Scrolling
+    Region`` / ``Data Area``) under chrome icons that have empty live EFP.
+    A unique YOLO/OCR icon match must not hard-fail on that stale identity.
+    """
+    if not _hub_is_icon_or_element(
+        instruction=instruction,
+        anchor=anchor,
+        control_type_token=control_type_token,
+    ):
+        return False
+    if len(anchor_matches) != 1:
+        return False
+    rn = str(recorded_efp_name or "").strip()
+    if rn not in _GENERIC_CONTAINER_EFP_NAMES:
+        return False
+    det = anchor_matches[0]
+    live_name, live_value, _bbox = _probe_efp_leaf_at(int(det.cx), int(det.cy))
+    return not str(live_name or "").strip() and not str(live_value or "").strip()
+
+
 def _anchor_is_text(anchor: str) -> bool:
     """True when the anchor is an on-object named label (``…文字`` or a UIA type)."""
     suffix = _anchor_type_suffix(anchor)
@@ -6771,7 +6828,14 @@ def _yolo_subtargets_inside_uia(
         if _detection_similarity_to_query(det, query) < threshold:
             continue
         matched.append(det)
-    return matched
+    # Prefer exact label matches when present so dense lookalike grids
+    # (e.g. HH:MM rows inside a Data Area hub) collapse to a unique twin.
+    exact = [
+        det
+        for det in matched
+        if _detection_exact_match_to_query(det, query)
+    ]
+    return exact or matched
 
 
 def _pending_yolo_detections(
@@ -10132,13 +10196,28 @@ async def _find_mouse_point_attempt(
                         offset_dy = 0
                         offset_from_twin_fallback = False
             elif hard_efp:
-                _log_info(
-                    "move_mouse: anchor_efp_miss "
-                    f"pool={len(anchor_matches)} "
-                    f"recorded_name={recorded_efp_name!r} "
-                    f"recorded_value={recorded_efp_value!r}"
+                soft_painted_icon = _soft_efp_miss_for_painted_icon(
+                    instruction=instruction_text,
+                    anchor=match_anchor or anchor,
+                    control_type_token=control_type_token,
+                    recorded_efp_name=recorded_efp_name,
+                    anchor_matches=list(anchor_matches),
                 )
-                return _pack(None)
+                if soft_painted_icon:
+                    _log_info(
+                        "move_mouse: anchor_efp_miss soft_painted_icon "
+                        f"pool={len(anchor_matches)} "
+                        f"recorded_name={recorded_efp_name!r} "
+                        f"recorded_value={recorded_efp_value!r}; continue select"
+                    )
+                else:
+                    _log_info(
+                        "move_mouse: anchor_efp_miss "
+                        f"pool={len(anchor_matches)} "
+                        f"recorded_name={recorded_efp_name!r} "
+                        f"recorded_value={recorded_efp_value!r}"
+                    )
+                    return _pack(None)
             else:
                 _log_info(
                     "move_mouse: anchor_efp_miss soft_input_hub "

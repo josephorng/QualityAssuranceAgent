@@ -8775,7 +8775,7 @@ async def test_uia_hit_with_fallback_unique_element_skips_ocr(
     monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
-        instruction="（YOLO+OCR）將滑鼠移到「展開節點」圖示，並點擊滑鼠一下。",
+        instruction="（YOLO+OCR）將滑鼠移到「資料夾」圖示，並點擊滑鼠一下。",
     )
     with bind_yolo_ocr_fallbacks([fallback]):
         found = await smt.find_mouse_point(
@@ -9905,7 +9905,7 @@ async def test_uia_hit_with_fallback_unique_element_skips_ocr_despite_text_nearb
     monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
-        instruction="（YOLO+OCR）將滑鼠移到「展開節點」圖示，並點擊滑鼠一下。",
+        instruction="（YOLO+OCR）將滑鼠移到「資料夾」圖示，並點擊滑鼠一下。",
         nearby_objects=("「龜速的網域」文字",),
     )
     with bind_yolo_ocr_fallbacks([fallback]):

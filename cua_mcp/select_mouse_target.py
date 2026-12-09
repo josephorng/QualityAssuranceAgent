@@ -5439,8 +5439,91 @@ _TWIN_GLYPH_SUBTARGET_METHODS = frozenset(
     {
         "uia_yolo_subtarget",
         "uia_yolo_subtarget_efp_ocr",
+        "uia_yolo_subtarget_already_in_state",
     }
 )
+
+# Toggle-state icon pairs: always classify in-hub boxes (bypass unique_box_skip_ocr)
+# and cancel follow-up actions (e.g. click) when the exact opposite state is shown.
+_TOGGLE_SUBTARGET_OPPOSITES: dict[str, str] = {
+    "展開節點": "收合節點",
+    "收合節點": "展開節點",
+    "方框、矩形框線": "已勾選方框",
+    "已勾選方框": "方框、矩形框線",
+}
+
+
+def _toggle_subtarget_icon_id(anchor: str) -> str | None:
+    """Return the bare icon ID when ``anchor`` names a toggle-state icon."""
+    raw = (anchor or "").strip()
+    if not raw:
+        return None
+    m = re.search(r"「([^」]+)」", raw)
+    icon_id = (m.group(1) if m else raw).strip()
+    return icon_id if icon_id in _TOGGLE_SUBTARGET_OPPOSITES else None
+
+
+def _toggle_subtarget_opposite_icon_id(anchor: str) -> str | None:
+    """Return the exact opposite icon ID when ``anchor`` names a toggle icon."""
+    icon_id = _toggle_subtarget_icon_id(anchor)
+    return _TOGGLE_SUBTARGET_OPPOSITES.get(icon_id) if icon_id else None
+
+
+def _in_hub_exact_icon_matches(
+    hub: UiDetection,
+    detections: list[UiDetection],
+    icon_id: str,
+    *,
+    ocr_class_ids: frozenset[int] | set[int] | None = None,
+) -> list[UiDetection]:
+    """In-hub vision detections whose icon ``chinese_id`` equals ``icon_id`` exactly.
+
+    Exact ``chinese_id`` equality is used on purpose: the fuzzy label matcher
+    scores ``收合節點`` vs ``展開節點`` near the 0.5 threshold (shared ``節點``),
+    so it cannot tell the two toggle states apart.
+    """
+    target_id = (icon_id or "").strip()
+    if not target_id:
+        return []
+    hub_box = tuple(int(v) for v in hub.bbox)
+    allowed = (
+        frozenset(int(v) for v in ocr_class_ids)
+        if ocr_class_ids is not None
+        else None
+    )
+    matched: list[UiDetection] = []
+    for det in detections:
+        if str(det.source or "").strip() == "uia":
+            continue
+        if allowed is not None and int(det.class_id) not in allowed:
+            continue
+        if not point_in_rect_xywh(det.cx, det.cy, hub_box):
+            continue
+        icons = det.icons or []
+        if any(
+            isinstance(ic, dict)
+            and str(ic.get("chinese_id") or "").strip() == target_id
+            for ic in icons
+        ):
+            matched.append(det)
+    return matched
+
+
+def _in_hub_opposite_toggle_icon(
+    hub: UiDetection,
+    detections: list[UiDetection],
+    opposite_icon_id: str,
+    *,
+    ocr_class_ids: frozenset[int] | set[int] | None = None,
+) -> UiDetection | None:
+    """Unique in-hub exact match for ``opposite_icon_id``, else ``None``."""
+    matched = _in_hub_exact_icon_matches(
+        hub,
+        detections,
+        opposite_icon_id,
+        ocr_class_ids=ocr_class_ids,
+    )
+    return matched[0] if len(matched) == 1 else None
 
 
 def _twin_offsets_from_ocr_fallback(
@@ -7049,9 +7132,11 @@ def _subtarget_should_force_ocr_finish(
     *,
     pending_count: int,
     in_hub_count: int,
+    require_ocr_single_box: bool = False,
 ) -> bool:
-    """True when multi in-hub boxes need OCR but deferred pending is missing."""
-    return int(in_hub_count) >= 2 and int(pending_count) == 0
+    """True when in-hub boxes need OCR but deferred pending is missing."""
+    min_boxes = 1 if require_ocr_single_box else 2
+    return int(in_hub_count) >= min_boxes and int(pending_count) == 0
 
 
 def _subtarget_must_ocr_before_efp_fallback(
@@ -8081,6 +8166,9 @@ async def _find_mouse_point_attempt(
     if not instruction_text:
         raise ValueError("instruction must be non-empty")
     captured_for_fp: list[tuple[int, np.ndarray]] = []
+    # Set by the toggle-state opposite-icon branch; stamped onto every return path.
+    skip_following_actions = False
+    skip_reason: str | None = None
 
     def _pack(
         *args: Any,
@@ -8098,6 +8186,15 @@ async def _find_mouse_point_attempt(
             raise TypeError(
                 f"_pack expected 1 or 3 args, got {len(args)}"
             )
+        if (
+            skip_following_actions
+            and result is not None
+            and len(result) >= 3
+            and isinstance(result[2], dict)
+        ):
+            result[2]["skip_following_actions"] = True
+            if skip_reason:
+                result[2]["skip_reason"] = skip_reason
         return result, _fingerprint_from_captured(captured_for_fp, click_window)
 
     def _note_capture(frames: list[tuple[int, np.ndarray]]) -> None:
@@ -9033,8 +9130,9 @@ async def _find_mouse_point_attempt(
                     if efp_gate_hub is not None
                     else uia_first_chosen
                 )
+                toggle_opposite_id = _toggle_subtarget_opposite_icon_id(fb_anchor)
                 unique_box: UiDetection | None = None
-                if preferred_cls is not None:
+                if preferred_cls is not None and toggle_opposite_id is None:
                     unique_box = _unique_yolo_box_inside_uia(
                         sub_hub,
                         deferred_pendings,
@@ -9115,6 +9213,9 @@ async def _find_mouse_point_attempt(
                             _subtarget_should_force_ocr_finish(
                                 pending_count=0,
                                 in_hub_count=len(in_hub_pool),
+                                require_ocr_single_box=(
+                                    toggle_opposite_id is not None
+                                ),
                             )
                             or _subtarget_must_ocr_before_efp_fallback(
                                 preferred_cls=preferred_cls,
@@ -9194,72 +9295,124 @@ async def _find_mouse_point_attempt(
                             "OCR not finished for preferred twin"
                         )
                         choose_efp_fallback = None
-                    chosen, method = _choose_uia_yolo_subtarget_in_hub(
-                        hub=sub_hub,
-                        labeled_detections=yolo_detections,
-                        anchor=fb_anchor,
-                        preferred_cls=preferred_cls,
-                        efp_fallback=choose_efp_fallback,
-                        ocr_class_ids=fb_plan.ocr_class_ids,
-                    )
-                    uia_yolo_subtarget_chosen = chosen
-                    uia_yolo_subtarget_method = method
-                    if chosen is not None:
-                        twin_containment_hub = uia_first_chosen
-                        adopted = _adopt_twin_glyph_offsets(
-                            method=method,
-                            ocr_fallback=ocr_fallback,
-                        )
-                        if adopted is not None:
-                            offset_dx, offset_dy, offset_from_twin_fallback = (
-                                adopted
-                            )
-                    detections = _sort_detections_reading_order(
-                        [
-                            *uia_dets,
-                            *yolo_detections,
-                            *([chosen] if chosen is not None else []),
-                        ]
-                    )
+                    opposite_toggle_det: UiDetection | None = None
                     if (
-                        chosen is not None
-                        and method == "uia_yolo_subtarget_efp_ocr"
+                        toggle_opposite_id is not None
+                        and ocr_finished_for_subtarget
                     ):
-                        _log_info(
-                            "move_mouse uia_yolo_subtarget_efp_ocr "
-                            f"anchor={fb_anchor!r} "
-                            f"center=[{chosen.cx},{chosen.cy}] "
-                            f"gate={list(sub_hub.bbox)!r} "
-                            f"text={chosen.text!r} "
-                            f"icons={chosen.icons!r}"
+                        toggle_classes = (
+                            frozenset({int(preferred_cls)})
+                            if preferred_cls is not None
+                            else fb_plan.ocr_class_ids
                         )
-                    elif (
-                        chosen is not None
-                        and method == "uia_yolo_subtarget_efp"
-                    ):
-                        _log_info(
-                            "move_mouse uia_yolo_subtarget_efp "
-                            f"center=[{chosen.cx},{chosen.cy}] "
-                            f"gate={list(sub_hub.bbox)!r} "
-                            "ocr_miss fallback "
-                            f"recorded_name={recorded_efp_name!r} "
-                            f"recorded_value={recorded_efp_value!r}"
+                        target_icon_id = _toggle_subtarget_icon_id(fb_anchor)
+                        target_hits = (
+                            _in_hub_exact_icon_matches(
+                                sub_hub,
+                                yolo_detections,
+                                target_icon_id,
+                                ocr_class_ids=toggle_classes,
+                            )
+                            if target_icon_id
+                            else []
                         )
-                    elif chosen is not None:
+                        if not target_hits:
+                            opposite_hits = _in_hub_exact_icon_matches(
+                                sub_hub,
+                                yolo_detections,
+                                toggle_opposite_id,
+                                ocr_class_ids=toggle_classes,
+                            )
+                            if len(opposite_hits) == 1:
+                                opposite_toggle_det = opposite_hits[0]
+                    if opposite_toggle_det is not None:
+                        chosen = opposite_toggle_det
+                        method = "uia_yolo_subtarget_already_in_state"
+                        uia_yolo_subtarget_chosen = chosen
+                        uia_yolo_subtarget_method = method
+                        skip_following_actions = True
+                        skip_reason = f"already_in_state:{toggle_opposite_id}"
+                        twin_containment_hub = uia_first_chosen
+                        detections = _sort_detections_reading_order(
+                            [*uia_dets, *yolo_detections, chosen]
+                        )
                         _log_info(
-                            "move_mouse uia_yolo_subtarget hit "
+                            "move_mouse uia_yolo_subtarget already_in_state "
                             f"anchor={fb_anchor!r} "
+                            f"opposite={toggle_opposite_id!r} "
                             f"center=[{chosen.cx},{chosen.cy}] "
-                            f"text={chosen.text!r} "
-                            f"icons={chosen.icons!r}"
+                            f"gate={list(sub_hub.bbox)!r}; "
+                            "moving mouse and canceling following actions"
                         )
                     else:
-                        _log_info(
-                            "move_mouse uia_yolo_subtarget miss "
-                            f"anchor={fb_anchor!r} "
-                            f"hub={list(sub_hub.bbox)!r}; "
-                            "keeping UIA center"
+                        chosen, method = _choose_uia_yolo_subtarget_in_hub(
+                            hub=sub_hub,
+                            labeled_detections=yolo_detections,
+                            anchor=fb_anchor,
+                            preferred_cls=preferred_cls,
+                            efp_fallback=choose_efp_fallback,
+                            ocr_class_ids=fb_plan.ocr_class_ids,
                         )
+                        uia_yolo_subtarget_chosen = chosen
+                        uia_yolo_subtarget_method = method
+                        if chosen is not None:
+                            twin_containment_hub = uia_first_chosen
+                            adopted = _adopt_twin_glyph_offsets(
+                                method=method,
+                                ocr_fallback=ocr_fallback,
+                            )
+                            if adopted is not None:
+                                (
+                                    offset_dx,
+                                    offset_dy,
+                                    offset_from_twin_fallback,
+                                ) = adopted
+                        detections = _sort_detections_reading_order(
+                            [
+                                *uia_dets,
+                                *yolo_detections,
+                                *([chosen] if chosen is not None else []),
+                            ]
+                        )
+                        if (
+                            chosen is not None
+                            and method == "uia_yolo_subtarget_efp_ocr"
+                        ):
+                            _log_info(
+                                "move_mouse uia_yolo_subtarget_efp_ocr "
+                                f"anchor={fb_anchor!r} "
+                                f"center=[{chosen.cx},{chosen.cy}] "
+                                f"gate={list(sub_hub.bbox)!r} "
+                                f"text={chosen.text!r} "
+                                f"icons={chosen.icons!r}"
+                            )
+                        elif (
+                            chosen is not None
+                            and method == "uia_yolo_subtarget_efp"
+                        ):
+                            _log_info(
+                                "move_mouse uia_yolo_subtarget_efp "
+                                f"center=[{chosen.cx},{chosen.cy}] "
+                                f"gate={list(sub_hub.bbox)!r} "
+                                "ocr_miss fallback "
+                                f"recorded_name={recorded_efp_name!r} "
+                                f"recorded_value={recorded_efp_value!r}"
+                            )
+                        elif chosen is not None:
+                            _log_info(
+                                "move_mouse uia_yolo_subtarget hit "
+                                f"anchor={fb_anchor!r} "
+                                f"center=[{chosen.cx},{chosen.cy}] "
+                                f"text={chosen.text!r} "
+                                f"icons={chosen.icons!r}"
+                            )
+                        else:
+                            _log_info(
+                                "move_mouse uia_yolo_subtarget miss "
+                                f"anchor={fb_anchor!r} "
+                                f"hub={list(sub_hub.bbox)!r}; "
+                                "keeping UIA center"
+                            )
 
     if uia_first_chosen is None:
         # Defer leftover OCR only when a UIA soft-select might skip it.

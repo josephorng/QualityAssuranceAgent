@@ -1373,6 +1373,16 @@ class BrainModule:
         message = result.message or ""
         return RECORDED_ANCHOR_MISS_MESSAGE in message
 
+    @staticmethod
+    def _should_skip_following_actions(
+        result: ExecutionResult,
+    ) -> tuple[bool, str]:
+        args = result.args if isinstance(result.args, dict) else None
+        if not args or not bool(args.get("skip_following_actions")):
+            return False, ""
+        reason = str(args.get("skip_reason") or "").strip()
+        return True, reason
+
     def _consume_hold_step_retry(self) -> ScriptStepVerifyResult | None:
         """Take a move_mouse replay failure that should pause and retry this step."""
         reason = getattr(self, "_hold_step_retry_reason", None)
@@ -1596,6 +1606,17 @@ class BrainModule:
                             if self._is_recorded_anchor_miss(result):
                                 return "anchor_miss"
                             return "fallback"
+                        skip_rest, skip_reason = (
+                            self._should_skip_following_actions(result)
+                        )
+                        if skip_rest:
+                            self._step_skipped_following_actions = True
+                            self.manager.log_info(
+                                "Cache replay: canceling remaining tool call(s) "
+                                f"after {result.action} "
+                                f"({skip_reason or 'already_in_state'})"
+                            )
+                            break
 
             self._save_step_messages(messages)
             return "ok"
@@ -1610,6 +1631,7 @@ class BrainModule:
             raise RuntimeError("BrainModule requires eye=EyeModule(...) to capture screenshots for the decide loop")
 
         self._hold_step_retry_reason = None
+        self._step_skipped_following_actions = False
         goal = self._current_goal()
         first_prompt = get_prompt("brain_decide_action").format(task=goal)
         second_prompt = get_prompt("brain_decide_action_2").format(task=goal)
@@ -2612,6 +2634,7 @@ class BrainModule:
 
             self._replay_press_point_window = None
             self._step_close_windows_ok = False
+            self._step_skipped_following_actions = False
             skip_verification = skip_verification_enabled()
             window_verify_full = (
                 {} if skip_verification else self._current_window_verify()
@@ -2646,7 +2669,9 @@ class BrainModule:
                 # Window verify polls continuously when present (floors only).
                 # Otherwise sleep a fixed short gap before finished_at is stamped.
                 run_window_verify = (
-                    step_succeeded and window_verify_has_assertions(window_verify)
+                    step_succeeded
+                    and not getattr(self, "_step_skipped_following_actions", False)
+                    and window_verify_has_assertions(window_verify)
                 )
                 window_poll_settle = (
                     self._window_verify_poll_settle(None, window_verify)

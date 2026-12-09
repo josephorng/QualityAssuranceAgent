@@ -2269,6 +2269,55 @@ def parent_signatures_agree(recorded: Any, live: Any) -> bool:
     return False
 
 
+_PARENTS_NO_MISMATCH_CONTROL_TYPES: frozenset[str] = frozenset(
+    {"tree_item", "list_item", "data_item", "tab_item", "menu_item"}
+)
+
+
+def _is_strong_deeper_anchor_pair(
+    rec: dict[str, Any], liv: dict[str, Any]
+) -> bool:
+    """True when ``rec`` and ``liv`` form a strong non-Desktop ancestor anchor."""
+    if is_uia_desktop_root_parent(rec) or is_uia_desktop_root_parent(liv):
+        return False
+    rec_type = str(rec.get("control_type") or "").strip().lower()
+    live_type = str(liv.get("control_type") or "").strip().lower()
+    rec_aid = str(rec.get("automation_id") or "").strip()
+    live_aid = str(liv.get("automation_id") or "").strip()
+    if (
+        rec_type
+        and live_type
+        and rec_type == live_type
+        and rec_aid
+        and live_aid
+        and rec_aid.casefold() == live_aid.casefold()
+    ):
+        return True
+    if parent_signature_usable(rec) and parent_signatures_agree(rec, liv):
+        rec_name = canonicalize_uia_shell_status_label(
+            str(rec.get("name") or "")
+        )
+        live_name = canonicalize_uia_shell_status_label(
+            str(liv.get("name") or "")
+        )
+        if rec_name and live_name:
+            return True
+    return False
+
+
+def _can_tolerate_parent_mismatch(
+    rec: dict[str, Any], liv: dict[str, Any]
+) -> bool:
+    """True when a single volatile wrapper node may be tolerated on type match."""
+    rec_type = str(rec.get("control_type") or "").strip().lower()
+    live_type = str(liv.get("control_type") or "").strip().lower()
+    if not rec_type or rec_type != live_type:
+        return False
+    if rec_type in _PARENTS_NO_MISMATCH_CONTROL_TYPES:
+        return False
+    return True
+
+
 def parents_chains_agree(recorded: Any, live: Any) -> bool:
     """True when the live ancestor chain is a prefix of the recorded chain.
 
@@ -2278,6 +2327,13 @@ def parents_chains_agree(recorded: Any, live: Any) -> bool:
     recorded. Empty recorded chain never vetoes. A live node that is present
     and does not soft-agree still rejects; the walk does not skip ahead to a
     later recorded ancestor.
+
+    At most one usable ancestor mismatch is tolerated when both nodes share the
+    same non-empty non-item ``control_type`` (e.g. a localized/dynamic-id
+    ``hyperlink`` wrapper) AND the remaining lockstep tail agrees with zero
+    further mismatches and contains at least one strong deeper anchor (e.g. a
+    named non-Desktop ancestor or a matching ``control_type`` + ``automation_id``
+    node).
 
     When a non-empty live chain runs out after agreeing in order, the missing
     recorded tail is not a veto. ControlView climbs often stop early and omit
@@ -2291,17 +2347,25 @@ def parents_chains_agree(recorded: Any, live: Any) -> bool:
     if not rec_chain:
         return True
     live_i = 0
+    tolerated_mismatch = False
+    strong_anchor_after_mismatch = False
     for rec_i, rec in enumerate(rec_chain):
         if not parent_signature_usable(rec):
             # Skip weak recorded chrome; also skip a matching weak live peer.
             if live_i < len(liv_chain) and not parent_signature_usable(
                 liv_chain[live_i]
             ):
+                if tolerated_mismatch and _is_strong_deeper_anchor_pair(
+                    rec, liv_chain[live_i]
+                ):
+                    strong_anchor_after_mismatch = True
                 live_i += 1
             continue
         if live_i >= len(liv_chain):
             # Non-empty live prefix: every returned node already agreed.
             if liv_chain:
+                if tolerated_mismatch:
+                    return strong_anchor_after_mismatch
                 return True
             # Empty climb: accept only a Desktop/shell-root tail.
             for rest in rec_chain[rec_i:]:
@@ -2310,9 +2374,20 @@ def parents_chains_agree(recorded: Any, live: Any) -> bool:
                 if not is_uia_desktop_root_parent(rest):
                     return False
             return True
-        if not parent_signatures_agree(rec, liv_chain[live_i]):
-            return False
+        liv = liv_chain[live_i]
+        if not parent_signatures_agree(rec, liv):
+            if tolerated_mismatch or not _can_tolerate_parent_mismatch(
+                rec, liv
+            ):
+                return False
+            tolerated_mismatch = True
+            live_i += 1
+            continue
+        if tolerated_mismatch and _is_strong_deeper_anchor_pair(rec, liv):
+            strong_anchor_after_mismatch = True
         live_i += 1
+    if tolerated_mismatch:
+        return strong_anchor_after_mismatch
     return True
 
 
@@ -2379,6 +2454,9 @@ def _parents_chain_at_point_impl(x: int, y: int) -> list[dict[str, str]]:
         element = _element_from_point(automation, int(x), int(y))
         if not element:
             return []
+        element = _promote_weak_efp_leaf_element_if_needed(
+            automation, element, int(x), int(y)
+        )
         return _element_parents_chain(automation, element)
     except Exception:
         return []
@@ -2445,6 +2523,9 @@ def _efp_leaf_meta_at_point_impl(x: int, y: int) -> dict[str, str]:
         element = _element_from_point(automation, int(x), int(y))
         if not element:
             return {}
+        element = _promote_weak_efp_leaf_element_if_needed(
+            automation, element, int(x), int(y)
+        )
         out: dict[str, str] = {}
         control_type = control_type_token_from_id(_element_control_type(element))
         if control_type:

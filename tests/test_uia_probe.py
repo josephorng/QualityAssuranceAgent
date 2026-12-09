@@ -2794,3 +2794,166 @@ def test_enumerate_ocr_clip_field_screen_xyxy_marshals_impl(monkeypatch) -> None
     monkeypatch.setattr("src.recorder.uia_thread.uia_call", fake_uia_call)
     assert enumerate_ocr_clip_field_screen_xyxy(99) == expected
     assert len(calls) == 1
+
+
+def test_parents_chains_agree_single_mismatch_with_strong_deeper_anchor() -> None:
+    from src.recorder.uia_probe import parents_chains_agree
+
+    recorded_search = [
+        {
+            "control_type": "hyperlink",
+            "name": "Top apps",
+            "automation_id": "LocalTopApps56dfd24d807868",
+        },
+        {"control_type": "pane", "automation_id": "root"},
+        {"control_type": "group"},
+        {
+            "control_type": "document",
+            "name": "搜尋",
+            "automation_id": "RootWebArea",
+        },
+        {"control_type": "pane"},
+    ]
+    live_search = [
+        {
+            "control_type": "hyperlink",
+            "name": "熱門應用程式",
+            "automation_id": "LocalTopAppsddfe65f49eaf28",
+        },
+        {"control_type": "pane", "automation_id": "root"},
+        {"control_type": "group"},
+        {
+            "control_type": "document",
+            "name": "搜尋",
+            "automation_id": "RootWebArea",
+        },
+        {"control_type": "pane"},
+    ]
+    # Exact Step 16 SearchHost case: localized + dynamic-id hyperlink wrapper
+    # backed by pane(root) + document("搜尋", RootWebArea).
+    assert parents_chains_agree(recorded_search, live_search)
+
+    # Backed by matching automation_id + control_type alone when live stops early.
+    assert parents_chains_agree(recorded_search, live_search[:2])
+
+    # Mismatched control_type on the volatile wrapper must still reject.
+    live_wrong_ct = [
+        {
+            "control_type": "button",
+            "name": "熱門應用程式",
+            "automation_id": "LocalTopAppsddfe65f49eaf28",
+        },
+        *live_search[1:],
+    ]
+    assert not parents_chains_agree(recorded_search, live_wrong_ct)
+
+    # Item-level discriminators (tree_item, list_item, ...) must never tolerate
+    # a mismatch even with a strong deeper anchor.
+    assert not parents_chains_agree(
+        [
+            {"control_type": "list_item", "name": "Row 1"},
+            {"control_type": "window", "name": "Main Window"},
+        ],
+        [
+            {"control_type": "list_item", "name": "Row 2"},
+            {"control_type": "window", "name": "Main Window"},
+        ],
+    )
+
+    # Single-node chain or Desktop-root-only tail has no strong deeper anchor.
+    assert not parents_chains_agree(
+        [{"control_type": "hyperlink", "name": "Top apps"}],
+        [{"control_type": "hyperlink", "name": "熱門應用程式"}],
+    )
+    assert not parents_chains_agree(
+        [
+            {"control_type": "hyperlink", "name": "Top apps"},
+            {"control_type": "pane", "name": "桌面 1"},
+        ],
+        [
+            {"control_type": "hyperlink", "name": "熱門應用程式"},
+            {"control_type": "pane", "name": "桌面 1"},
+        ],
+    )
+
+    # Two mismatched ancestors must reject.
+    live_two_mismatches = [
+        live_search[0],
+        {"control_type": "pane", "automation_id": "root"},
+        {"control_type": "group"},
+        {
+            "control_type": "document",
+            "name": "Other Page",
+            "automation_id": "RootWebArea",
+        },
+    ]
+    assert not parents_chains_agree(recorded_search, live_two_mismatches)
+
+
+def test_parents_chain_and_leaf_meta_at_point_promote_weak_efp_host(
+    monkeypatch,
+) -> None:
+    import ctypes
+    from src.recorder import uia_probe as uia_mod
+
+    class _FakeOle32:
+        def CoInitializeEx(self, _reserved, _coinit):
+            return uia_mod._S_FALSE
+
+        def CoCreateInstance(self, _clsid, _outer, _ctx, _iid, out_ptr):
+            out_ptr._obj.value = 111
+            return uia_mod._S_OK
+
+    monkeypatch.setattr(uia_mod, "os", type("O", (), {"name": "nt"})())
+    monkeypatch.setattr(
+        uia_mod.ctypes,
+        "windll",
+        type("W", (), {"ole32": _FakeOle32()})(),
+        raising=False,
+    )
+    monkeypatch.setattr(uia_mod, "_guid_from_string", lambda _s: ctypes.c_int(0))
+    monkeypatch.setattr(uia_mod, "_com_release", lambda _ptr: None)
+
+    raw_host = ctypes.c_void_p(222)
+    promoted_leaf = ctypes.c_void_p(333)
+    promote_calls: list[tuple[int, int, int]] = []
+
+    monkeypatch.setattr(
+        uia_mod,
+        "_element_from_point",
+        lambda _auto, x, y: raw_host,
+    )
+
+    def fake_promote(_auto, el, x, y):
+        promote_calls.append((int(el.value), int(x), int(y)))
+        return promoted_leaf
+
+    monkeypatch.setattr(
+        uia_mod, "_promote_weak_efp_leaf_element_if_needed", fake_promote
+    )
+
+    seen_chain_el: list[int] = []
+
+    def fake_parents_chain(_auto, el):
+        seen_chain_el.append(int(el.value))
+        return [{"control_type": "hyperlink", "name": "熱門應用程式"}]
+
+    monkeypatch.setattr(uia_mod, "_element_parents_chain", fake_parents_chain)
+    monkeypatch.setattr(
+        uia_mod,
+        "_element_control_type",
+        lambda el: 50005 if int(el.value) == 333 else 50033,
+    )
+    monkeypatch.setattr(
+        uia_mod,
+        "_element_toggle_state",
+        lambda el: "on" if int(el.value) == 333 else None,
+    )
+
+    chain = uia_mod._parents_chain_at_point_impl(940, 629)
+    meta = uia_mod._efp_leaf_meta_at_point_impl(940, 629)
+
+    assert chain == [{"control_type": "hyperlink", "name": "熱門應用程式"}]
+    assert seen_chain_el == [333]
+    assert meta == {"control_type": "hyperlink", "toggle_state": "on"}
+    assert promote_calls == [(222, 940, 629), (222, 940, 629)]

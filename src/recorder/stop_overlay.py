@@ -1513,6 +1513,8 @@ class ReplayMonitorFrameOverlay:
         self._badges: list[dict[str, Any]] = []
         self._step_text = _REPLAY_FRAME_BADGE_TEXT
         self._path_text = ""
+        self._efp_target_text = ""
+        self._yolo_ocr_target_text = ""
         self._phase_text = ""
         self._elapsed_text = ""
         mons = resolve_replay_frame_monitors(monitor_indices)
@@ -1593,11 +1595,13 @@ class ReplayMonitorFrameOverlay:
         ox, oy = replay_frame_badge_origin(mon)
         title_label: ctk.CTkLabel | None = None
         path_label: ctk.CTkLabel | None = None
+        efp_target_label: ctk.CTkLabel | None = None
+        yolo_ocr_target_label: ctk.CTkLabel | None = None
         phase_label: ctk.CTkLabel | None = None
         elapsed_label: ctk.CTkLabel | None = None
 
         def _content(win: Any) -> None:
-            nonlocal title_label, path_label, phase_label, elapsed_label
+            nonlocal title_label, path_label, efp_target_label, yolo_ocr_target_label, phase_label, elapsed_label
             frame = ctk.CTkFrame(
                 win,
                 corner_radius=6,
@@ -1618,6 +1622,22 @@ class ReplayMonitorFrameOverlay:
                 frame,
                 text="",
                 font=ctk.CTkFont(size=11, weight="bold"),
+                text_color=(_REPLAY_FRAME_BADGE_FG, _REPLAY_FRAME_BADGE_FG),
+                anchor="w",
+                justify="left",
+            )
+            efp_target_label = ctk.CTkLabel(
+                frame,
+                text="",
+                font=ctk.CTkFont(size=11),
+                text_color=(_REPLAY_FRAME_BADGE_FG, _REPLAY_FRAME_BADGE_FG),
+                anchor="w",
+                justify="left",
+            )
+            yolo_ocr_target_label = ctk.CTkLabel(
+                frame,
+                text="",
+                font=ctk.CTkFont(size=11),
                 text_color=(_REPLAY_FRAME_BADGE_FG, _REPLAY_FRAME_BADGE_FG),
                 anchor="w",
                 justify="left",
@@ -1656,6 +1676,8 @@ class ReplayMonitorFrameOverlay:
                 "mon": dict(mon),
                 "title": title_label,
                 "path": path_label,
+                "efp_target": efp_target_label,
+                "yolo_ocr_target": yolo_ocr_target_label,
                 "phase": phase_label,
                 "elapsed": elapsed_label,
             }
@@ -1722,10 +1744,12 @@ class ReplayMonitorFrameOverlay:
         *,
         step_text: str | None = None,
         path_text: str | None = None,
+        efp_target: str | None = None,
+        yolo_ocr_target: str | None = None,
         phase: str | None = None,
         elapsed_text: str | None = None,
     ) -> None:
-        """Update every monitor badge with step title, path, coarse phase, and elapsed."""
+        """Update every monitor badge with step title, path, targets, coarse phase, and elapsed."""
         if self._destroyed:
             return
         if step_text is not None:
@@ -1733,14 +1757,24 @@ class ReplayMonitorFrameOverlay:
             self._step_text = cleaned
         if path_text is not None:
             self._path_text = str(path_text).strip()
+        if efp_target is not None:
+            self._efp_target_text = str(efp_target).strip()
+        if yolo_ocr_target is not None:
+            self._yolo_ocr_target_text = str(yolo_ocr_target).strip()
         if phase is not None:
             self._phase_text = str(phase).strip()
         if elapsed_text is not None:
             self._elapsed_text = str(elapsed_text).strip()
         display_path = self._display_path_text()
+        efp_text = getattr(self, "_efp_target_text", "")
+        yolo_text = getattr(self, "_yolo_ocr_target_text", "")
+        efp_row = f"EFP: {efp_text}" if efp_text else ""
+        yolo_row = f"YOLO+OCR: {yolo_text}" if yolo_text else ""
         for badge in list(self._badges):
             title = badge.get("title")
             path_label = badge.get("path")
+            efp_label = badge.get("efp_target")
+            yolo_label = badge.get("yolo_ocr_target")
             phase_label = badge.get("phase")
             elapsed_label = badge.get("elapsed")
             try:
@@ -1750,23 +1784,27 @@ class ReplayMonitorFrameOverlay:
                 pass
             # Always keep the UIA / YOLO+OCR row while a step is active.
             self._pack_optional_label(path_label, text=display_path, after=title)
-            after_for_phase = path_label if display_path else title
+            prev_widget: Any = path_label if display_path else title
+            if efp_label is not None:
+                self._pack_optional_label(efp_label, text=efp_row, after=prev_widget)
+                if efp_row:
+                    prev_widget = efp_label
+            if yolo_label is not None:
+                self._pack_optional_label(yolo_label, text=yolo_row, after=prev_widget)
+                if yolo_row:
+                    prev_widget = yolo_label
             self._pack_optional_label(
-                phase_label, text=self._phase_text, after=after_for_phase
+                phase_label, text=self._phase_text, after=prev_widget
             )
             if self._phase_text:
-                after_for_elapsed = phase_label
-            elif display_path:
-                after_for_elapsed = path_label
-            else:
-                after_for_elapsed = title
+                prev_widget = phase_label
             self._pack_optional_label(
                 elapsed_label,
                 text=self._elapsed_text,
-                after=after_for_elapsed,
+                after=prev_widget,
             )
             self._resize_badge(badge)
-        if display_path or self._phase_text or self._elapsed_text:
+        if display_path or efp_row or yolo_row or self._phase_text or self._elapsed_text:
             self._harden_all()
 
     def clear_progress(self) -> None:
@@ -1774,6 +1812,8 @@ class ReplayMonitorFrameOverlay:
         self.set_progress(
             step_text=_REPLAY_FRAME_BADGE_TEXT,
             path_text="",
+            efp_target="",
+            yolo_ocr_target="",
             phase="",
             elapsed_text="",
         )

@@ -390,6 +390,8 @@ def test_replay_monitor_frame_overlay_set_progress_updates_labels() -> None:
     win = _FakeWin()
     title = _Label()
     path = _Label()
+    efp_target = _Label()
+    yolo_ocr_target = _Label()
     phase = _Label()
     elapsed = _Label()
     overlay._windows = [win]
@@ -399,12 +401,16 @@ def test_replay_monitor_frame_overlay_set_progress_updates_labels() -> None:
             "mon": {"left": 100, "top": 50, "width": 200, "height": 100},
             "title": title,
             "path": path,
+            "efp_target": efp_target,
+            "yolo_ocr_target": yolo_ocr_target,
             "phase": phase,
             "elapsed": elapsed,
         }
     ]
     overlay._step_text = "重播中"
     overlay._path_text = ""
+    overlay._efp_target_text = ""
+    overlay._yolo_ocr_target_text = ""
     overlay._phase_text = ""
     overlay._elapsed_text = ""
     overlay._harden_all = lambda: None  # type: ignore[method-assign]
@@ -412,6 +418,8 @@ def test_replay_monitor_frame_overlay_set_progress_updates_labels() -> None:
     overlay.set_progress(
         step_text="重播中 · 步驟 4/12",
         path_text="UIA",
+        efp_target="資產回報設定",
+        yolo_ocr_target="資產回報",
         phase="選取 · FindAll",
         elapsed_text="00:07",
     )
@@ -419,9 +427,15 @@ def test_replay_monitor_frame_overlay_set_progress_updates_labels() -> None:
     assert path.text == "UIA"
     assert path.mapped is True
     assert path.after_widget is title
+    assert efp_target.text == "EFP: 資產回報設定"
+    assert efp_target.mapped is True
+    assert efp_target.after_widget is path
+    assert yolo_ocr_target.text == "YOLO+OCR: 資產回報"
+    assert yolo_ocr_target.mapped is True
+    assert yolo_ocr_target.after_widget is efp_target
     assert phase.text == "選取 · FindAll"
     assert phase.mapped is True
-    assert phase.after_widget is path
+    assert phase.after_widget is yolo_ocr_target
     assert elapsed.text == "00:07"
     assert elapsed.mapped is True
     assert elapsed.after_widget is phase

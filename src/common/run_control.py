@@ -43,6 +43,11 @@ _step_progress_callback: _StepProgressCallback | None = None
 _StepVisionPathCallback = Callable[[str], None]
 _step_vision_path: str = ""
 _step_vision_path_callback: _StepVisionPathCallback | None = None
+# Live primary targets (EFP, YOLO+OCR) for the amber badge.
+_StepTargetsCallback = Callable[[str, str], None]
+_step_efp_target: str = ""
+_step_yolo_ocr_target: str = ""
+_step_targets_callback: _StepTargetsCallback | None = None
 _active_step_lock = threading.Lock()
 
 # Recording replay script on disk may have changed (hub edits). Cleared when brain reloads.
@@ -145,6 +150,7 @@ def clear_active_step() -> None:
     global _pause_at_step, _pause_at_step_callback
     global _step_progress_phase, _step_progress_callback
     global _step_vision_path, _step_vision_path_callback
+    global _step_efp_target, _step_yolo_ocr_target, _step_targets_callback
     with _active_step_lock:
         _active_step_index = None
         _active_step_instruction = None
@@ -160,6 +166,9 @@ def clear_active_step() -> None:
         _step_progress_callback = None
         _step_vision_path = ""
         _step_vision_path_callback = None
+        _step_efp_target = ""
+        _step_yolo_ocr_target = ""
+        _step_targets_callback = None
 
 
 def set_step_progress_callback(callback: _StepProgressCallback | None) -> None:
@@ -218,6 +227,32 @@ def step_vision_path() -> str:
         return _step_vision_path
 
 
+def set_step_targets_callback(callback: _StepTargetsCallback | None) -> None:
+    """Register or clear the live primary-targets callback for the replay badge."""
+    global _step_targets_callback
+    with _active_step_lock:
+        _step_targets_callback = callback
+
+
+def notify_step_targets(efp_target: str, yolo_ocr_target: str) -> None:
+    """Publish EFP and YOLO+OCR primary target labels for the amber badge."""
+    global _step_efp_target, _step_yolo_ocr_target
+    efp_cleaned = str(efp_target or "").strip()
+    yolo_cleaned = str(yolo_ocr_target or "").strip()
+    with _active_step_lock:
+        _step_efp_target = efp_cleaned
+        _step_yolo_ocr_target = yolo_cleaned
+        callback = _step_targets_callback
+    if callback is not None:
+        callback(efp_cleaned, yolo_cleaned)
+
+
+def step_targets() -> tuple[str, str]:
+    """Return ``(efp_target, yolo_ocr_target)`` for the in-progress step."""
+    with _active_step_lock:
+        return _step_efp_target, _step_yolo_ocr_target
+
+
 def notify_active_step(
     step_index: int | None,
     *,
@@ -227,12 +262,15 @@ def notify_active_step(
     """Publish the script step the agent is currently running."""
     global _active_step_index, _active_step_instruction, _active_step_event_index
     global _step_progress_phase, _step_vision_path
+    global _step_efp_target, _step_yolo_ocr_target
     with _active_step_lock:
         _active_step_index = step_index
         _active_step_instruction = instruction
         _active_step_event_index = event_index if isinstance(event_index, int) else None
-        # New / cleared step: drop previous path so the badge does not linger.
+        # New / cleared step: drop previous path & targets so the badge does not linger.
         _step_vision_path = ""
+        _step_efp_target = ""
+        _step_yolo_ocr_target = ""
         if step_index is None:
             _step_progress_phase = ""
         callback = _active_step_callback

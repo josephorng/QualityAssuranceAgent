@@ -44,9 +44,11 @@ from src.common.run_control import (
     set_pause_at_step,
     set_pause_at_step_callback,
     set_step_progress_callback,
+    set_step_targets_callback,
     set_step_vision_path_callback,
     step_is_busy,
     step_progress_phase,
+    step_targets,
     step_vision_path,
     take_pending_step_jump,
     reset_run_control,
@@ -434,6 +436,8 @@ class MainHub(ctk.CTk):
         self._replay_progress_phase = ""
         self._replay_progress_phase_before_pause = ""
         self._replay_progress_path = ""
+        self._replay_progress_efp_target = ""
+        self._replay_progress_yolo_ocr_target = ""
         self._replay_elapsed_base_s = 0.0
         self._replay_elapsed_segment_started_at: float | None = None
         self._replay_elapsed_after_id: str | None = None
@@ -3453,6 +3457,8 @@ class MainHub(ctk.CTk):
         frames.set_progress(
             step_text=self._replay_badge_step_text(),
             path_text=path,
+            efp_target=self._replay_progress_efp_target,
+            yolo_ocr_target=self._replay_progress_yolo_ocr_target,
             phase=phase,
             elapsed_text=elapsed_text,
         )
@@ -3470,6 +3476,8 @@ class MainHub(ctk.CTk):
         self._replay_progress_phase = ""
         self._replay_progress_phase_before_pause = ""
         self._replay_progress_path = ""
+        self._replay_progress_efp_target = ""
+        self._replay_progress_yolo_ocr_target = ""
         self._replay_progress_step_index = None
         if clear_badge:
             frames = self._replay_monitor_frames
@@ -3497,6 +3505,8 @@ class MainHub(ctk.CTk):
         self._replay_elapsed_base_s = 0.0
         self._replay_elapsed_segment_started_at = None if is_paused() else time.monotonic()
         self._replay_progress_path = ""
+        self._replay_progress_efp_target = ""
+        self._replay_progress_yolo_ocr_target = ""
         cleaned = str(phase or "").strip()
         if is_paused():
             self._replay_progress_phase_before_pause = cleaned or "執行中"
@@ -3559,6 +3569,27 @@ class MainHub(ctk.CTk):
 
         def apply() -> None:
             self._set_replay_progress_path(path)
+
+        try:
+            self.after(0, apply)
+        except Exception:
+            return
+
+    def _set_replay_progress_targets(
+        self, efp_target: str, yolo_ocr_target: str
+    ) -> None:
+        self._replay_progress_efp_target = str(efp_target or "").strip()
+        self._replay_progress_yolo_ocr_target = str(yolo_ocr_target or "").strip()
+        self._refresh_replay_monitor_progress()
+        self._schedule_replay_elapsed_tick()
+
+    def _on_step_targets_from_worker(
+        self, efp_target: str, yolo_ocr_target: str
+    ) -> None:
+        """Update the「重播中」badge EFP & YOLO+OCR targets from a worker/tool thread."""
+
+        def apply() -> None:
+            self._set_replay_progress_targets(efp_target, yolo_ocr_target)
 
         try:
             self.after(0, apply)
@@ -3632,15 +3663,22 @@ class MainHub(ctk.CTk):
         )
         set_step_progress_callback(self._on_step_progress_from_worker)
         set_step_vision_path_callback(self._on_step_vision_path_from_worker)
+        set_step_targets_callback(self._on_step_targets_from_worker)
         existing_phase = step_progress_phase()
         existing_path = step_vision_path()
+        existing_efp, existing_yolo = step_targets()
         if existing_path:
             self._replay_progress_path = existing_path
+        if existing_efp or existing_yolo:
+            self._replay_progress_efp_target = existing_efp
+            self._replay_progress_yolo_ocr_target = existing_yolo
         active = active_step_index()
         if active is not None:
             self._on_replay_active_step_progress(active, phase=existing_phase)
             if existing_path:
                 self._set_replay_progress_path(existing_path)
+            if existing_efp or existing_yolo:
+                self._set_replay_progress_targets(existing_efp, existing_yolo)
 
     def _destroy_replay_monitor_frames(self) -> None:
         self._stop_replay_elapsed_timer(clear_badge=False)
@@ -3652,6 +3690,7 @@ class MainHub(ctk.CTk):
     def _destroy_replay_overlay(self) -> None:
         set_step_progress_callback(None)
         set_step_vision_path_callback(None)
+        set_step_targets_callback(None)
         self._destroy_replay_monitor_frames()
         self._cancel_retry_countdown()
         self._cancel_replay_rerecord()
@@ -5104,6 +5143,7 @@ class MainHub(ctk.CTk):
         set_pause_at_step_callback(self._on_paused_at_step_from_worker)
         set_step_progress_callback(self._on_step_progress_from_worker)
         set_step_vision_path_callback(self._on_step_vision_path_from_worker)
+        set_step_targets_callback(self._on_step_targets_from_worker)
         self._track_script_step_status = args.run_mode in ("script", "runtime")
         set_step_status_callback(self._on_step_status_from_worker)
         self._set_run_button_running()

@@ -74,7 +74,11 @@ from cua_mcp.select_ui_element import (
     _sort_detections_reading_order,
 )
 from src.common.io_utils import imread_bgr, imwrite_bgr, write_json
-from src.common.run_control import notify_step_progress, notify_step_vision_path
+from src.common.run_control import (
+    notify_step_progress,
+    notify_step_targets,
+    notify_step_vision_path,
+)
 from src.common.nearby_side import (
     NearbyHint,
     anchor_satisfies_side,
@@ -767,6 +771,66 @@ def _notify_replay_vision_path(vision_path: str | None) -> None:
         return
     try:
         notify_step_vision_path(label)
+    except Exception:
+        pass
+
+
+def _truncate_overlay_target(text: str, *, max_len: int = 36) -> str:
+    cleaned = " ".join(str(text or "").split()).strip()
+    if len(cleaned) <= max_len:
+        return cleaned
+    return cleaned[: max_len - 1].rstrip() + "…"
+
+
+def _replay_primary_targets_for_overlay(
+    *,
+    parsed_anchor: str,
+    anchor_text: str | None = None,
+    recorded_efp_name: str | None = None,
+    recorded_efp_value: str | None = None,
+    ocr_fallback: Any | None = None,
+) -> tuple[str, str]:
+    """Return ``(efp_target, yolo_ocr_target)`` labels for the amber replay badge.
+
+    ``parsed_anchor`` is the anchor already produced by the locator's own
+    instruction parse, so this does not re-parse the instruction.
+    """
+    efp_raw = str(recorded_efp_name or "").strip() or str(recorded_efp_value or "").strip()
+    efp_target = _truncate_overlay_target(efp_raw)
+
+    yolo_raw = ""
+    if ocr_fallback is not None:
+        fb_inst = str(getattr(ocr_fallback, "instruction", "") or "").strip()
+        if fb_inst:
+            try:
+                fb_anchor = parse_mouse_target_instruction(fb_inst)[0]
+            except Exception:
+                fb_anchor = ""
+            yolo_raw = str(fb_anchor or "").strip() or fb_inst
+    if not yolo_raw:
+        yolo_raw = str(anchor_text or "").strip() or str(parsed_anchor or "").strip()
+    yolo_target = _truncate_overlay_target(yolo_raw)
+    return efp_target, yolo_target
+
+
+def _notify_replay_primary_targets(
+    *,
+    parsed_anchor: str,
+    anchor_text: str | None = None,
+    recorded_efp_name: str | None = None,
+    recorded_efp_value: str | None = None,
+    ocr_fallback: Any | None = None,
+) -> None:
+    """Publish EFP and YOLO+OCR primary targets for the amber replay badge."""
+    efp_target, yolo_target = _replay_primary_targets_for_overlay(
+        parsed_anchor=parsed_anchor,
+        anchor_text=anchor_text,
+        recorded_efp_name=recorded_efp_name,
+        recorded_efp_value=recorded_efp_value,
+        ocr_fallback=ocr_fallback,
+    )
+    try:
+        notify_step_targets(efp_target, yolo_target)
     except Exception:
         pass
 
@@ -8295,6 +8359,13 @@ async def _find_mouse_point_attempt(
         track_percent,
     ) = parse_mouse_target_instruction(instruction_text)
     parse_s = time.perf_counter() - parse_started
+    _notify_replay_primary_targets(
+        parsed_anchor=anchor,
+        anchor_text=structured_anchor_text,
+        recorded_efp_name=recorded_efp_name,
+        recorded_efp_value=recorded_efp_value,
+        ocr_fallback=ocr_fallback,
+    )
     match_anchor = anchor
     control_type_token = structured_control_type
     if recorded_anchor_match:

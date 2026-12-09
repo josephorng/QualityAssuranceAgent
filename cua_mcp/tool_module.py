@@ -94,6 +94,8 @@ async def _move_mouse(
     value: str | None = None,
     hub_source: str | None = None,
     parents: list | None = None,
+    efp_control_type: str | None = None,
+    efp_toggle_state: str | None = None,
 ) -> dict[str, Any]:
     gx, gy, meta = await resolve_mouse_point(
         instruction,
@@ -107,6 +109,8 @@ async def _move_mouse(
         recorded_efp_value=value,
         hub_source=hub_source,
         recorded_efp_parents=parents,
+        recorded_efp_control_type=efp_control_type,
+        recorded_efp_toggle_state=efp_toggle_state,
     )
     move_started = time.perf_counter()
     result = hand_tools.move(x=gx, y=gy, duration=duration)

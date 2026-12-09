@@ -284,6 +284,12 @@ def _element_from_point_args(
         out["name"] = str(element_from_point.get("name") or "")
     if "value" in element_from_point:
         out["value"] = str(element_from_point.get("value") or "")
+    efp_control_type = str(element_from_point.get("control_type") or "").strip().lower()
+    if efp_control_type:
+        out["efp_control_type"] = efp_control_type
+    efp_toggle_state = str(element_from_point.get("toggle_state") or "").strip().lower()
+    if efp_toggle_state:
+        out["efp_toggle_state"] = efp_toggle_state
     from src.recorder.uia_probe import _normalize_parents_chain
 
     # Landmark-ranking parent bboxes are recording-time only; keep ScrollBar ones.

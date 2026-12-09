@@ -160,6 +160,14 @@ _UIA_INPUT_CONTROL_TYPE_IDS = (
 _OCR_CLIP_FIELD_CONTROL_TYPE_IDS = _UIA_INPUT_CONTROL_TYPE_IDS
 _UIA_VALUE_PATTERN = 10002
 _UIA_VALUE_GET_CURRENT = 4
+# IUIAutomationTogglePattern (UIA_TogglePatternId).
+_UIA_TOGGLE_PATTERN = 10015
+_UIA_TOGGLE_GET_CURRENT_STATE = 4
+_TOGGLE_STATE_NAMES = {
+    0: "off",
+    1: "on",
+    2: "indeterminate",
+}
 # IUIAutomationScrollItemPattern (UIA_ScrollItemPatternId).
 _UIA_SCROLL_ITEM_PATTERN = 10017
 _UIA_SCROLL_ITEM_SCROLL_INTO_VIEW = 3
@@ -1534,6 +1542,38 @@ def _element_value_pattern_current(element: ctypes.c_void_p) -> str:
     return ""
 
 
+def _element_toggle_state(element: ctypes.c_void_p) -> str | None:
+    """Return TogglePattern CurrentToggleState ('off'/'on'/'indeterminate') or None."""
+    getter = ctypes.WINFUNCTYPE(
+        ctypes.HRESULT,
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_void_p),
+    )(_com_vtable(element, _UIA_GET_CURRENT_PATTERN + 1)[_UIA_GET_CURRENT_PATTERN])
+    pattern = ctypes.c_void_p()
+    hr = getter(element, int(_UIA_TOGGLE_PATTERN), ctypes.byref(pattern))
+    if hr != _S_OK or not pattern:
+        return None
+    try:
+        state_getter = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_int),
+        )(
+            _com_vtable(pattern, _UIA_TOGGLE_GET_CURRENT_STATE + 1)[
+                _UIA_TOGGLE_GET_CURRENT_STATE
+            ]
+        )
+        state = ctypes.c_int(-1)
+        if state_getter(pattern, ctypes.byref(state)) == _S_OK:
+            return _TOGGLE_STATE_NAMES.get(int(state.value))
+    except Exception:
+        return None
+    finally:
+        _com_release(pattern)
+    return None
+
+
 def _element_label_parts(
     element: ctypes.c_void_p,
     *,
@@ -2373,6 +2413,73 @@ def parent_signature_at_point(x: int, y: int) -> dict[str, str]:
     return dict(chain[0]) if chain else {}
 
 
+@skip_if_caller_gave_up
+def _efp_leaf_meta_at_point_impl(x: int, y: int) -> dict[str, str]:
+    """Read live leaf ``control_type`` and ``toggle_state`` under a screen point."""
+    if os.name != "nt":
+        return {}
+    ole32 = ctypes.windll.ole32
+    initialized_here = False
+    hr = ole32.CoInitializeEx(None, _COINIT_MULTITHREADED)
+    if hr == _S_OK:
+        initialized_here = True
+    elif hr not in (_S_OK, _S_FALSE) and (hr & 0xFFFFFFFF) != 0x80010106:
+        return {}
+    automation: ctypes.c_void_p | None = None
+    element: ctypes.c_void_p | None = None
+    try:
+        clsid = _guid_from_string(_CLSID_CUIAutomation)
+        iid = _guid_from_string(_IID_IUIAutomation)
+        automation_ptr = ctypes.c_void_p()
+        hr = ole32.CoCreateInstance(
+            ctypes.byref(clsid),
+            None,
+            _CLSCTX_INPROC_SERVER,
+            ctypes.byref(iid),
+            ctypes.byref(automation_ptr),
+        )
+        if hr != _S_OK or not automation_ptr:
+            return {}
+        automation = automation_ptr
+        element = _element_from_point(automation, int(x), int(y))
+        if not element:
+            return {}
+        out: dict[str, str] = {}
+        control_type = control_type_token_from_id(_element_control_type(element))
+        if control_type:
+            out["control_type"] = control_type
+        toggle_state = _element_toggle_state(element)
+        if toggle_state is not None:
+            out["toggle_state"] = toggle_state
+        return out
+    except Exception:
+        return {}
+    finally:
+        _com_release(element)
+        _com_release(automation)
+        if initialized_here:
+            try:
+                ole32.CoUninitialize()
+            except Exception:
+                pass
+
+
+def efp_leaf_meta_at_point(x: int, y: int) -> dict[str, str]:
+    """Live leaf ``control_type`` and ``toggle_state`` under a screen point (UIA worker)."""
+    from src.recorder.uia_thread import uia_call
+
+    try:
+        result = uia_call(
+            _efp_leaf_meta_at_point_impl,
+            int(x),
+            int(y),
+            timeout_s=2.5,
+        )
+    except Exception:
+        return {}
+    return dict(result) if isinstance(result, dict) else {}
+
+
 def _efp_point_child_hit_dict(
     element: ctypes.c_void_p,
 ) -> dict[str, Any] | None:
@@ -2411,8 +2518,8 @@ def _apply_efp_leaf_fields(
     element: ctypes.c_void_p,
     automation: ctypes.c_void_p | None = None,
 ) -> None:
-    """Write name/value/bbox/control_type/(parents) from ``element`` onto ``out``."""
-    for key in ("name", "value", "bbox", "control_type", "parents"):
+    """Write name/value/bbox/control_type/toggle_state/(parents) from ``element`` onto ``out``."""
+    for key in ("name", "value", "bbox", "control_type", "toggle_state", "parents"):
         out.pop(key, None)
     _label, name, value = _element_label_parts(element)
     name = str(name or "").strip()
@@ -2430,6 +2537,9 @@ def _apply_efp_leaf_fields(
     control_type = control_type_token_from_id(_element_control_type(element))
     if control_type:
         out["control_type"] = control_type
+    toggle_state = _element_toggle_state(element)
+    if toggle_state is not None:
+        out["toggle_state"] = toggle_state
     if automation is not None:
         parents = _element_parents_chain(automation, element)
         if parents:

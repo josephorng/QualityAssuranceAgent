@@ -4840,6 +4840,64 @@ def _parents_agree_at_point(
     return ok
 
 
+def _efp_leaf_meta_agree_at(
+    cx: int,
+    cy: int,
+    *,
+    recorded_efp_control_type: str | None = None,
+    recorded_efp_toggle_state: str | None = None,
+    leaf_meta_probe_fn: Any | None = None,
+    log_prefix: str = "move_mouse",
+) -> bool:
+    """Validate live EFP ``control_type`` and TogglePattern presence at ``(cx, cy)``.
+
+    Exact toggle state (``on``/``off``) is advisory/logged so a checkbox starting
+    in the opposite state is not rejected before clicking.
+    """
+    rec_ct = str(recorded_efp_control_type or "").strip().lower()
+    rec_toggle = str(recorded_efp_toggle_state or "").strip().lower()
+    if not rec_ct and not rec_toggle:
+        return True
+    try:
+        if leaf_meta_probe_fn is not None:
+            meta = leaf_meta_probe_fn(int(cx), int(cy))
+        else:
+            from src.recorder.uia_probe import efp_leaf_meta_at_point
+
+            meta = efp_leaf_meta_at_point(int(cx), int(cy))
+    except Exception as exc:
+        _log_info(
+            f"{log_prefix} leaf_meta_probe error "
+            f"center=[{int(cx)},{int(cy)}] err={exc!r}"
+        )
+        return False
+    live_meta = meta if isinstance(meta, dict) else {}
+    live_ct = str(live_meta.get("control_type") or "").strip().lower()
+    live_toggle = str(live_meta.get("toggle_state") or "").strip().lower()
+    if rec_ct and live_ct and live_ct != rec_ct:
+        _log_info(
+            f"{log_prefix} efp_control_type_miss "
+            f"center=[{int(cx)},{int(cy)}] "
+            f"recorded={rec_ct!r} live={live_ct!r}"
+        )
+        return False
+    if rec_toggle:
+        if not live_toggle:
+            _log_info(
+                f"{log_prefix} efp_toggle_pattern_miss "
+                f"center=[{int(cx)},{int(cy)}] "
+                f"recorded_toggle={rec_toggle!r}"
+            )
+            return False
+        if live_toggle != rec_toggle:
+            _log_info(
+                f"{log_prefix} efp_toggle_state_diff "
+                f"center=[{int(cx)},{int(cy)}] "
+                f"recorded_toggle={rec_toggle!r} live_toggle={live_toggle!r}"
+            )
+    return True
+
+
 def _efp_identity_and_parents_agree_at(
     cx: int,
     cy: int,
@@ -4847,12 +4905,15 @@ def _efp_identity_and_parents_agree_at(
     recorded_efp_name: str | None = None,
     recorded_efp_value: str | None = None,
     recorded_efp_parents: list[dict[str, str]] | None = None,
+    recorded_efp_control_type: str | None = None,
+    recorded_efp_toggle_state: str | None = None,
     point_probe_fn: Any | None = None,
     parents_probe_fn: Any | None = None,
+    leaf_meta_probe_fn: Any | None = None,
     require_name_value: bool = True,
     log_prefix: str = "move_mouse",
 ) -> bool:
-    """Validate live EFP Name/Value and/or parents at a click center.
+    """Validate live EFP Name/Value, parents, control_type, and TogglePattern.
 
     When ``require_name_value`` is True and recorded Name/Value is present,
     live ElementFromPoint must match. Non-empty recorded parents always veto
@@ -4878,11 +4939,20 @@ def _efp_identity_and_parents_agree_at(
                 f"live_name={live_name!r} live_value={live_value!r}"
             )
             return False
-    return _parents_agree_at_point(
+    if not _parents_agree_at_point(
         int(cx),
         int(cy),
         recorded_efp_parents,
         parents_probe_fn=parents_probe_fn,
+        log_prefix=log_prefix,
+    ):
+        return False
+    return _efp_leaf_meta_agree_at(
+        int(cx),
+        int(cy),
+        recorded_efp_control_type=recorded_efp_control_type,
+        recorded_efp_toggle_state=recorded_efp_toggle_state,
+        leaf_meta_probe_fn=leaf_meta_probe_fn,
         log_prefix=log_prefix,
     )
 
@@ -4891,9 +4961,15 @@ def _recorded_efp_sidecar_present(
     recorded_efp_name: str | None,
     recorded_efp_value: str | None,
     recorded_efp_parents: list[dict[str, str]] | None,
+    recorded_efp_control_type: str | None = None,
+    recorded_efp_toggle_state: str | None = None,
 ) -> bool:
-    """True when cache replay carried EFP Name/Value and/or parents."""
+    """True when cache replay carried EFP Name/Value, parents, control_type, or toggle."""
     if _recorded_efp_present(recorded_efp_name, recorded_efp_value):
+        return True
+    if str(recorded_efp_control_type or "").strip():
+        return True
+    if str(recorded_efp_toggle_state or "").strip():
         return True
     from src.recorder.uia_probe import _normalize_parents_chain
 
@@ -7750,6 +7826,8 @@ async def find_mouse_point(
     recorded_efp_value: str | None = None,
     hub_source: str | None = None,
     recorded_efp_parents: list[dict[str, str]] | None = None,
+    recorded_efp_control_type: str | None = None,
+    recorded_efp_toggle_state: str | None = None,
 ) -> tuple[int, int, dict[str, Any]] | None:
     """
     Capture selected monitor(s), build YOLO+OCR candidates, filter and pick via LLM.
@@ -7845,6 +7923,8 @@ async def find_mouse_point(
         recorded_efp_value=recorded_efp_value,
         hub_source=hub_source,
         recorded_efp_parents=recorded_efp_parents,
+        recorded_efp_control_type=recorded_efp_control_type,
+        recorded_efp_toggle_state=recorded_efp_toggle_state,
         ocr_fallback=ocr_fallback,
     )
     if result is not None:
@@ -7889,6 +7969,8 @@ async def find_mouse_point(
         recorded_efp_value=recorded_efp_value,
         hub_source=hub_source,
         recorded_efp_parents=recorded_efp_parents,
+        recorded_efp_control_type=recorded_efp_control_type,
+        recorded_efp_toggle_state=recorded_efp_toggle_state,
         ocr_fallback=ocr_fallback,
     )
     if result2 is None:
@@ -7919,6 +8001,8 @@ async def _find_mouse_point_attempt(
     recorded_efp_value: str | None = None,
     hub_source: str | None = None,
     recorded_efp_parents: list[dict[str, str]] | None = None,
+    recorded_efp_control_type: str | None = None,
+    recorded_efp_toggle_state: str | None = None,
     ocr_fallback: Any | None = None,
 ) -> tuple[
     tuple[int, int, dict[str, Any]] | None,
@@ -10176,7 +10260,11 @@ async def _find_mouse_point_attempt(
     # Labeled hubs hard-fail; input/scrollbar keep soft Name/Value but parents
     # still veto. Empty UIA snapshot softens Name/Value only.
     if _recorded_efp_sidecar_present(
-        recorded_efp_name, recorded_efp_value, recorded_efp_parents
+        recorded_efp_name,
+        recorded_efp_value,
+        recorded_efp_parents,
+        recorded_efp_control_type,
+        recorded_efp_toggle_state,
     ):
         hard_nv = _efp_gate_required_for_hub(
             instruction=instruction_text,
@@ -10197,6 +10285,8 @@ async def _find_mouse_point_attempt(
             recorded_efp_name=recorded_efp_name,
             recorded_efp_value=recorded_efp_value,
             recorded_efp_parents=recorded_efp_parents,
+            recorded_efp_control_type=recorded_efp_control_type,
+            recorded_efp_toggle_state=recorded_efp_toggle_state,
             require_name_value=hard_nv,
             log_prefix="move_mouse yolo_ocr_efp_gate",
         ):
@@ -10266,6 +10356,8 @@ async def resolve_mouse_point(
     recorded_efp_value: str | None = None,
     hub_source: str | None = None,
     recorded_efp_parents: list[dict[str, str]] | None = None,
+    recorded_efp_control_type: str | None = None,
+    recorded_efp_toggle_state: str | None = None,
 ) -> tuple[int, int, dict[str, Any]]:
     """
     Capture selected monitor(s), build YOLO+OCR candidates, filter and pick via LLM.
@@ -10291,6 +10383,8 @@ async def resolve_mouse_point(
         recorded_efp_value=recorded_efp_value,
         hub_source=hub_source,
         recorded_efp_parents=recorded_efp_parents,
+        recorded_efp_control_type=recorded_efp_control_type,
+        recorded_efp_toggle_state=recorded_efp_toggle_state,
     )
     if found is None:
         raise ValueError(RECORDED_ANCHOR_MISS_MESSAGE)

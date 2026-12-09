@@ -200,6 +200,8 @@ async def move_mouse(
     value: str | None = None,
     hub_source: str | None = None,
     parents: list | None = None,
+    efp_control_type: str | None = None,
+    efp_toggle_state: str | None = None,
 ):
     '''
     Take a screenshot, detect UI targets (text, element, input, scrollbar), and move
@@ -247,6 +249,8 @@ async def move_mouse(
         value=value,
         hub_source=hub_source,
         parents=parents,
+        efp_control_type=efp_control_type,
+        efp_toggle_state=efp_toggle_state,
     )
     result["instruction"] = instruction
     return result

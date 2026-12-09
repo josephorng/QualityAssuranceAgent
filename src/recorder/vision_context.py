@@ -36,6 +36,7 @@ from cua_mcp.scrollbar_arrows import (
     scrollbar_orientation,
 )
 from cua_mcp.select_mouse_target import (
+    _GENERIC_CONTAINER_EFP_NAMES,
     _MOUSE_FILTER_SIMILARITY_THRESHOLD,
     _box_edge_gap,
     _detect_mouse_targets_from_bgr,
@@ -1350,12 +1351,17 @@ _EFP_TEXT_OVER_CHROME_ICON_AREA_RATIO = 8
 def _prefer_nested_chrome_icon_over_containing_efp_text(
     hits: list[dict[str, Any]],
 ) -> dict[str, Any] | None:
-    """Prefer a small control-chrome icon over a huge containing ``uia_efp`` text.
+    """Prefer a small control-chrome icon over a huge valueless generic EFP text.
 
-    Empty-background Syncfusion ``group`` EFP can still inject a giant labeled
-    text peer; UIA precedence would then beat the OCR checkbox under the click.
-    When a chrome icon's center sits inside that EFP text and the text area is
-    much larger, the icon owns the click.
+    Valueless Syncfusion ``group`` EFP (empty Value, generic host Name such as
+    ``Data Area`` / ``Scrolling Region``) injects a giant text peer whose label
+    is only that generic name; UIA precedence would then beat the OCR checkbox
+    under the click. When a chrome icon's center sits inside that peer and the
+    peer area is much larger, the icon owns the click.
+
+    EFP leaves with a real Name|Value (e.g. tree ``工程部|2`` check_box) are not
+    generic containers: they stay the primary and the chrome icon is resolved
+    as a subtarget inside that hub instead.
     """
     efp_texts = [
         c
@@ -1363,7 +1369,7 @@ def _prefer_nested_chrome_icon_over_containing_efp_text(
         if isinstance(c, dict)
         and str(c.get("class_name") or "").strip() == "text"
         and str(c.get("source") or "").strip().lower() == "uia_efp"
-        and len(_visible_text(c.get("text"))) > 1
+        and _visible_text(c.get("text")) in _GENERIC_CONTAINER_EFP_NAMES
     ]
     chrome_icons = [
         c
@@ -1548,8 +1554,8 @@ def _candidate_containing_click(
     if nested_icon is not None:
         return nested_icon[0]
 
-    # Chrome checkbox/chevron inside a huge injected EFP text hub (e.g. failed
-    # group drill that still leaked ``Scrolling Region``) — prefer the icon.
+    # Chrome checkbox/chevron inside a huge valueless generic EFP text hub
+    # (``Scrolling Region`` / ``Data Area``, empty Value) — prefer the icon.
     chrome_over_efp = _prefer_nested_chrome_icon_over_containing_efp_text(hits)
     if chrome_over_efp is not None:
         return chrome_over_efp

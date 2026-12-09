@@ -547,6 +547,59 @@ def test_select_click_primary_prefers_chrome_icon_over_huge_efp_scrolling_region
     assert primary is icon
 
 
+def test_select_click_primary_prefers_chrome_icon_over_valueless_data_area_efp() -> None:
+    """Valueless Syncfusion ``Data Area`` group hosts still lose to the checkbox."""
+    group = {
+        "bbox": [695, 154, 533, 610],
+        "center": [961, 459],
+        "class_name": "text",
+        "text": "Data Area",
+        "source": "uia_efp",
+    }
+    icon = {
+        "bbox": [753, 399, 14, 15],
+        "center": [760, 406],
+        "class_name": "element",
+        "text": "",
+        "icons": [{"chinese_id": "方框、矩形框線"}],
+        "source": "ocr",
+    }
+    candidates = [group, icon]
+    primary = select_click_primary_candidate(candidates, 760, 406)
+    assert primary is icon
+
+
+def test_select_click_primary_keeps_named_checkbox_efp_over_nested_chrome_icon() -> None:
+    """Tree row with Name|Value stays the EFP primary; the chevron is a subtarget.
+
+    WinForms tree row EFP ``工程部|2`` (check_box) spans the whole row while the
+    OCR expand glyph sits inside its left edge. The EFP carries a real
+    Name|Value, so the icon must not replace it.
+    """
+    row = {
+        "bbox": [733, 244, 100, 24],
+        "center": [783, 256],
+        "class_name": "text",
+        "text": "工程部|2",
+        "source": "uia_efp",
+        "uia_control_type": "check_box",
+    }
+    expand = {
+        "bbox": [737, 249, 10, 12],
+        "center": [742, 255],
+        "class_name": "element",
+        "text": "",
+        "icons": [{"chinese_id": "展開節點"}],
+        "source": "ocr",
+    }
+    candidates = [row, expand]
+    primary = select_click_primary_candidate(candidates, 743, 256)
+    assert primary is row
+    promoted = promote_click_primary_candidates(candidates, 743, 256)
+    assert promoted[0] is row
+    assert promoted[1] is expand
+
+
 def test_select_click_primary_prefers_nested_icon_over_named_input() -> None:
     """Chevron / eye on a named Edit still wins over 「…」輸入欄."""
     inp = {

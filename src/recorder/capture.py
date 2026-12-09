@@ -2927,7 +2927,7 @@ class RecordingSession:
             name = str(payload.get("name") or "").strip()
             value = str(payload.get("value") or "").strip()
             control_type = str(payload.get("control_type") or "").strip()
-            if name or value:
+            if name or value or self._efp_payload_is_empty_leaf_sidecar(payload):
                 stored = dict(payload)
         scroll_label = ""
         scroll_gate = stored if isinstance(stored, dict) else {
@@ -5675,9 +5675,30 @@ class RecordingSession:
         )
 
     @staticmethod
+    def _efp_payload_is_empty_leaf_sidecar(payload: dict[str, Any] | None) -> bool:
+        """True for an empty-label concrete UIA leaf (e.g. WinForms icon button).
+
+        Excludes containers (``group``/``pane``/``list``/``window``) so idle
+        hover only latches an actual control leaf for YOLO+OCR verify sidecars.
+        """
+        if not isinstance(payload, dict):
+            return False
+        from src.recorder.uia_probe import (
+            _EFP_USABLE_LABELED_LEAF_CONTROL_TYPES,
+            efp_payload_screen_bbox_xywh,
+        )
+
+        control_type = str(payload.get("control_type") or "").strip().lower()
+        if control_type not in _EFP_USABLE_LABELED_LEAF_CONTROL_TYPES:
+            return False
+        return efp_payload_screen_bbox_xywh(payload) is not None
+
+    @staticmethod
     def _efp_payload_usable(payload: dict[str, Any] | None) -> bool:
         name, value = RecordingSession._efp_name_value_pair(payload)
-        return bool(name or value)
+        if name or value:
+            return True
+        return RecordingSession._efp_payload_is_empty_leaf_sidecar(payload)
 
     @staticmethod
     def _idle_efp_reusable_for_press(

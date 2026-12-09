@@ -106,3 +106,29 @@ def test_empty_label_efp_verify_vetoes_on_parents_control_type_or_missing_toggle
         )
         is False
     )
+
+
+def test_idle_empty_label_button_latches_and_reuses_for_press(tmp_path) -> None:
+    from src.recorder.capture import RecordingSession
+
+    session = RecordingSession(runs_root=tmp_path)
+    idle_button = {
+        "bbox": [1080, 419, 24, 26],
+        "control_type": "button",
+        "toggle_state": "on",
+        "parents": [{"control_type": "pane", "name": "有效時間"}],
+    }
+    idle_group = {
+        "bbox": [120, 174, 1515, 605],
+        "control_type": "group",
+    }
+    assert session._efp_payload_usable(idle_button) is True
+    assert session._idle_efp_reusable_for_press(idle_button, None) is True
+    assert session._efp_payload_usable(idle_group) is False
+    assert session._idle_efp_reusable_for_press(idle_group, None) is False
+
+    session._idle_efp_payload = idle_button
+    session._idle_efp_cursor_xy = (1090, 429)
+    latched = session._idle_efp_payload_near_press_locked(1090, 429)
+    assert latched == idle_button
+

@@ -84,6 +84,7 @@ _UIA_EFP_RETRYABLE_HRESULTS = frozenset(
 _UIA_EFP_RETRY_DELAY_S = 0.02
 _UIA_EFP_MAX_ATTEMPTS = 3  # 1 initial + 2 retries
 _UIA_GET_CONTROL_VIEW_WALKER = 14
+_UIA_GET_RAW_VIEW_WALKER = 16
 _UIA_CREATE_CACHE_REQUEST = 20
 _UIA_CREATE_PROPERTY_CONDITION = 23
 _UIA_CREATE_AND_CONDITION = 25
@@ -3811,6 +3812,25 @@ def _get_control_view_walker(
     return walker_ptr
 
 
+def _get_raw_view_walker(
+    automation: ctypes.c_void_p,
+) -> ctypes.c_void_p | None:
+    get_walker = ctypes.WINFUNCTYPE(
+        ctypes.HRESULT,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    )(
+        _com_vtable(automation, _UIA_GET_RAW_VIEW_WALKER + 1)[
+            _UIA_GET_RAW_VIEW_WALKER
+        ]
+    )
+    walker_ptr = ctypes.c_void_p()
+    hr = get_walker(automation, ctypes.byref(walker_ptr))
+    if hr != _S_OK or not walker_ptr:
+        return None
+    return walker_ptr
+
+
 def _walker_first_child(
     walker: ctypes.c_void_p, element: ctypes.c_void_p
 ) -> ctypes.c_void_p | None:
@@ -5495,6 +5515,81 @@ def _collect_name_hits_under_root(
         _com_release(type_cond)
 
 
+def _collect_name_hits_via_raw_walker(
+    root: ctypes.c_void_p,
+    automation: ctypes.c_void_p,
+    name: str,
+    control_type_id: int | None,
+    *,
+    window_xywh: RectXywh | None,
+    max_nodes: int = 500,
+    max_depth: int = 8,
+    budget_s: float = 0.8,
+) -> list[tuple[RectXywh, str, str, str, list[dict[str, str]]]]:
+    """Bounded RawViewWalker BFS under ``root`` for controls hidden from FindAll."""
+    target = str(name or "").strip()
+    if not target:
+        return []
+    walker = _get_raw_view_walker(automation)
+    if walker is None:
+        return []
+    out: list[tuple[RectXywh, str, str, str, list[dict[str, str]]]] = []
+    # Queue holds (element_ptr, depth, owned_by_queue)
+    queue: list[tuple[ctypes.c_void_p, int, bool]] = [(root, 0, False)]
+    visited = 0
+    deadline = time.perf_counter() + float(budget_s)
+    try:
+        while queue and visited < max_nodes and time.perf_counter() < deadline:
+            current, depth, owned = queue.pop(0)
+            try:
+                if depth > 0:
+                    visited += 1
+                    _label, live_name, live_value = _element_label_parts(current)
+                    if str(live_name or "").strip() == target:
+                        live_ct_id = _element_control_type(current, cached=False)
+                        if (
+                            control_type_id is None
+                            or int(control_type_id) <= 0
+                            or int(live_ct_id or 0) == int(control_type_id)
+                        ):
+                            xywh = _positive_xywh_from_element(
+                                current, window_xywh
+                            )
+                            if xywh is not None:
+                                ct = control_type_token_from_id(live_ct_id)
+                                parents = _element_parents_chain(
+                                    automation, current
+                                )
+                                out.append(
+                                    (
+                                        xywh,
+                                        str(live_name or ""),
+                                        str(live_value or ""),
+                                        str(ct or ""),
+                                        parents,
+                                    )
+                                )
+                                if len(out) >= _NAME_FINDALL_MAX_HITS:
+                                    break
+                if depth < max_depth:
+                    child = _walker_first_child(walker, current)
+                    while child is not None:
+                        next_sib = _walker_next_sibling(walker, child)
+                        queue.append((child, depth + 1, True))
+                        child = next_sib
+            finally:
+                if owned:
+                    _com_release(current)
+        return out
+    except Exception:
+        return out
+    finally:
+        for elem, _d, owned in queue:
+            if owned:
+                _com_release(elem)
+        _com_release(walker)
+
+
 def _find_uia_leaf_by_efp_path_impl(
     hwnd: int,
     name: str,
@@ -5540,6 +5635,14 @@ def _find_uia_leaf_by_efp_path_impl(
             control_type_id,
             window_xywh=window_xywh,
         )
+        if not hits and scope_owned:
+            hits = _collect_name_hits_via_raw_walker(
+                scope,
+                automation,
+                target,
+                control_type_id,
+                window_xywh=window_xywh,
+            )
         target_value = str(value or "").strip()
         matched: list[tuple[RectXywh, str, str, str]] = []
         for bbox, live_name, live_value, live_ct, live_parents in hits:

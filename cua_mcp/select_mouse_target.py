@@ -8337,7 +8337,7 @@ async def _find_mouse_point_attempt(
                     f"center=[{early_chosen.cx},{early_chosen.cy}]"
                 )
         if constellation_joint and not path_first_hit:
-            _notify_replay_phase("選取 · YOLO", vision_path="uia")
+            _notify_replay_phase("選取 · OCR", vision_path="uia")
             vision = await asyncio.to_thread(
                 _finish_captured_mouse_candidates,
                 monitor_indices,
@@ -8352,7 +8352,7 @@ async def _find_mouse_point_attempt(
                 click_window=click_window,
                 caption_roi_screen=caption_roi_screen,
                 landmark_geometry=landmark_geometry,
-                defer_ocr=True,
+                defer_ocr=False,
             )
             (
                 monitor_indices,
@@ -8390,6 +8390,8 @@ async def _find_mouse_point_attempt(
                     constellation_yolo_dets,
                     constellation_yolo_timing,
                 )
+            elif _yolo_raw:
+                constellation_yolo_dets = list(_yolo_raw)
             else:
                 constellation_yolo_dets = (
                     _constellation_yolo_dets_from_deferred_timing(
@@ -8410,7 +8412,7 @@ async def _find_mouse_point_attempt(
             uia_first_chosen, uia_first_reason = _select_uia_snapshot(select_pool)
         uia_first_s += time.perf_counter() - uia_first_started
         if uia_first_chosen is None:
-            uia_snapshot_was_empty = not select_pool
+            uia_snapshot_was_empty = not uia_dets
             _log_info(f"move_mouse uia_first miss reason={uia_first_reason}")
             if ocr_fallback is not None:
                 keep_scrollbar_metric = _ocr_fallback_keeps_scrollbar_metric(

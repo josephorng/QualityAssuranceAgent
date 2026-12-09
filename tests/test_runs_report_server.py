@@ -777,6 +777,91 @@ def test_rerun_recording_event_yolo_ocr_rebuilds_instruction(tmp_path: Path, mon
     assert "搜尋" in html
 
 
+def test_rerun_recording_event_yolo_ocr_refreshes_yolo_ocr_fallback(
+    tmp_path: Path, monkeypatch
+) -> None:
+    runs_root = tmp_path / "runs"
+    run_root = _make_recording_landmark_run(runs_root, "recording_yolo_twin_refresh")
+    analysis_path = run_root / "analysis" / "event_001.json"
+    existing = json.loads(analysis_path.read_text(encoding="utf-8"))
+    existing["yolo_ocr_fallback"] = {
+        "instruction": "（YOLO+OCR）將滑鼠移到「相機」圖示，並點擊滑鼠一下。",
+        "tool_calls": [
+            {
+                "name": "move_mouse",
+                "arguments": {"instruction": "（YOLO+OCR）「相機」圖示"},
+            }
+        ],
+    }
+    analysis_path.write_text(json.dumps(existing, ensure_ascii=False), encoding="utf-8")
+
+    twin_candidates = [
+        {
+            "bbox": [40, 40, 14, 16],
+            "center": [47, 48],
+            "class_id": 1,
+            "class_name": "element",
+            "text": "\ue052",
+            "icons": [{"pua": "\ue052", "chinese_id": "方框、矩形框線"}],
+        }
+    ]
+    uia_candidates = [
+        {
+            "bbox": [30, 36, 100, 24],
+            "center": [80, 48],
+            "class_id": 0,
+            "class_name": "text",
+            "text": "工程部|2",
+            "source": "uia_efp",
+            "uia_control_type": "check_box",
+        }
+    ]
+
+    def fake_yolo(event, *, run_dir, persist_debug=True):
+        del persist_debug
+        twin_vision = {
+            "used_vision": True,
+            "candidate_text": "[index 0] class=元素(Element) center=[47,48] w=14 h=16 icons=方框、矩形框線",
+            "candidates": twin_candidates,
+            "detection_count": 1,
+            "local_cursor": (47, 48),
+        }
+        payload = {
+            "used_vision": True,
+            "vision_path": "uia",
+            "candidate_text": "[index 0] class=文字(Text) center=[80,48] w=100 h=24 text='工程部|2'",
+            "candidates": uia_candidates,
+            "detection_count": 1,
+            "local_cursor": (47, 48),
+            "yolo_ocr_fallback_vision": twin_vision,
+        }
+        (run_dir / "yolo_ocr" / "event_001.json").write_text(
+            json.dumps(
+                {
+                    "event_index": event.index,
+                    "candidates": uia_candidates,
+                    "detection_count": 1,
+                    "candidate_text": payload["candidate_text"],
+                    "yolo_ocr_fallback": twin_vision,
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        return payload
+
+    monkeypatch.setattr(
+        "src.common.runs_report_server.run_pointer_event_yolo_ocr",
+        fake_yolo,
+    )
+
+    rerun_recording_event_yolo_ocr(runs_root, "recording_yolo_twin_refresh", 1)
+    updated = json.loads(analysis_path.read_text(encoding="utf-8"))
+    fb = updated.get("yolo_ocr_fallback") or {}
+    assert "方框、矩形框線" in fb.get("instruction", "")
+    assert "相機" not in fb.get("instruction", "")
+
+
 def test_rerun_recording_event_yolo_ocr_raises_when_empty(tmp_path: Path, monkeypatch) -> None:
     runs_root = tmp_path / "runs"
     _make_recording_landmark_run(runs_root, "recording_yolo_empty")

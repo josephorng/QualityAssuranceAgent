@@ -2112,6 +2112,13 @@ def rerun_recording_event_yolo_ocr(
         "candidate_text": vision.get("candidate_text"),
     }
     analysis.pop("landmarks", None)
+    from src.recorder.uia_replay_repair import build_yolo_ocr_fallback_from_vision
+
+    rebuilt_twin = build_yolo_ocr_fallback_from_vision(event, vision, run_dir=run_dir)
+    if rebuilt_twin is not None:
+        analysis["yolo_ocr_fallback"] = rebuilt_twin
+    else:
+        analysis.pop("yolo_ocr_fallback", None)
     if primary_candidate_char_target(vision) is not None:
         analysis["use_char_target"] = use_char_target
     else:
@@ -2228,6 +2235,13 @@ def pick_recording_event_target(
         "candidate_text": vision.get("candidate_text"),
     }
     analysis.pop("landmarks", None)
+    from src.recorder.uia_replay_repair import build_yolo_ocr_fallback_from_vision
+
+    rebuilt_twin = build_yolo_ocr_fallback_from_vision(event, vision, run_dir=run_dir)
+    if rebuilt_twin is not None:
+        analysis["yolo_ocr_fallback"] = rebuilt_twin
+    else:
+        analysis.pop("yolo_ocr_fallback", None)
     if primary_candidate_char_target(vision) is not None:
         analysis["use_char_target"] = use_char_target
     else:

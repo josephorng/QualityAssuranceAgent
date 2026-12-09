@@ -5793,20 +5793,8 @@ class MainHub(ctk.CTk):
         kind, msg = self._worker_outcome
         script_finished = self._last_run_was_script_mode and kind == "ok"
         self._last_run_was_script_mode = False
-        pending_errors = {
-            index: text for index, text in step_errors().items() if text.strip()
-        }
-        if pending_errors:
-            self._replay_step_errors.update(pending_errors)
-        keep_overlay = bool(self._replay_step_errors) and not user_stopped
-        if keep_overlay and self._replay_overlay is not None:
-            failed_index = max(self._replay_step_errors)
-            self._replay_nav_held = False
-            self._replay_nav_index = failed_index
-            self._replay_hold_for_error = True
-            self._show_replay_step(failed_index)
-        else:
-            self._release_replay_overlay()
+        # Always close the overlay when the run ends (success, failure, or stop).
+        self._release_replay_overlay()
         try:
             self.deiconify()
             self.lift()

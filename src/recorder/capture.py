@@ -2688,6 +2688,7 @@ class RecordingSession:
         from src.recorder.uia_probe import (
             efp_payload_belongs_to_flyout,
             efp_payload_is_behind_flyout_fallthrough,
+            efp_payload_is_child_hosting_container,
             efp_payload_opens_uia_hub,
             efp_payload_screen_bbox_xywh,
             flyout_hwnd_at_point,
@@ -2697,6 +2698,14 @@ class RecordingSession:
         if not efp_payload_opens_uia_hub(payload):
             return False
         assert isinstance(payload, dict)
+        # Untyped elements (e.g. top-level Window with control_type=None) and
+        # child-hosting containers (e.g. browser document / pane) can span the
+        # entire viewport; never suppress idle re-probes across them.
+        if (
+            not str(payload.get("control_type") or "").strip()
+            or efp_payload_is_child_hosting_container(payload)
+        ):
+            return False
         bbox = efp_payload_screen_bbox_xywh(payload)
         if bbox is None:
             return False
@@ -5791,12 +5800,16 @@ class RecordingSession:
         dy = int(cursor[1]) - int(y)
         if (dx * dx + dy * dy) <= (_IDLE_EFP_PRESS_MAX_DIST_PX ** 2):
             return dict(payload)
-        # Child-hosting containers (e.g. browser document / pane) span the
+        # Child-hosting containers (e.g. browser document / pane) and untyped
+        # elements (e.g. top-level Window with control_type=None) can span the
         # whole viewport; do not reuse a distant idle hover just because the
-        # container bbox still contains the press.
+        # bbox still contains the press.
         from src.recorder.uia_probe import efp_payload_is_child_hosting_container
 
-        if efp_payload_is_child_hosting_container(payload):
+        if (
+            not str(payload.get("control_type") or "").strip()
+            or efp_payload_is_child_hosting_container(payload)
+        ):
             return None
         raw_bbox = payload.get("bbox")
         if isinstance(raw_bbox, (list, tuple)) and len(raw_bbox) == 4:

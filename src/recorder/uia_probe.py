@@ -172,6 +172,8 @@ _TOGGLE_STATE_NAMES = {
 }
 # IUIAutomationScrollItemPattern (UIA_ScrollItemPatternId).
 _UIA_SCROLL_ITEM_PATTERN = 10017
+_UIA_ITEM_CONTAINER_PATTERN = 10019
+_UIA_VIRTUALIZED_ITEM_PATTERN = 10020
 _UIA_SCROLL_ITEM_SCROLL_INTO_VIEW = 3
 _TREE_SCOPE_ELEMENT = 0x1
 _TREE_SCOPE_DESCENDANTS = 0x4
@@ -5799,6 +5801,42 @@ def _find_uia_leaf_by_efp_path_impl(
             if not parents_chains_agree(parents, live_parents):
                 continue
             matched.append((bbox, live_name, live_value, live_ct))
+        if len(matched) == 0 and parents:
+            parent_name = str(parents[0].get("name") or "").strip()
+            if parent_name:
+                virt_item = _item_container_find_by_name(scope, parent_name)
+                if virt_item is not None:
+                    try:
+                        realized = _element_realize(virt_item)
+                        scrolled = _element_scroll_into_view(virt_item)
+                        if not scrolled:
+                            _element_set_focus(virt_item)
+                        virt_hits = _collect_name_hits_under_root(
+                            virt_item,
+                            automation,
+                            target,
+                            control_type_id,
+                            window_xywh=window_xywh,
+                        )
+                        if not virt_hits:
+                            virt_hits = _collect_name_hits_via_raw_walker(
+                                virt_item,
+                                automation,
+                                target,
+                                control_type_id,
+                                window_xywh=window_xywh,
+                            )
+                        for bbox, live_name, live_value, live_ct, live_parents in virt_hits:
+                            if str(live_name or "").strip() != target:
+                                continue
+                            if target_value and str(live_value or "").strip():
+                                if not uia_value_matches(target_value, live_value):
+                                    continue
+                            if not parents_chains_agree(parents, live_parents):
+                                continue
+                            matched.append((bbox, live_name, live_value, live_ct))
+                    finally:
+                        _com_release(virt_item)
         if len(matched) != 1:
             return None
         return matched[0]
@@ -5872,6 +5910,93 @@ def _element_set_focus(element: ctypes.c_void_p) -> bool:
         return set_focus(element) == _S_OK
     except Exception:
         return False
+
+
+def _element_realize(element: ctypes.c_void_p) -> bool:
+    """VirtualizedItemPattern.Realize when available. Returns True on S_OK."""
+    pattern: ctypes.c_void_p | None = None
+    try:
+        getter = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_void_p),
+        )(
+            _com_vtable(element, _UIA_GET_CURRENT_PATTERN + 1)[
+                _UIA_GET_CURRENT_PATTERN
+            ]
+        )
+        pattern_ptr = ctypes.c_void_p()
+        hr = getter(
+            element, int(_UIA_VIRTUALIZED_ITEM_PATTERN), ctypes.byref(pattern_ptr)
+        )
+        if hr != _S_OK or not pattern_ptr:
+            return False
+        pattern = pattern_ptr
+        realize = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+        )(_com_vtable(pattern, 4)[3])
+        return realize(pattern) == _S_OK
+    except Exception:
+        return False
+    finally:
+        _com_release(pattern)
+
+
+def _item_container_find_by_name(
+    container: ctypes.c_void_p, name: str
+) -> ctypes.c_void_p | None:
+    """ItemContainerPattern.FindItemByProperty(NULL, Name, name)."""
+    target = str(name or "").strip()
+    if not target:
+        return None
+    pattern: ctypes.c_void_p | None = None
+    try:
+        getter = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_void_p),
+        )(
+            _com_vtable(container, _UIA_GET_CURRENT_PATTERN + 1)[
+                _UIA_GET_CURRENT_PATTERN
+            ]
+        )
+        pattern_ptr = ctypes.c_void_p()
+        hr = getter(
+            container, int(_UIA_ITEM_CONTAINER_PATTERN), ctypes.byref(pattern_ptr)
+        )
+        if hr != _S_OK or not pattern_ptr:
+            return None
+        pattern = pattern_ptr
+        find_item = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            VARIANT,
+            ctypes.POINTER(ctypes.c_void_p),
+        )(_com_vtable(pattern, 4)[3])
+        var, bstr = _variant_bstr(target)
+        found_ptr = ctypes.c_void_p()
+        try:
+            hr = find_item(
+                pattern,
+                None,
+                _UIA_NAME_PROPERTY_ID,
+                var,
+                ctypes.byref(found_ptr),
+            )
+        finally:
+            _sys_free_string(bstr)
+        if hr != _S_OK or not found_ptr:
+            return None
+        return found_ptr
+    except Exception:
+        return None
+    finally:
+        _com_release(pattern)
 
 
 def _element_scroll_into_view(element: ctypes.c_void_p) -> bool:

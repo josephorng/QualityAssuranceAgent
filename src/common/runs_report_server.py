@@ -740,14 +740,41 @@ def _recompute_window_verify_for_handoff(
     return omit_foreground_when_structural(predicate)
 
 
+_NON_HANDOFF_VERIFY_KEYS = (
+    "scroll",
+    "scroll_source",
+    "combo_value",
+    "focused",
+    "ready",
+    "clipboard",
+)
+
+
+def _preserve_recipient_action_verify(
+    predicate: dict[str, Any],
+    recipient_verify: Any,
+) -> dict[str, Any]:
+    """Never inherit action-specific verify from a deleted step; keep recipient's own."""
+    out = {k: v for k, v in predicate.items() if k not in _NON_HANDOFF_VERIFY_KEYS}
+    if isinstance(recipient_verify, dict):
+        for key in _NON_HANDOFF_VERIFY_KEYS:
+            if key in recipient_verify:
+                out[key] = copy.deepcopy(recipient_verify[key])
+    return out
+
+
 def _fallback_window_verify_for_handoff(
     recipient: dict[str, Any],
     donor: dict[str, Any],
 ) -> dict[str, Any]:
     """When snapshots are missing: keep recipient if donor verify is empty."""
     donor_verify = donor.get("window_verify")
-    if isinstance(donor_verify, dict) and window_verify_has_assertions(donor_verify):
-        return copy.deepcopy(donor_verify)
+    if isinstance(donor_verify, dict):
+        donor_handoff = {
+            k: v for k, v in donor_verify.items() if k not in _NON_HANDOFF_VERIFY_KEYS
+        }
+        if window_verify_has_assertions(donor_handoff):
+            return copy.deepcopy(donor_handoff)
     recipient_verify = recipient.get("window_verify")
     if isinstance(recipient_verify, dict):
         return copy.deepcopy(recipient_verify)
@@ -794,6 +821,7 @@ def _copy_verification_between_analyses(
     if recipient["continue_only_on_fail"]:
         recipient["skip_on_fail"] = False
 
+    original_recipient_verify = recipient.get("window_verify")
     session_order = ordered if ordered is not None else _session_ordered_event_indices(run_dir)
     deleted = delete_set if delete_set is not None else {donor_index}
     recomputed = _recompute_window_verify_for_handoff(
@@ -805,11 +833,12 @@ def _copy_verification_between_analyses(
         next_survivor_index=next_survivor_index,
     )
     if recomputed is not None:
-        recipient["window_verify"] = recomputed
+        handed_off = recomputed
     else:
-        recipient["window_verify"] = _fallback_window_verify_for_handoff(
-            recipient, donor
-        )
+        handed_off = _fallback_window_verify_for_handoff(recipient, donor)
+    recipient["window_verify"] = _preserve_recipient_action_verify(
+        handed_off, original_recipient_verify
+    )
 
     disabled_source = donor.get("window_verify_disabled")
     if not isinstance(disabled_source, list):

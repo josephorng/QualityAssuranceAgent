@@ -1281,7 +1281,7 @@ def test_delete_recording_event_handoffs_verification_to_previous(
         1,
         expected_outcome="舊結果",
         use_expected_outcome=True,
-        window_verify={"clipboard": "old"},
+        window_verify={"foreground": {"title": "Old", "class_name": "OldClass"}},
     )
     _set_analysis_verification(
         run_root,
@@ -1290,9 +1290,9 @@ def test_delete_recording_event_handoffs_verification_to_previous(
         use_expected_outcome=True,
         window_verify={
             "disappeared": [{"title": "Dialog", "class_name": "#32770"}],
-            "clipboard": "copied",
+            "foreground": {"title": "Main", "class_name": "MainClass"},
         },
-        window_verify_disabled=["clipboard"],
+        window_verify_disabled=["foreground"],
     )
 
     delete_recording_event(runs_root, "recording_delete_handoff", 2)
@@ -1305,11 +1305,135 @@ def test_delete_recording_event_handoffs_verification_to_previous(
     assert previous["use_expected_outcome"] is True
     assert previous["window_verify"] == {
         "disappeared": [{"title": "Dialog", "class_name": "#32770"}],
-        "clipboard": "copied",
+        "foreground": {"title": "Main", "class_name": "MainClass"},
     }
-    assert previous["window_verify_disabled"] == ["clipboard"]
+    assert previous["window_verify_disabled"] == ["foreground"]
     assert "settle_after_seconds" not in previous
     assert not (run_root / "analysis" / "event_002.json").exists()
+
+
+def test_delete_recording_event_does_not_copy_action_verify_fallback(
+    tmp_path: Path,
+) -> None:
+    runs_root = tmp_path / "runs"
+    run_root = _make_recording_three_event_run(
+        runs_root, "recording_delete_no_scroll_fallback"
+    )
+    _set_analysis_verification(
+        run_root,
+        1,
+        expected_outcome="",
+        use_expected_outcome=False,
+        window_verify={
+            "foreground": {
+                "class_name": "CabinetWClass",
+                "title": "文件 - 檔案總管",
+                "process_name": "explorer.exe",
+            }
+        },
+    )
+    _set_analysis_verification(
+        run_root,
+        2,
+        expected_outcome="",
+        use_expected_outcome=False,
+        window_verify={
+            "scroll": {"vertical": 100.0},
+            "scroll_source": "scroll_pattern",
+            "combo_value": "Option B",
+            "focused": {"name": "Search", "value": "hello"},
+            "ready": {"focused_name": "Search"},
+            "clipboard": "copied",
+        },
+    )
+
+    delete_recording_event(runs_root, "recording_delete_no_scroll_fallback", 2)
+
+    previous = json.loads(
+        (run_root / "analysis" / "event_001.json").read_text(encoding="utf-8")
+    )
+    for key in ("scroll", "scroll_source", "combo_value", "focused", "ready", "clipboard"):
+        assert key not in previous["window_verify"]
+    assert previous["window_verify"]["foreground"]["title"] == "文件 - 檔案總管"
+
+
+def test_delete_recording_event_does_not_copy_scroll_verify_recomputed_and_keeps_own(
+    tmp_path: Path,
+) -> None:
+    runs_root = tmp_path / "runs"
+    run_root = _make_recording_three_event_run(
+        runs_root, "recording_delete_no_scroll_recomputed"
+    )
+    win = _sample_dialog_window()
+    fg = {
+        "class_name": win["class_name"],
+        "title": win["title"],
+        "process_name": win["process_name"],
+    }
+    _set_event_window_snapshot(
+        run_root,
+        1,
+        windows_before=[],
+        windows_after=[win],
+        signals_before={
+            "foreground": {
+                "class_name": "Progman",
+                "title": "Program Manager",
+                "process_name": "explorer.exe",
+            },
+            "scroll": {"vertical": 0.0},
+            "scroll_source": "scroll_pattern",
+        },
+        signals_after={
+            "foreground": fg,
+            "scroll": {"vertical": 25.0},
+            "scroll_source": "scroll_pattern",
+        },
+    )
+    _set_event_window_snapshot(
+        run_root,
+        2,
+        windows_before=[win],
+        windows_after=[win],
+        signals_before={
+            "foreground": fg,
+            "scroll": {"vertical": 25.0},
+            "scroll_source": "scroll_pattern",
+        },
+        signals_after={
+            "foreground": fg,
+            "scroll": {"vertical": 100.0},
+            "scroll_source": "scroll_pattern",
+        },
+    )
+    _set_analysis_verification(
+        run_root,
+        1,
+        expected_outcome="",
+        use_expected_outcome=False,
+        window_verify={
+            "scroll": {"vertical": 25.0},
+            "scroll_source": "scroll_pattern",
+        },
+    )
+    _set_analysis_verification(
+        run_root,
+        2,
+        expected_outcome="",
+        use_expected_outcome=False,
+        window_verify={
+            "scroll": {"vertical": 100.0},
+            "scroll_source": "scroll_pattern",
+        },
+    )
+
+    delete_recording_event(runs_root, "recording_delete_no_scroll_recomputed", 2)
+
+    previous = json.loads(
+        (run_root / "analysis" / "event_001.json").read_text(encoding="utf-8")
+    )
+    assert previous["window_verify"]["scroll"] == {"vertical": 25.0}
+    assert previous["window_verify"]["scroll_source"] == "scroll_pattern"
 
 
 def test_delete_empty_verify_step_keeps_prior_appeared(tmp_path: Path) -> None:
@@ -1389,14 +1513,14 @@ def test_delete_recording_events_consecutive_handoff_uses_last_deleted(
         1,
         expected_outcome="step1",
         use_expected_outcome=True,
-        window_verify={"clipboard": "one"},
+        window_verify={"foreground": {"title": "One"}},
     )
     _set_analysis_verification(
         run_root,
         2,
         expected_outcome="step2",
         use_expected_outcome=True,
-        window_verify={"clipboard": "two"},
+        window_verify={"foreground": {"title": "Two"}},
     )
     _set_analysis_verification(
         run_root,
@@ -1479,15 +1603,15 @@ def test_delete_recording_events_nonconsecutive_handoffs_each_run(
         2,
         expected_outcome="from-2",
         use_expected_outcome=True,
-        window_verify={"clipboard": "two"},
+        window_verify={"foreground": {"title": "Two"}},
     )
     _set_analysis_verification(
         run_root,
         4,
         expected_outcome="from-4",
         use_expected_outcome=True,
-        window_verify={"clipboard": "four"},
-        window_verify_disabled=["clipboard"],
+        window_verify={"foreground": {"title": "Four"}},
+        window_verify_disabled=["foreground"],
     )
 
     delete_recording_events(runs_root, "recording_delete_split_handoff", [2, 4])
@@ -1499,10 +1623,10 @@ def test_delete_recording_events_nonconsecutive_handoffs_each_run(
         (run_root / "analysis" / "event_003.json").read_text(encoding="utf-8")
     )
     assert step1["expected_outcome"] == "from-2"
-    assert step1["window_verify"] == {"clipboard": "two"}
+    assert step1["window_verify"] == {"foreground": {"title": "Two"}}
     assert step3["expected_outcome"] == "from-4"
-    assert step3["window_verify"] == {"clipboard": "four"}
-    assert step3["window_verify_disabled"] == ["clipboard"]
+    assert step3["window_verify"] == {"foreground": {"title": "Four"}}
+    assert step3["window_verify_disabled"] == ["foreground"]
 
 
 def test_runs_report_server_events_bulk_delete_endpoint(tmp_path: Path) -> None:

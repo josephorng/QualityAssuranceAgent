@@ -10,7 +10,6 @@ import signal
 import sys
 import tempfile
 import threading
-import time
 import traceback
 from collections.abc import Callable
 from datetime import datetime, timezone

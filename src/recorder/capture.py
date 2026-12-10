@@ -898,6 +898,44 @@ def _focused_signals_snapshot(
     return name, value, hwnd
 
 
+def _looks_like_url(value: str) -> bool:
+    """True for ``scheme://...`` strings such as a browser page URL."""
+    scheme, sep, _rest = value.strip().partition("://")
+    return bool(sep) and scheme.isascii() and scheme.isalpha()
+
+
+def _focused_is_browser_page_document(signals: dict[str, Any] | None) -> bool:
+    """True when UIA focus is the browser's top-level page document.
+
+    Chromium exposes the page as a ``Document`` control whose ``name`` is the
+    page title and whose ``value`` is the page URL. That URL changes on
+    navigation (link clicks, pagination, history), never from keyboard input,
+    so a change there must not be recovered as typed text.
+
+    ``Document`` alone is not enough: rich-text editors also report it, and
+    their value is typed text. So when ``control_type`` is present it must be
+    ``document``, and the name/URL/title pattern must match too. Without
+    ``control_type`` (older signals), the pattern alone decides.
+    """
+    if not isinstance(signals, dict):
+        return False
+    name, value, _hwnd = _focused_signals_snapshot(signals)
+    if not name or not _looks_like_url(value):
+        return False
+    foreground = signals.get("foreground")
+    title = ""
+    if isinstance(foreground, dict):
+        title = str(foreground.get("title") or "").strip()
+    # Window title is "<page title> - Google Chrome" (or another browser suffix).
+    if not title or not (title == name or title.startswith(f"{name} - ")):
+        return False
+    focused = signals.get("focused")
+    control_type = ""
+    if isinstance(focused, dict):
+        control_type = str(focused.get("control_type") or "").strip()
+    return control_type in ("", "document")
+
+
 def _missed_typing_from_uia_delta(
     baseline: dict[str, Any] | None,
     sealed_signals: dict[str, Any] | None,
@@ -919,6 +957,9 @@ def _missed_typing_from_uia_delta(
     if not (same_name or same_hwnd):
         return None, None
     if new_value == old_value:
+        return None, None
+    if _focused_is_browser_page_document(sealed_signals):
+        # Link clicks and in-page navigation change the page URL; not typed text.
         return None, None
     if is_masked_ocr_text(new_value):
         return None, "masked"

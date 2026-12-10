@@ -1649,6 +1649,16 @@ def _uia_selection_item_select(element: ctypes.c_void_p) -> bool:
         _com_release(pattern)
 
 
+def _uia_focused_control_type(element: ctypes.c_void_p) -> str:
+    """UIA control-type token (for example ``document``) for ``element``, or ``""``."""
+    try:
+        from src.recorder.uia_probe import control_type_token_from_id
+
+        return control_type_token_from_id(_uia_control_type_id(element))
+    except Exception:
+        return ""
+
+
 def _uia_focused_value(element: ctypes.c_void_p) -> dict[str, str] | None:
     try:
         name = _uia_current_bstr(element, _UIA_GET_CURRENT_NAME)
@@ -1659,7 +1669,11 @@ def _uia_focused_value(element: ctypes.c_void_p) -> dict[str, str] | None:
         value = ""
     if not name and not value:
         return None
-    return {"name": name, "value": value}
+    focused: dict[str, str] = {"name": name, "value": value}
+    control_type = _uia_focused_control_type(element)
+    if control_type:
+        focused["control_type"] = control_type
+    return focused
 
 
 def _combo_fields_from_element(element: ctypes.c_void_p) -> dict[str, str]:

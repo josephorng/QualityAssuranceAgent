@@ -5579,6 +5579,184 @@ def test_missed_typing_from_uia_delta_helpers() -> None:
     assert reason == "empty"
 
 
+def _browser_page_signals(page_title: str, url: str, control_type: str = "document") -> dict:
+    """Chromium-style focus: the page document is focused (name=title, value=URL)."""
+    focused = {"name": page_title, "value": url}
+    if control_type:
+        focused["control_type"] = control_type
+    return {
+        "foreground": {
+            "title": f"{page_title} - Google Chrome",
+            "process_name": "chrome.exe",
+        },
+        "focused": focused,
+    }
+
+
+def test_missed_typing_ignores_browser_page_navigation() -> None:
+    """A link click changes the page URL; that is navigation, not missed typing."""
+    from src.recorder.capture import _missed_typing_from_uia_delta
+
+    title = "天氣 - Google 搜尋"
+    before = _browser_page_signals(title, "https://www.google.com/search?q=%E5%A4%A9%E6%B0%A3")
+    after = _browser_page_signals(
+        title,
+        "https://www.google.com/search?q=%E5%A4%A9%E6%B0%A3&tbm=nws",
+    )
+    assert _missed_typing_from_uia_delta(before, after) == (None, None)
+
+    # Older signals have no control_type; the name/URL/title pattern still applies.
+    legacy_before = _browser_page_signals(
+        title, "https://www.google.com/search?q=%E5%A4%A9%E6%B0%A3", control_type=""
+    )
+    legacy_after = _browser_page_signals(
+        title,
+        "https://www.google.com/search?q=%E5%A4%A9%E6%B0%A3&tbm=nws",
+        control_type="",
+    )
+    assert _missed_typing_from_uia_delta(legacy_before, legacy_after) == (None, None)
+
+    # Focus moved from a text field to the page while the caret handle stayed the same.
+    field = _focused_signals("搜尋", "天氣", hwnd=100)
+    field["foreground"] = {"title": f"{title} - Google Chrome"}
+    page = _browser_page_signals(title, "https://www.google.com/search?q=%E5%A4%A9%E6%B0%A3")
+    page["caret"] = {"hwnd": 100, "rect": [0, 0, 0, 10]}
+    assert _missed_typing_from_uia_delta(field, page) == (None, None)
+
+
+def test_missed_typing_recovers_url_typed_into_edit_named_like_page() -> None:
+    """control_type=edit overrides the page-name pattern: this is typing, not navigation."""
+    from src.recorder.capture import _missed_typing_from_uia_delta
+
+    title = "天氣 - Google 搜尋"
+    before = _browser_page_signals(title, "https://example.com/", control_type="edit")
+    after = _browser_page_signals(title, "https://example.com/abc", control_type="edit")
+    assert _missed_typing_from_uia_delta(before, after) == ("abc", None)
+
+
+def test_missed_typing_recovers_text_typed_into_document_editor() -> None:
+    """Rich-text editors also report Document; their value is typed text, not a page URL."""
+    from src.recorder.capture import _missed_typing_from_uia_delta
+
+    plain_before = {
+        "foreground": {"title": "notes.txt - Notepad"},
+        "focused": {"name": "notes.txt", "value": "hello", "control_type": "document"},
+    }
+    plain_after = {
+        "foreground": {"title": "notes.txt - Notepad"},
+        "focused": {"name": "notes.txt", "value": "hello!", "control_type": "document"},
+    }
+    assert _missed_typing_from_uia_delta(plain_before, plain_after) == ("!", None)
+
+    url_before = {
+        "foreground": {"title": "Draft - WordPad"},
+        "focused": {"name": "Rich Text Editor", "value": "", "control_type": "document"},
+    }
+    url_after = {
+        "foreground": {"title": "Draft - WordPad"},
+        "focused": {
+            "name": "Rich Text Editor",
+            "value": "https://example.com",
+            "control_type": "document",
+        },
+    }
+    assert _missed_typing_from_uia_delta(url_before, url_after) == (
+        "https://example.com",
+        None,
+    )
+
+
+def test_uia_focused_value_reports_control_type() -> None:
+    """The focused signal carries the UIA control type the guard needs."""
+    from src.recorder import verify_signals
+    from src.recorder.uia_probe import _UIA_DOCUMENT_CONTROL_TYPE_ID
+
+    with patch.object(
+        verify_signals, "_uia_current_bstr", return_value="天氣 - Google 搜尋"
+    ), patch.object(
+        verify_signals,
+        "_uia_value_pattern_current",
+        return_value="https://www.google.com/search?q=x",
+    ), patch.object(
+        verify_signals,
+        "_uia_control_type_id",
+        return_value=_UIA_DOCUMENT_CONTROL_TYPE_ID,
+    ):
+        focused = verify_signals._uia_focused_value(object())
+
+    assert focused == {
+        "name": "天氣 - Google 搜尋",
+        "value": "https://www.google.com/search?q=x",
+        "control_type": "document",
+    }
+
+
+def test_missed_typing_still_recovers_address_bar_text() -> None:
+    """Typing a URL into the omnibox is real input and must still be recovered."""
+    from src.recorder.capture import _missed_typing_from_uia_delta
+
+    before = {
+        "foreground": {"title": "天氣 - Google 搜尋 - Google Chrome"},
+        "focused": {"name": "網址與搜尋列", "value": "https://www.google.com/"},
+    }
+    after = {
+        "foreground": {"title": "天氣 - Google 搜尋 - Google Chrome"},
+        "focused": {"name": "網址與搜尋列", "value": "https://example.com/"},
+    }
+    assert _missed_typing_from_uia_delta(before, after) == ("https://example.com/", None)
+
+
+def test_uia_ignores_link_navigation_between_clicks(tmp_path) -> None:
+    """Clicking a link navigates the page; the recorder must not emit a text_input."""
+    session = RecordingSession(runs_root=tmp_path)
+    restarts: list[str] = []
+
+    def _track_restart(*_args, reason: str = "", **_kwargs) -> None:
+        restarts.append(reason)
+
+    with _default_capture_window_patches(), patch(
+        "src.recorder.capture._capture_screenshot_at_point",
+        side_effect=_mock_screenshot,
+    ), patch.object(
+        RecordingSession,
+        "_restart_keyboard_listener",
+        side_effect=_track_restart,
+    ):
+        run_dir = session.start()
+        try:
+            from pynput.mouse import Button
+
+            session._last_settle_signals = _browser_page_signals(
+                "天氣 - Google 搜尋",
+                "https://www.google.com/search?q=%E5%A4%A9%E6%B0%A3",
+            )
+            session._on_mouse_click(100, 100, Button.left, True)
+            session._on_mouse_click(100, 100, Button.left, False)
+            time.sleep(_DOUBLE_CLICK_INTERVAL_S + 0.05)
+            session.wait_for_deferred_work()
+
+            # Clicking the "新聞" tab navigates the page. No keys were pressed.
+            session._last_settle_signals = _browser_page_signals(
+                "天氣 - Google 搜尋",
+                "https://www.google.com/search?q=%E5%A4%A9%E6%B0%A3&tbm=nws",
+            )
+            session._on_mouse_click(100, 140, Button.left, True)
+            session._on_mouse_click(100, 140, Button.left, False)
+            time.sleep(_DOUBLE_CLICK_INTERVAL_S + 0.05)
+            session.wait_for_deferred_work()
+        finally:
+            session.stop()
+
+    kinds = []
+    for idx in range(1, session.event_count() + 1):
+        raw = json.loads(
+            (run_dir / "events" / f"event_{idx:03d}.json").read_text(encoding="utf-8")
+        )
+        kinds.append(raw["kind"])
+    assert kinds == ["click", "click"]
+    assert "uia_focus_value_miss" not in restarts
+
+
 def test_uia_recovers_missed_typing_between_clicks(tmp_path) -> None:
     """Dead WH_KEYBOARD_LL: synthesize text_input from focused value growth."""
     session = RecordingSession(runs_root=tmp_path)

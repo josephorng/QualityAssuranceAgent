@@ -755,13 +755,23 @@ def uia_label_combine_name_value(name: str, value: str) -> str:
 
     Both non-empty and different → ``Name|Value``. Equal → one copy. Only one
     present → that side. Canonicalizes shell status tails on each side first.
+    When ``Name`` alone is a usable landmark label but combining ``Value``
+    makes it unusable (e.g. a Chrome hyperlink whose ``Value`` is a URL or
+    exceeds ``MAX_USABLE_UIA_LABEL_LEN``), keep ``Name`` so the control stays
+    on the UIA path.
     """
     name_c = canonicalize_uia_shell_status_label(name)
     value_c = canonicalize_uia_shell_status_label(value)
     if name_c and value_c:
         if name_c == value_c:
             return name_c
-        return f"{name_c}|{value_c}"
+        combined = f"{name_c}|{value_c}"
+        if (
+            is_usable_uia_landmark_label(name_c)
+            and not is_usable_uia_landmark_label(combined)
+        ):
+            return name_c
+        return combined
     return name_c or value_c
 
 
@@ -979,12 +989,16 @@ def efp_payload_opens_uia_hub(payload: dict[str, Any] | None) -> bool:
     ):
         return True
     # Empty-background container: drill already ran (``efp_host`` present).
-    # Exclude ``group``: Syncfusion/grid hosts (``Scrolling Region``, ``Data
-    # Area``) often miss the real button under the point; reopening them as the
-    # UIA hub steals the click from YOLO chrome (checkbox) / OCR text.
-    # ``list`` / ``pane`` / ``document`` / ``tree`` still reopen (Explorer Items
-    # View empty-background clicks).
-    if str(payload.get("control_type") or "").strip().lower() == "group":
+    # Exclude ``group`` and ``document``: Syncfusion/grid hosts (``Scrolling
+    # Region``, ``Data Area``) and browser web documents (``RootWebArea``)
+    # span the whole viewport and often miss the real control under the point;
+    # reopening them as the UIA hub steals the click from YOLO/OCR.
+    # ``list`` / ``pane`` / ``tree`` still reopen (Explorer Items View
+    # empty-background clicks).
+    if str(payload.get("control_type") or "").strip().lower() in {
+        "group",
+        "document",
+    }:
         return False
     return (
         isinstance(payload.get("efp_host"), dict)

@@ -1167,6 +1167,44 @@ def test_uia_label_combine_name_value() -> None:
     assert uia_label_combine_name_value("", "val") == "val"
     assert uia_label_combine_name_value("", "") == ""
     assert uia_label_combine_name_value("Excel - 已釘選", "1") == "Excel|1"
+    # Chrome hyperlink: Name is usable, Value is a URL -> keep Name only.
+    assert (
+        uia_label_combine_name_value(
+            "第 5 頁",
+            "https://www.google.com/search?q=%E5%A4%A9%E6%B0%A3&start=40",
+        )
+        == "第 5 頁"
+    )
+    # URL-only (no usable Name) still returns the URL so the landmark gate rejects it.
+    assert (
+        uia_label_combine_name_value("", "https://www.google.com/search?q=test")
+        == "https://www.google.com/search?q=test"
+    )
+
+
+def test_efp_payload_opens_uia_hub_for_hyperlink_with_url_value() -> None:
+    payload = {
+        "name": "第 5 頁",
+        "value": "https://www.google.com/search?q=%E5%A4%A9%E6%B0%A3&start=40&sa=N",
+        "bbox": [2504, 773, 27, 76],
+        "control_type": "hyperlink",
+    }
+    assert efp_payload_opens_uia_hub(payload) is True
+
+
+def test_efp_payload_opens_uia_hub_rejects_document_with_efp_host() -> None:
+    payload = {
+        "name": "天氣 - Google 搜尋",
+        "value": "https://www.google.com/search?q=%E5%A4%A9%E6%B0%A3&start=40",
+        "bbox": [1920, 114, 1921, 918],
+        "control_type": "document",
+        "efp_host": {
+            "name": "天氣 - Google 搜尋",
+            "control_type": "document",
+            "bbox": [1920, 114, 1921, 918],
+        },
+    }
+    assert efp_payload_opens_uia_hub(payload) is False
 
 
 def test_split_uia_name_value_label() -> None:

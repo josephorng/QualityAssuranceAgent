@@ -2015,6 +2015,50 @@ def _structural_entry_matches_by_title(item: dict[str, Any]) -> bool:
     return bool(class_name or process)
 
 
+def omit_appeared_for_next_skip_on_fail(
+    recorded: dict[str, Any],
+    next_windows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Drop ``appeared`` entries that match the next ``skip_on_fail`` step's windows.
+
+    When step ``i + 1`` is marked ``skip_on_fail`` (for example confirming an
+    overwrite dialog that may not appear on replay), requiring that dialog to
+    appear at the end of step ``i`` would fail step ``i`` before step ``i + 1``
+    can be skipped.
+    """
+    if not isinstance(recorded, dict):
+        return recorded
+    appeared = recorded.get("appeared")
+    if not isinstance(appeared, list) or not appeared or not next_windows:
+        return recorded
+    candidates = [win for win in next_windows if isinstance(win, dict)]
+    if not candidates:
+        return recorded
+    kept: list[Any] = []
+    changed = False
+    for item in appeared:
+        if isinstance(item, dict) and any(
+            _entries_match(
+                item,
+                candidate,
+                match_change=False,
+                match_title=_structural_entry_matches_by_title(item),
+            )
+            for candidate in candidates
+        ):
+            changed = True
+            continue
+        kept.append(item)
+    if not changed:
+        return recorded
+    updated = dict(recorded)
+    if kept:
+        updated["appeared"] = kept
+    else:
+        updated.pop("appeared", None)
+    return updated
+
+
 def disappeared_windows_still_present(
     recorded: dict[str, Any],
     live_windows: list[WindowInfo],

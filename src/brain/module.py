@@ -83,6 +83,7 @@ from src.recorder.window_snapshot import (
     WindowInfo,
     build_window_verify_predicate,
     disappeared_windows_still_present,
+    omit_appeared_for_next_skip_on_fail,
     omit_click_window_from_tool_calls,
     omit_foreground_when_structural,
     snapshot_top_level_windows,
@@ -765,6 +766,36 @@ class BrainModule:
         path = Path(value.strip())
         return str(path) if path.is_file() else None
 
+    @staticmethod
+    def _analysis_target_windows(analysis: dict[str, Any] | None) -> list[dict[str, Any]]:
+        """Collect recorded window descriptors targeted by an analyzed step."""
+        if not isinstance(analysis, dict):
+            return []
+        windows: list[dict[str, Any]] = []
+        tool_calls = analysis.get("tool_calls")
+        if isinstance(tool_calls, list):
+            for tc in tool_calls:
+                if not isinstance(tc, dict):
+                    continue
+                args = tc.get("arguments")
+                if not isinstance(args, dict):
+                    continue
+                for key in ("click_window", "start_click_window", "destination_click_window"):
+                    win = args.get(key)
+                    if isinstance(win, dict):
+                        windows.append(win)
+        window_verify = analysis.get("window_verify")
+        if isinstance(window_verify, dict):
+            click_win = window_verify.get("click_window")
+            if isinstance(click_win, dict):
+                windows.append(click_win)
+            disappeared = window_verify.get("disappeared")
+            if isinstance(disappeared, list):
+                for item in disappeared:
+                    if isinstance(item, dict):
+                        windows.append(item)
+        return windows
+
     def _current_window_verify(self) -> dict[str, Any]:
         verifies = getattr(self, "script_window_verifies", None)
         if not verifies:
@@ -772,12 +803,18 @@ class BrainModule:
         if self._script_step_index >= len(verifies):
             return {}
         value = verifies[self._script_step_index]
+        if isinstance(value, dict) and value.get("appeared"):
+            next_index = self._script_step_index + 1
+            next_skip, _next_continue_only = self._step_fail_policy(next_index)
+            if next_skip:
+                next_windows = self._analysis_target_windows(self._step_analysis(next_index))
+                value = omit_appeared_for_next_skip_on_fail(value, next_windows)
         if isinstance(value, dict) and window_verify_has_assertions(value):
             return value
         return {}
 
-    def _current_step_analysis(self) -> dict[str, Any] | None:
-        """Load ``analysis/event_NNN.json`` for the current script step, if any."""
+    def _step_analysis(self, step_index: int) -> dict[str, Any] | None:
+        """Load ``analysis/event_NNN.json`` for ``step_index``, if any."""
         script_path_raw = (os.environ.get(SCRIPT_PATH_ENV) or "").strip()
         if not script_path_raw:
             return None
@@ -786,7 +823,6 @@ class BrainModule:
 
             recording_dir = recording_run_dir(Path(script_path_raw))
             event_ids = self._script_event_indices
-            step_index = self._script_step_index
             event_index = (
                 event_ids[step_index]
                 if 0 <= step_index < len(event_ids)
@@ -803,8 +839,12 @@ class BrainModule:
         except Exception:
             return None
 
-    def _current_step_fail_policy(self) -> tuple[bool, bool]:
-        """Return ``(skip_on_fail, continue_only_on_fail)`` for the current step.
+    def _current_step_analysis(self) -> dict[str, Any] | None:
+        """Load ``analysis/event_NNN.json`` for the current script step, if any."""
+        return self._step_analysis(self._script_step_index)
+
+    def _step_fail_policy(self, step_index: int) -> tuple[bool, bool]:
+        """Return ``(skip_on_fail, continue_only_on_fail)`` for ``step_index``.
 
         Flags are mutually exclusive; ``continue_only_on_fail`` wins when both are set.
         """
@@ -813,10 +853,14 @@ class BrainModule:
             skip_on_fail_enabled,
         )
 
-        analysis = self._current_step_analysis()
+        analysis = self._step_analysis(step_index)
         continue_only = continue_only_on_fail_enabled(analysis)
         skip = skip_on_fail_enabled(analysis) and not continue_only
         return skip, continue_only
+
+    def _current_step_fail_policy(self) -> tuple[bool, bool]:
+        """Return ``(skip_on_fail, continue_only_on_fail)`` for the current step."""
+        return self._step_fail_policy(self._script_step_index)
 
     def _brain_result_after_skip_on_fail(
         self,

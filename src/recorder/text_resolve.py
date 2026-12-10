@@ -44,12 +44,21 @@ def _strip_ocr_caret(text: str) -> str:
     return cleaned
 
 
-def focused_uia_text_from_event(event: RecordedEvent) -> str | None:
+def focused_uia_text_from_event(
+    event: RecordedEvent,
+    run_dir: Path | None = None,
+) -> str | None:
     """Return non-empty ``signals_after.focused.value`` captured at record time."""
     debug = event.window_snapshot_debug
     if not isinstance(debug, dict):
         return None
     after = debug.get("signals_after")
+    if not isinstance(after, dict) and run_dir is not None:
+        from src.recorder.models import hydrate_window_snapshot_debug
+
+        hydrated = hydrate_window_snapshot_debug(run_dir, event.index, debug)
+        if isinstance(hydrated, dict):
+            after = hydrated.get("signals_after")
     if not isinstance(after, dict):
         return None
     focused = after.get("focused")
@@ -627,7 +636,7 @@ async def resolve_text_input_text(
     from src.recorder.text_choose import apply_text_choice_hard_rules
 
     recorded_text = event.text or ""
-    uia_text = focused_uia_text_from_event(event)
+    uia_text = focused_uia_text_from_event(event, run_dir=run_dir)
     ime = event.ime if isinstance(event.ime, dict) else None
     anchor = event.cursor_xy or event.anchor_click_xy
     if anchor is None:

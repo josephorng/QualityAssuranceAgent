@@ -720,12 +720,14 @@ async def _prepare_all_event_visions(
 def _hydrate_uia_text_from_event(
     text_resolution: dict[str, Any],
     event: RecordedEvent,
+    *,
+    run_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Fill empty ``uia_text`` / ``ime`` from the recorded event when present."""
     updated = dict(text_resolution)
     changed = False
     if not normalize_uia_text(updated.get("uia_text")):
-        uia = focused_uia_text_from_event(event)
+        uia = focused_uia_text_from_event(event, run_dir=run_dir)
         if uia:
             updated["uia_text"] = uia
             changed = True
@@ -795,7 +797,11 @@ async def _refine_all_text_resolutions(
 
         event = _reload_event_for_text_refine(prepared.event, run_dir=run_dir)
         prepared.event = event
-        text_resolution = _hydrate_uia_text_from_event(text_resolution, event)
+        text_resolution = _hydrate_uia_text_from_event(
+            text_resolution,
+            event,
+            run_dir=run_dir,
+        )
 
         if not needs_llm_text_choice(text_resolution):
             started = time.perf_counter()

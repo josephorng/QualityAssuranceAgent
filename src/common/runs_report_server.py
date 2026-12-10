@@ -534,10 +534,42 @@ def _resolve_event_media_path(run_dir: Path, raw: Any) -> Path | None:
     return candidate
 
 
-def _delete_recording_event_files(run_dir: Path, event_index: int, event: dict[str, Any]) -> None:
+def _collect_protected_media(run_dir: Path, events: list[Any]) -> set[Path]:
+    """Return resolved screenshot paths still referenced by surviving events."""
+    protected: set[Path] = set()
+    for ev in events:
+        if isinstance(ev, dict):
+            raw_paths = (ev.get("screenshot_path"), ev.get("end_screenshot_path"))
+        else:
+            raw_paths = (getattr(ev, "screenshot_path", None), getattr(ev, "end_screenshot_path", None))
+        for raw in raw_paths:
+            media = _resolve_event_media_path(run_dir, raw)
+            if media is not None:
+                try:
+                    protected.add(media.resolve())
+                except OSError:
+                    protected.add(media)
+    return protected
+
+
+def _delete_recording_event_files(
+    run_dir: Path,
+    event_index: int,
+    event: dict[str, Any],
+    *,
+    protected_media: set[Path] | None = None,
+) -> None:
+    def _is_protected(path: Path) -> bool:
+        if not protected_media:
+            return False
+        try:
+            return path.resolve() in protected_media
+        except OSError:
+            return path in protected_media
+
     for key in ("screenshot_path", "end_screenshot_path"):
         media = _resolve_event_media_path(run_dir, event.get(key))
-        if media is not None:
+        if media is not None and not _is_protected(media):
             _unlink_if_under_run(run_dir, media)
 
     for path in (
@@ -546,7 +578,8 @@ def _delete_recording_event_files(run_dir: Path, event_index: int, event: dict[s
         screenshot_path_for_event(run_dir, event_index),
         screenshot_path_for_event_end(run_dir, event_index),
     ):
-        _unlink_if_under_run(run_dir, path)
+        if not _is_protected(path):
+            _unlink_if_under_run(run_dir, path)
 
     yolo_dir = run_dir / "yolo_ocr"
     if yolo_dir.is_dir():
@@ -867,8 +900,26 @@ def purge_recording_events_from_session(
             raise ValueError(f"event not found: {event_index}")
         pending.append((event_index, event))
 
+    survivors: list[dict[str, Any]] = []
+    for path in _remaining_recording_event_paths(run_dir):
+        raw_ev = read_json(path, None)
+        if not isinstance(raw_ev, dict):
+            continue
+        try:
+            idx = int(raw_ev.get("index", 0))
+        except (TypeError, ValueError):
+            continue
+        if idx not in seen:
+            survivors.append(raw_ev)
+    protected_media = _collect_protected_media(run_dir, survivors)
+
     for event_index, event in pending:
-        _delete_recording_event_files(run_dir, event_index, event)
+        _delete_recording_event_files(
+            run_dir,
+            event_index,
+            event,
+            protected_media=protected_media,
+        )
     return _rewrite_session_event_list(run_dir)
 
 
@@ -891,6 +942,7 @@ def sync_recording_events(run_dir: Path, events: list[RecordedEvent]) -> dict[st
     (run_dir / "events").mkdir(parents=True, exist_ok=True)
 
     keep_indices = {int(event.index) for event in events}
+    protected_media = _collect_protected_media(run_dir, events)
     purged: list[int] = []
     events_dir = run_dir / "events"
     for path in list(events_dir.glob("event_*.json")):
@@ -904,7 +956,12 @@ def sync_recording_events(run_dir: Path, events: list[RecordedEvent]) -> dict[st
         except (TypeError, ValueError):
             continue
         if index not in keep_indices:
-            _delete_recording_event_files(run_dir, index, raw)
+            _delete_recording_event_files(
+                run_dir,
+                index,
+                raw,
+                protected_media=protected_media,
+            )
             purged.append(index)
 
     for event in events:

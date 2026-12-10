@@ -1308,16 +1308,31 @@ def test_efp_payload_opens_uia_hub_for_hyperlink_with_url_value() -> None:
     assert efp_payload_opens_uia_hub(payload) is True
 
 
-def test_efp_payload_opens_uia_hub_rejects_document_with_efp_host() -> None:
+def test_efp_payload_opens_uia_hub_allows_document_with_efp_host() -> None:
     payload = {
-        "name": "天氣 - Google 搜尋",
-        "value": "https://www.google.com/search?q=%E5%A4%A9%E6%B0%A3&start=40",
-        "bbox": [1920, 114, 1921, 918],
+        "name": "文件1",
+        "value": "",
+        "bbox": [1920, 213, 1383, 791],
         "control_type": "document",
         "efp_host": {
-            "name": "天氣 - Google 搜尋",
+            "name": "文件1",
             "control_type": "document",
-            "bbox": [1920, 114, 1921, 918],
+            "bbox": [1920, 213, 1383, 791],
+        },
+    }
+    assert efp_payload_opens_uia_hub(payload) is True
+
+
+def test_efp_payload_opens_uia_hub_still_rejects_group_with_efp_host() -> None:
+    payload = {
+        "name": "Scrolling Region",
+        "value": "",
+        "bbox": [100, 100, 800, 600],
+        "control_type": "group",
+        "efp_host": {
+            "name": "Scrolling Region",
+            "control_type": "group",
+            "bbox": [100, 100, 800, 600],
         },
     }
     assert efp_payload_opens_uia_hub(payload) is False

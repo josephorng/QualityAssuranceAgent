@@ -990,16 +990,13 @@ def efp_payload_opens_uia_hub(payload: dict[str, Any] | None) -> bool:
     ):
         return True
     # Empty-background container: drill already ran (``efp_host`` present).
-    # Exclude ``group`` and ``document``: Syncfusion/grid hosts (``Scrolling
-    # Region``, ``Data Area``) and browser web documents (``RootWebArea``)
-    # span the whole viewport and often miss the real control under the point;
-    # reopening them as the UIA hub steals the click from YOLO/OCR.
-    # ``list`` / ``pane`` / ``tree`` still reopen (Explorer Items View
-    # empty-background clicks).
-    if str(payload.get("control_type") or "").strip().lower() in {
-        "group",
-        "document",
-    }:
+    # Exclude ``group``: Syncfusion/grid hosts (``Scrolling Region``, ``Data
+    # Area``) often miss the real button under the point; reopening them as the
+    # UIA hub steals the click from YOLO chrome (checkbox) / OCR text.
+    # ``list`` / ``pane`` / ``document`` / ``tree`` still reopen (Explorer
+    # Items View and document canvas clicks; ``document`` subtarget misses
+    # fall back to YOLO/OCR during replay instead of clicking document center).
+    if str(payload.get("control_type") or "").strip().lower() == "group":
         return False
     return (
         isinstance(payload.get("efp_host"), dict)

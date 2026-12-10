@@ -9492,12 +9492,28 @@ async def _find_mouse_point_attempt(
                                 f"icons={chosen.icons!r}"
                             )
                         else:
-                            _log_info(
-                                "move_mouse uia_yolo_subtarget miss "
-                                f"anchor={fb_anchor!r} "
-                                f"hub={list(sub_hub.bbox)!r}; "
-                                "keeping UIA center"
-                            )
+                            if (
+                                str(uia_first_chosen.uia_control_type or "")
+                                .strip()
+                                .lower()
+                                == "document"
+                                and _fb_dx == 0
+                                and _fb_dy == 0
+                            ):
+                                _log_info(
+                                    "move_mouse uia_yolo_subtarget miss "
+                                    f"anchor={fb_anchor!r} "
+                                    f"hub={list(sub_hub.bbox)!r}; "
+                                    "document hub subtarget miss; falling back to YOLO+OCR"
+                                )
+                                uia_first_chosen = None
+                            else:
+                                _log_info(
+                                    "move_mouse uia_yolo_subtarget miss "
+                                    f"anchor={fb_anchor!r} "
+                                    f"hub={list(sub_hub.bbox)!r}; "
+                                    "keeping UIA center"
+                                )
 
     if uia_first_chosen is None:
         # Defer leftover OCR only when a UIA soft-select might skip it.

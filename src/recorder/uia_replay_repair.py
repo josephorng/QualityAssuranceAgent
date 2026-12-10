@@ -1489,6 +1489,14 @@ def _load_request_with_reason(
 
     if instruction and caption_role_from_instruction(instruction):
         return None, "caption_button_instruction"
+    if instruction:
+        from cua_mcp.instruction_offset import parse_mouse_target_instruction
+
+        _, offset_dx, offset_dy, _, _, _, _ = parse_mouse_target_instruction(
+            instruction
+        )
+        if offset_dx != 0 or offset_dy != 0:
+            return None, "pixel_offset_instruction"
     window = event.end_click_window if side == "end" else event.click_window
     recorded_window = _window_xywh(window if isinstance(window, dict) else None)
     if recorded_window is None:

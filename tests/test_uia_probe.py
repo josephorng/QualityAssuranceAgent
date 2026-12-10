@@ -52,6 +52,8 @@ from src.recorder.uia_probe import (
     control_type_id_from_token,
     _bring_uia_named_element_into_view_impl,
     _unique_data_item_hit_by_value,
+    _find_uia_leaf_by_efp_path_impl,
+    uia_value_matches,
     find_uia_data_item_by_name,
     find_uia_elements_by_name,
     is_oversized_uia_rect,
@@ -211,6 +213,120 @@ def test_unique_data_item_hit_by_value_rejects_zero_or_many() -> None:
     assert _unique_data_item_hit_by_value(hits, "Red-Hat10") is None
     assert _unique_data_item_hit_by_value(hits, "") is None
     assert _unique_data_item_hit_by_value([], "Red-Hat10") is None
+
+
+# Chrome hyperlink Values are page URLs. Same results page, new session tokens.
+_RECORDED_PAGE_10_URL = (
+    "https://www.google.com/search?q=%E5%A4%A9%E6%B0%A3&sca_esv=82ded7326e602344"
+    "&tbm=nws&sxsrf=AKL5yDi2XGUEhS-cVxBoCNqzq126zG9Asw:1796867036795"
+    "&ei=3AMaa-SJMPiM2roP4cy_2AU&start=90&sa=N"
+    "&ved=2ahUKEwjk576r28eYAxV4hlYBHWHmD1s4KBDy0wN6BAgfEBU"
+)
+_LIVE_PAGE_10_URL = (
+    "https://www.google.com/search?q=%E5%A4%A9%E6%B0%A3&sca_esv=82ded7326e602344"
+    "&tbm=nws&sxsrf=AKL5yDg5S3TNQvQyKplEdCIJo0_65YI9TA:1796868157725"
+    "&ei=PQgaa7jvK9ulvr0PjtKT4AE&start=90&sa=N"
+    "&ved=2ahUKEwj4gf_B38eYAxXbkq8BHQ7pBBw4MhDy0wN6BAgfEBU"
+)
+_LIVE_PAGE_8_URL = _LIVE_PAGE_10_URL.replace("start=90", "start=70")
+
+
+def test_uia_value_matches_url_ignores_session_params() -> None:
+    assert uia_value_matches(_RECORDED_PAGE_10_URL, _LIVE_PAGE_10_URL) is True
+    assert uia_value_matches(_LIVE_PAGE_10_URL, _LIVE_PAGE_10_URL) is True
+
+
+def test_uia_value_matches_url_keeps_page_identity() -> None:
+    # Different ``start`` is a different results page (page 8 vs page 10).
+    assert uia_value_matches(_RECORDED_PAGE_10_URL, _LIVE_PAGE_8_URL) is False
+    # Different host or path is a different link.
+    assert (
+        uia_value_matches(
+            "https://example.com/a?x=1", "https://example.org/a?x=1"
+        )
+        is False
+    )
+    assert uia_value_matches("https://example.com/a", "https://example.com/b") is False
+
+
+def test_uia_value_matches_plain_text_stays_strict() -> None:
+    assert uia_value_matches("Red-Hat10", "Red-Hat10") is True
+    assert uia_value_matches("Red-Hat10", "Lannie_CentOS8") is False
+    assert uia_value_matches("Red-Hat10", "") is False
+    assert uia_value_matches("https://example.com/a", "") is False
+    assert uia_value_matches("https://example.com/a", "Red-Hat10") is False
+
+
+def test_efp_path_impl_accepts_url_value_with_new_session_params(
+    monkeypatch,
+) -> None:
+    """Name+ControlType FindAll hit whose href differs only by session tokens."""
+    import src.recorder.uia_probe as uia_mod
+
+    sentinel = object()
+    monkeypatch.setattr(uia_mod, "_coinitialize_uia", lambda: (object(), False))
+    monkeypatch.setattr(uia_mod, "_create_uia_automation", lambda: sentinel)
+    monkeypatch.setattr(uia_mod, "_element_from_handle", lambda _a, _h: sentinel)
+    monkeypatch.setattr(
+        uia_mod,
+        "_resolve_ancestor_scope_element",
+        lambda _a, _root, _parents: (sentinel, False),
+    )
+    monkeypatch.setattr(uia_mod, "_element_bounding_xyxy", lambda _e: None)
+    monkeypatch.setattr(uia_mod, "_com_release", lambda _x: None)
+    live_hits = [
+        ((2140, 780, 40, 20), "第 10 頁", _LIVE_PAGE_10_URL, "hyperlink", []),
+        ((2100, 780, 40, 20), "第 8 頁", _LIVE_PAGE_8_URL, "hyperlink", []),
+    ]
+    monkeypatch.setattr(
+        uia_mod, "_collect_name_hits_under_root", lambda *_a, **_k: live_hits
+    )
+
+    hit = _find_uia_leaf_by_efp_path_impl(
+        42,
+        "第 10 頁",
+        _RECORDED_PAGE_10_URL,
+        control_type_id=None,
+        parents=[],
+    )
+    assert hit == ((2140, 780, 40, 20), "第 10 頁", _LIVE_PAGE_10_URL, "hyperlink")
+
+
+def test_efp_path_impl_rejects_wrong_page_or_ambiguous_url(monkeypatch) -> None:
+    import src.recorder.uia_probe as uia_mod
+
+    sentinel = object()
+    monkeypatch.setattr(uia_mod, "_coinitialize_uia", lambda: (object(), False))
+    monkeypatch.setattr(uia_mod, "_create_uia_automation", lambda: sentinel)
+    monkeypatch.setattr(uia_mod, "_element_from_handle", lambda _a, _h: sentinel)
+    monkeypatch.setattr(
+        uia_mod,
+        "_resolve_ancestor_scope_element",
+        lambda _a, _root, _parents: (sentinel, False),
+    )
+    monkeypatch.setattr(uia_mod, "_element_bounding_xyxy", lambda _e: None)
+    monkeypatch.setattr(uia_mod, "_com_release", lambda _x: None)
+
+    def run(live_hits):
+        monkeypatch.setattr(
+            uia_mod, "_collect_name_hits_under_root", lambda *_a, **_k: live_hits
+        )
+        return _find_uia_leaf_by_efp_path_impl(
+            42,
+            "第 10 頁",
+            _RECORDED_PAGE_10_URL,
+            control_type_id=None,
+            parents=[],
+        )
+
+    # Only a page-8 href carries the name: different page identity → no hit.
+    assert run([((2100, 780, 40, 20), "第 10 頁", _LIVE_PAGE_8_URL, "hyperlink", [])]) is None
+    # Two equivalent page-10 links → ambiguous → no hit.
+    two_same = [
+        ((2140, 780, 40, 20), "第 10 頁", _LIVE_PAGE_10_URL, "hyperlink", []),
+        ((2140, 900, 40, 20), "第 10 頁", _LIVE_PAGE_10_URL, "hyperlink", []),
+    ]
+    assert run(two_same) is None
 
 
 def test_find_uia_data_item_by_name_value_uses_findall_filter(

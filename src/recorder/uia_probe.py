@@ -28,6 +28,7 @@ from contextvars import ContextVar
 from ctypes import wintypes
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator, TypeVar
+from urllib.parse import parse_qsl, urlsplit
 
 from cua_mcp.geometry import (
     intersection_area_xywh,
@@ -5042,6 +5043,58 @@ def _snapshot_uia_screen_impl(
                 pass
 
 
+# Query keys that Google regenerates per render or browser session. They do not
+# change which page a hyperlink opens, so they are ignored when two URL Values
+# are compared. Page-identity keys (``q``, ``start``, ``tbm``, ...) are kept, so
+# a different results page still mismatches.
+_VOLATILE_URL_QUERY_KEYS = frozenset(
+    {"sxsrf", "ei", "ved", "sca_esv", "biw", "bih", "gsessionid", "sa"}
+)
+
+
+def _http_url_identity(
+    value: str,
+) -> tuple[str, str, str, tuple[tuple[str, str], ...], str] | None:
+    """Comparable identity for an http(s) URL, or ``None`` for other text."""
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        return None
+    query = tuple(
+        sorted(
+            (key, val)
+            for key, val in parse_qsl(parts.query, keep_blank_values=True)
+            if key.lower() not in _VOLATILE_URL_QUERY_KEYS
+        )
+    )
+    return (
+        parts.scheme.lower(),
+        parts.netloc.lower(),
+        parts.path or "/",
+        query,
+        parts.fragment,
+    )
+
+
+def uia_value_matches(recorded: Any, live: Any) -> bool:
+    """True when a live UIA Value matches the recorded Value.
+
+    Exact strip-equality, except that two http(s) URLs match when they agree on
+    scheme, host, path, fragment, and every query parameter outside
+    ``_VOLATILE_URL_QUERY_KEYS``. Chrome hyperlinks expose their ``href`` as
+    Value, and Google results URLs change ``sxsrf``/``ei``/``ved`` on each
+    session, so exact equality rejects the same link on replay.
+    """
+    rec = str(recorded or "").strip()
+    liv = str(live or "").strip()
+    if rec == liv:
+        return True
+    rec_id = _http_url_identity(rec)
+    return rec_id is not None and rec_id == _http_url_identity(liv)
+
+
 def _unique_data_item_hit_by_value(
     hits: list[tuple[RectXywh, str, str, str]],
     value: str,
@@ -5064,7 +5117,7 @@ def _unique_data_item_hit_by_value(
         ):
             continue
         bbox, live_name, live_value = item[0], item[1], item[2]
-        if str(live_value or "").strip() != target:
+        if not uia_value_matches(target, live_value):
             continue
         matched.append(
             (
@@ -5744,7 +5797,7 @@ def _find_uia_leaf_by_efp_path_impl(
             if str(live_name or "").strip() != target:
                 continue
             if target_value and str(live_value or "").strip():
-                if str(live_value or "").strip() != target_value:
+                if not uia_value_matches(target_value, live_value):
                     continue
             if not parents_chains_agree(parents, live_parents):
                 continue
@@ -5998,7 +6051,7 @@ def _bring_uia_named_element_into_view_impl(
             matched = [
                 item
                 for item in candidates
-                if str(item[2] or "").strip() == target_value
+                if uia_value_matches(target_value, item[2])
             ]
         else:
             matched = list(candidates)

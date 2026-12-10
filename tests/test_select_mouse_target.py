@@ -11011,6 +11011,26 @@ def test_efp_identity_and_parents_agree_at_helpers() -> None:
     )
 
 
+def test_efp_name_value_matches_accepts_url_value_with_new_session_params() -> None:
+    """Constellation verify must not reject a hyperlink whose href only changed session tokens."""
+    from cua_mcp.select_mouse_target import _efp_name_value_matches
+
+    recorded = (
+        "https://www.google.com/search?q=%E5%A4%A9%E6%B0%A3&sxsrf=OLD:1"
+        "&ei=OLD&start=90&ved=OLD"
+    )
+    live = (
+        "https://www.google.com/search?q=%E5%A4%A9%E6%B0%A3&sxsrf=NEW:2"
+        "&ei=NEW&start=90&ved=NEW"
+    )
+    assert _efp_name_value_matches("第 10 頁", live, "第 10 頁", recorded) is True
+    # Same name, different results page → still rejected.
+    wrong_page = live.replace("start=90", "start=70")
+    assert _efp_name_value_matches("第 10 頁", wrong_page, "第 10 頁", recorded) is False
+    # Non-URL Value keeps strict equality.
+    assert _efp_name_value_matches("Cell", "Red-Hat11", "Cell", "Red-Hat10") is False
+
+
 def test_detect_mouse_targets_keeps_side_by_side_overlapping_elements_separate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

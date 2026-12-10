@@ -4909,7 +4909,13 @@ def _efp_name_value_matches(
     recorded_name: str,
     recorded_value: str,
 ) -> bool:
-    """True when live EFP matches recorded Name/Value (strip equality)."""
+    """True when live EFP matches recorded Name/Value.
+
+    Name is strip-equal. Value is strip-equal, or two http(s) URLs that agree
+    apart from per-session query params (see ``uia_value_matches``).
+    """
+    from src.recorder.uia_probe import uia_value_matches
+
     rn = str(recorded_name or "").strip()
     rv = str(recorded_value or "").strip()
     ln = str(live_name or "").strip()
@@ -4918,7 +4924,7 @@ def _efp_name_value_matches(
         return True
     if rn and ln != rn:
         return False
-    if rv and lv != rv:
+    if rv and not uia_value_matches(rv, lv):
         return False
     return True
 
@@ -6405,6 +6411,10 @@ def _filter_uia_anchor_by_name_then_value(
         if not value_d:
             return True
         if value_d == value_query:
+            return True
+        from src.recorder.uia_probe import uia_value_matches
+
+        if uia_value_matches(value_query, value_d):
             return True
         query_tail = value_query.split("|")[-1].strip()
         det_tail = value_d.split("|")[-1].strip()

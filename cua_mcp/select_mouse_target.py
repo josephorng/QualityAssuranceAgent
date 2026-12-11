@@ -6550,6 +6550,7 @@ def _try_uia_first_unique_select(
     landmark_geometry: dict[str, Any] | None = None,
     recorded_efp_name: str | None = None,
     recorded_efp_value: str | None = None,
+    recorded_efp_control_type: str | None = None,
     hub_source: str | None = None,
     recorded_efp_parents: list[dict[str, str]] | None = None,
     point_probe_fn: Any | None = None,
@@ -6702,7 +6703,8 @@ def _try_uia_first_unique_select(
         if not raw_name:
             return None
         raw_value = str(recorded_efp_value or "").strip()
-        type_id = control_type_id_from_token(token)
+        efp_ct_token = str(recorded_efp_control_type or "").strip().lower()
+        type_id = control_type_id_from_token(efp_ct_token or token)
         lookup_parents = parents
         if token == "scrollbar" and parents:
             from src.recorder.uia_probe import _efp_parent_signature_is_scrollbar
@@ -8592,6 +8594,7 @@ async def _find_mouse_point_attempt(
                 landmark_geometry=landmark_geometry,
                 recorded_efp_name=recorded_efp_name,
                 recorded_efp_value=recorded_efp_value,
+                recorded_efp_control_type=recorded_efp_control_type,
                 hub_source=hub_source,
                 recorded_efp_parents=recorded_efp_parents,
                 data_item_lookup_fn=_data_item_lookup_by_name,

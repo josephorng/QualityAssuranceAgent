@@ -3566,6 +3566,7 @@ class RecordingSession:
         so title-bar close still diffs against the pre-click window list without
         enumerating windows inside ``WH_MOUSE_LL``.
         """
+        settle_frame, settle_latch_note = self._latch_settle_frame(x, y)
         _ = run_dir
         windows_before = self._cached_windows_before()
         signals_before = self._cached_signals_before()
@@ -3591,7 +3592,6 @@ class RecordingSession:
             signals_before = _merge_idle_efp_scroll_into_signals(signals_before, idle)
             self._pending_signals_before = signals_before
             self._left_press_signals[seq] = signals_before
-        settle_frame, settle_latch_note = self._latch_settle_frame(x, y)
         self._enqueue(
             _DeferredCaptureJob(
                 action="pending_left_press",
@@ -3609,6 +3609,7 @@ class RecordingSession:
 
     def _capture_pending_right_press(self, run_dir: Path, x: int, y: int) -> None:
         """Reuse the settle-loop window cache; defer only the right-press before-shot."""
+        settle_frame, settle_latch_note = self._latch_settle_frame(x, y)
         _ = run_dir
         windows_before = self._cached_windows_before()
         signals_before = self._cached_signals_before()
@@ -3628,7 +3629,6 @@ class RecordingSession:
             self._right_press_efp_idle[seq] = self._idle_efp_payload_near_press_locked(
                 x, y
             )
-        settle_frame, settle_latch_note = self._latch_settle_frame(x, y)
         self._enqueue(
             _DeferredCaptureJob(
                 action="pending_right_press",

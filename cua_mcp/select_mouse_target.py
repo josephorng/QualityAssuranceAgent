@@ -4977,7 +4977,10 @@ def _efp_leaf_meta_agree_at(
     *,
     recorded_efp_control_type: str | None = None,
     recorded_efp_toggle_state: str | None = None,
+    recorded_efp_parents: list[dict[str, str]] | None = None,
+    hwnd: int | None = None,
     leaf_meta_probe_fn: Any | None = None,
+    tree_match_fn: Any | None = None,
     log_prefix: str = "move_mouse",
 ) -> bool:
     """Validate live EFP ``control_type`` and TogglePattern presence at ``(cx, cy)``.
@@ -4989,6 +4992,48 @@ def _efp_leaf_meta_agree_at(
     rec_toggle = str(recorded_efp_toggle_state or "").strip().lower()
     if not rec_ct and not rec_toggle:
         return True
+
+    def _try_tree_fallback(reason: str) -> bool:
+        if not rec_ct:
+            return False
+        try:
+            if tree_match_fn is not None:
+                ok = bool(
+                    tree_match_fn(
+                        int(cx),
+                        int(cy),
+                        control_type=rec_ct,
+                        parents=recorded_efp_parents,
+                        toggle_state=rec_toggle,
+                    )
+                )
+            elif hwnd is not None and int(hwnd or 0) > 0:
+                from src.recorder.uia_probe import efp_tree_match_at_point
+
+                ok = efp_tree_match_at_point(
+                    int(hwnd),
+                    int(cx),
+                    int(cy),
+                    control_type=rec_ct,
+                    parents=recorded_efp_parents,
+                    toggle_state=rec_toggle,
+                )
+            else:
+                return False
+        except Exception as exc:
+            _log_info(
+                f"{log_prefix} efp_tree_fallback error "
+                f"center=[{int(cx)},{int(cy)}] err={exc!r}"
+            )
+            return False
+        if ok:
+            _log_info(
+                f"{log_prefix} efp_tree_fallback_hit "
+                f"center=[{int(cx)},{int(cy)}] "
+                f"reason={reason!r} recorded={rec_ct!r}"
+            )
+        return ok
+
     try:
         if leaf_meta_probe_fn is not None:
             meta = leaf_meta_probe_fn(int(cx), int(cy))
@@ -5011,6 +5056,8 @@ def _efp_leaf_meta_agree_at(
             f"center=[{int(cx)},{int(cy)}] "
             f"recorded={rec_ct!r} live={live_ct!r}"
         )
+        if _try_tree_fallback("efp_control_type_miss"):
+            return True
         return False
     if rec_toggle:
         if not live_toggle:
@@ -5019,6 +5066,8 @@ def _efp_leaf_meta_agree_at(
                 f"center=[{int(cx)},{int(cy)}] "
                 f"recorded_toggle={rec_toggle!r}"
             )
+            if _try_tree_fallback("efp_toggle_pattern_miss"):
+                return True
             return False
         if live_toggle != rec_toggle:
             _log_info(
@@ -5038,9 +5087,11 @@ def _efp_identity_and_parents_agree_at(
     recorded_efp_parents: list[dict[str, str]] | None = None,
     recorded_efp_control_type: str | None = None,
     recorded_efp_toggle_state: str | None = None,
+    hwnd: int | None = None,
     point_probe_fn: Any | None = None,
     parents_probe_fn: Any | None = None,
     leaf_meta_probe_fn: Any | None = None,
+    tree_match_fn: Any | None = None,
     require_name_value: bool = True,
     log_prefix: str = "move_mouse",
 ) -> bool:
@@ -5083,7 +5134,10 @@ def _efp_identity_and_parents_agree_at(
         int(cy),
         recorded_efp_control_type=recorded_efp_control_type,
         recorded_efp_toggle_state=recorded_efp_toggle_state,
+        recorded_efp_parents=recorded_efp_parents,
+        hwnd=hwnd,
         leaf_meta_probe_fn=leaf_meta_probe_fn,
+        tree_match_fn=tree_match_fn,
         log_prefix=log_prefix,
     )
 
@@ -10614,6 +10668,16 @@ async def _find_mouse_point_attempt(
                 "move_mouse: soft YOLO EFP name/value after empty UIA snapshot "
                 f"vision_mode={vision_mode!r} center=[{chosen.cx},{chosen.cy}]"
             )
+        gate_hwnd: int | None = None
+        if click_window:
+            try:
+                from src.recorder.window_snapshot import find_matching_click_window
+
+                live_win = find_matching_click_window(click_window)
+                if live_win is not None and int(live_win.hwnd or 0) > 0:
+                    gate_hwnd = int(live_win.hwnd)
+            except Exception:
+                gate_hwnd = None
         if not _efp_identity_and_parents_agree_at(
             int(chosen.cx),
             int(chosen.cy),
@@ -10622,6 +10686,7 @@ async def _find_mouse_point_attempt(
             recorded_efp_parents=recorded_efp_parents,
             recorded_efp_control_type=recorded_efp_control_type,
             recorded_efp_toggle_state=recorded_efp_toggle_state,
+            hwnd=gate_hwnd,
             require_name_value=hard_nv,
             log_prefix="move_mouse yolo_ocr_efp_gate",
         ):

@@ -292,6 +292,45 @@ def test_efp_path_impl_accepts_url_value_with_new_session_params(
     assert hit == ((2140, 780, 40, 20), "第 10 頁", _LIVE_PAGE_10_URL, "hyperlink")
 
 
+def test_efp_path_impl_matches_unnamed_typed_child_in_named_wrapper_pane(
+    monkeypatch,
+) -> None:
+    """WinForms wrapper Pane holds the Name while inner Edit has Name == ''."""
+    import src.recorder.uia_probe as uia_mod
+
+    sentinel = object()
+    parents = [
+        {"control_type": "pane", "name": "密碼|Textbox|txt_Password", "automation_id": "txt_Password"},
+        {"name": "登入系統|Form|wmLogin", "automation_id": "wmLogin"},
+    ]
+    monkeypatch.setattr(uia_mod, "_coinitialize_uia", lambda: (object(), False))
+    monkeypatch.setattr(uia_mod, "_create_uia_automation", lambda: sentinel)
+    monkeypatch.setattr(uia_mod, "_element_from_handle", lambda _a, _h: sentinel)
+    monkeypatch.setattr(
+        uia_mod,
+        "_resolve_ancestor_scope_element",
+        lambda _a, _root, _parents: (sentinel, True),
+    )
+    monkeypatch.setattr(uia_mod, "_element_bounding_xyxy", lambda _e: None)
+    monkeypatch.setattr(uia_mod, "_com_release", lambda _x: None)
+    monkeypatch.setattr(uia_mod, "_collect_name_hits_under_root", lambda *_a, **_k: [])
+    monkeypatch.setattr(uia_mod, "_collect_name_hits_via_raw_walker", lambda *_a, **_k: [])
+    monkeypatch.setattr(
+        uia_mod,
+        "_collect_typed_hits_under_root",
+        lambda *_a, **_k: [((897, 433, 158, 21), "", "", "input", parents)],
+    )
+
+    hit = _find_uia_leaf_by_efp_path_impl(
+        42,
+        "密碼|Textbox|txt_Password",
+        "",
+        control_type_id=50004,
+        parents=parents,
+    )
+    assert hit == ((897, 433, 158, 21), "", "", "input")
+
+
 def test_efp_path_impl_rejects_wrong_page_or_ambiguous_url(monkeypatch) -> None:
     import src.recorder.uia_probe as uia_mod
 

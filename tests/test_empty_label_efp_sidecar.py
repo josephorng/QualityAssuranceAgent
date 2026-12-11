@@ -108,6 +108,41 @@ def test_empty_label_efp_verify_vetoes_on_parents_control_type_or_missing_toggle
     )
 
 
+def test_efp_control_type_miss_rescued_by_tree_fallback_when_overlapping() -> None:
+    recorded_parents = [
+        {"control_type": "pane", "name": "密碼|Textbox|txt_Password"},
+        {"name": "登入系統|Form|wmLogin"},
+    ]
+    # Overlapping tree_item wins ElementFromPoint, but UIA tree has matching input at (976, 443)
+    assert (
+        _efp_identity_and_parents_agree_at(
+            976,
+            443,
+            recorded_efp_parents=recorded_parents,
+            recorded_efp_control_type="input",
+            parents_probe_fn=lambda _x, _y: recorded_parents,
+            leaf_meta_probe_fn=lambda _x, _y: {"control_type": "tree_item"},
+            tree_match_fn=lambda _x, _y, **_kw: True,
+            require_name_value=False,
+        )
+        is True
+    )
+    # Still rejects when tree fallback finds no matching control at (976, 443)
+    assert (
+        _efp_identity_and_parents_agree_at(
+            976,
+            443,
+            recorded_efp_parents=recorded_parents,
+            recorded_efp_control_type="input",
+            parents_probe_fn=lambda _x, _y: recorded_parents,
+            leaf_meta_probe_fn=lambda _x, _y: {"control_type": "tree_item"},
+            tree_match_fn=lambda _x, _y, **_kw: False,
+            require_name_value=False,
+        )
+        is False
+    )
+
+
 def test_idle_empty_label_button_latches_and_reuses_for_press(tmp_path) -> None:
     from src.recorder.capture import RecordingSession
 

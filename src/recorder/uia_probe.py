@@ -2576,6 +2576,139 @@ def efp_leaf_meta_at_point(x: int, y: int) -> dict[str, str]:
     return dict(result) if isinstance(result, dict) else {}
 
 
+def _efp_tree_match_at_point_impl(
+    hwnd: int,
+    x: int,
+    y: int,
+    control_type: str,
+    parents: list[dict[str, str]] | None,
+    toggle_state: str = "",
+) -> bool:
+    """Return True if a UIA descendant of ``hwnd`` matching type/parents contains ``(x, y)``."""
+    ct_token = str(control_type or "").strip().lower()
+    ct_id = control_type_id_from_token(ct_token)
+    if not int(hwnd or 0) or ct_id is None or int(ct_id) <= 0:
+        return False
+
+    ole32, initialized_here = _coinitialize_uia()
+    if ole32 is None:
+        return False
+
+    automation: ctypes.c_void_p | None = None
+    window_root: ctypes.c_void_p | None = None
+    type_cond: ctypes.c_void_p | None = None
+    found: ctypes.c_void_p | None = None
+    try:
+        automation = _create_uia_automation()
+        if automation is None:
+            return False
+        window_root = _element_from_handle(automation, int(hwnd))
+        if window_root is None:
+            return False
+        type_cond = _create_control_type_condition(automation, int(ct_id))
+        if type_cond is None:
+            return False
+        find_all = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        )(_com_vtable(window_root, _UIA_FIND_ALL + 1)[_UIA_FIND_ALL])
+        found_ptr = ctypes.c_void_p()
+        hr = find_all(
+            window_root,
+            _TREE_SCOPE_DESCENDANTS,
+            type_cond,
+            ctypes.byref(found_ptr),
+        )
+        if hr != _S_OK or not found_ptr:
+            return False
+        found = found_ptr
+        get_length = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_int),
+        )(_com_vtable(found, _UIA_ARRAY_GET_LENGTH + 1)[_UIA_ARRAY_GET_LENGTH])
+        get_element = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_void_p),
+        )(_com_vtable(found, _UIA_ARRAY_GET_ELEMENT + 1)[_UIA_ARRAY_GET_ELEMENT])
+        length = ctypes.c_int(0)
+        if get_length(found, ctypes.byref(length)) != _S_OK:
+            return False
+        px, py = int(x), int(y)
+        rec_toggle = str(toggle_state or "").strip().lower()
+        hit_count = min(int(length.value), _NAME_FINDALL_MAX_HITS)
+        for index in range(hit_count):
+            elem_ptr = ctypes.c_void_p()
+            if get_element(found, index, ctypes.byref(elem_ptr)) != _S_OK or not elem_ptr:
+                continue
+            element = elem_ptr
+            try:
+                bounds = _element_bounding_xyxy(element)
+                if bounds is None:
+                    continue
+                left, top, right, bottom = (int(v) for v in bounds)
+                if not (left <= px <= right and top <= py <= bottom):
+                    continue
+                if rec_toggle:
+                    live_toggle = str(_element_toggle_state(element) or "").strip().lower()
+                    if not live_toggle:
+                        continue
+                if parents:
+                    live_parents = _element_parents_chain(automation, element)
+                    if not parents_chains_agree(parents, live_parents):
+                        continue
+                return True
+            finally:
+                _com_release(element)
+        return False
+    except Exception:
+        return False
+    finally:
+        _com_release(found)
+        _com_release(type_cond)
+        _com_release(window_root)
+        _com_release(automation)
+        if initialized_here:
+            try:
+                ole32.CoUninitialize()
+            except Exception:
+                pass
+
+
+def efp_tree_match_at_point(
+    hwnd: int,
+    x: int,
+    y: int,
+    *,
+    control_type: str,
+    parents: list[dict[str, str]] | None = None,
+    toggle_state: str = "",
+) -> bool:
+    """Check UIA tree under ``hwnd`` for a control matching type/parents at ``(x, y)``."""
+    from src.recorder.uia_thread import uia_call
+
+    try:
+        return bool(
+            uia_call(
+                _efp_tree_match_at_point_impl,
+                int(hwnd),
+                int(x),
+                int(y),
+                str(control_type or ""),
+                parents,
+                str(toggle_state or ""),
+                timeout_s=2.5,
+            )
+        )
+    except Exception:
+        return False
+
+
 def _efp_point_child_hit_dict(
     element: ctypes.c_void_p,
 ) -> dict[str, Any] | None:
@@ -5662,6 +5795,88 @@ def _collect_name_hits_under_root(
         _com_release(type_cond)
 
 
+def _collect_typed_hits_under_root(
+    root: ctypes.c_void_p,
+    automation: ctypes.c_void_p,
+    control_type_id: int,
+    *,
+    window_xywh: RectXywh | None,
+) -> list[tuple[RectXywh, str, str, str, list[dict[str, str]]]]:
+    """FindAll hits under ``root`` by ControlTypeId alone (e.g. unnamed child in named Pane)."""
+    if int(control_type_id or 0) <= 0:
+        return []
+    type_cond: ctypes.c_void_p | None = None
+    found: ctypes.c_void_p | None = None
+    out: list[tuple[RectXywh, str, str, str, list[dict[str, str]]]] = []
+    try:
+        type_cond = _create_control_type_condition(automation, int(control_type_id))
+        if type_cond is None:
+            return []
+        find_all = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        )(_com_vtable(root, _UIA_FIND_ALL + 1)[_UIA_FIND_ALL])
+        found_ptr = ctypes.c_void_p()
+        hr = find_all(
+            root,
+            _TREE_SCOPE_DESCENDANTS,
+            type_cond,
+            ctypes.byref(found_ptr),
+        )
+        if hr != _S_OK or not found_ptr:
+            return []
+        found = found_ptr
+        get_length = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_int),
+        )(_com_vtable(found, _UIA_ARRAY_GET_LENGTH + 1)[_UIA_ARRAY_GET_LENGTH])
+        get_element = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_void_p),
+        )(_com_vtable(found, _UIA_ARRAY_GET_ELEMENT + 1)[_UIA_ARRAY_GET_ELEMENT])
+        length = ctypes.c_int(0)
+        if get_length(found, ctypes.byref(length)) != _S_OK:
+            return []
+        hit_count = min(int(length.value), _NAME_FINDALL_MAX_HITS)
+        for index in range(hit_count):
+            elem_ptr = ctypes.c_void_p()
+            if get_element(found, index, ctypes.byref(elem_ptr)) != _S_OK or not elem_ptr:
+                continue
+            element = elem_ptr
+            try:
+                xywh = _positive_xywh_from_element(element, window_xywh)
+                if xywh is None:
+                    continue
+                _label, live_name, live_value = _element_label_parts(element)
+                ct = control_type_token_from_id(
+                    _element_control_type(element, cached=False)
+                )
+                parents = _element_parents_chain(automation, element)
+                out.append(
+                    (
+                        xywh,
+                        str(live_name or ""),
+                        str(live_value or ""),
+                        str(ct or ""),
+                        parents,
+                    )
+                )
+            finally:
+                _com_release(element)
+        return out
+    except Exception:
+        return []
+    finally:
+        _com_release(found)
+        _com_release(type_cond)
+
+
 def _collect_name_hits_via_raw_walker(
     root: ctypes.c_void_p,
     automation: ctypes.c_void_p,
@@ -5801,6 +6016,30 @@ def _find_uia_leaf_by_efp_path_impl(
             if not parents_chains_agree(parents, live_parents):
                 continue
             matched.append((bbox, live_name, live_value, live_ct))
+        if (
+            len(matched) == 0
+            and scope_owned
+            and control_type_id is not None
+            and int(control_type_id) > 0
+            and parents
+            and str(parents[0].get("name") or "").strip() == target
+        ):
+            typed_hits = _collect_typed_hits_under_root(
+                scope,
+                automation,
+                int(control_type_id),
+                window_xywh=window_xywh,
+            )
+            for bbox, live_name, live_value, live_ct, live_parents in typed_hits:
+                live_name_s = str(live_name or "").strip()
+                if live_name_s and live_name_s != target:
+                    continue
+                if target_value and str(live_value or "").strip():
+                    if not uia_value_matches(target_value, live_value):
+                        continue
+                if not parents_chains_agree(parents, live_parents):
+                    continue
+                matched.append((bbox, live_name, live_value, live_ct))
         if len(matched) == 0 and parents:
             parent_name = str(parents[0].get("name") or "").strip()
             if parent_name:

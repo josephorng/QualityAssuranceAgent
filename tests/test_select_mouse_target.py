@@ -3051,6 +3051,28 @@ def test_create_scrollbar_skips_when_union_overlaps_input() -> None:
     assert not any(d.class_name == "scrollbar" for d in out)
 
 
+def test_create_scrollbar_allows_input_outside_end_arrow_within_main_expand() -> None:
+    from cua_mcp.scrollbar_arrows import create_scrollbars_from_arrow_pairs
+
+    # Matches Chrome's 2px toolbar separator (y=114..116) sitting just above
+    # the top scrollbar arrow (y=119..132), within the +4px main-axis expand.
+    separator = _detection_from_bbox((0, 114, 1920, 2), YOLO_CLASS_INPUT)
+    up = _detection_from_bbox(
+        (1904, 119, 15, 13),
+        YOLO_CLASS_ELEMENT,
+        icons=[{"chinese_id": "向上三角"}],
+    )
+    down = _detection_from_bbox(
+        (1904, 1015, 14, 13),
+        YOLO_CLASS_ELEMENT,
+        icons=[{"chinese_id": "向下三角"}],
+    )
+    out = create_scrollbars_from_arrow_pairs([separator, up, down])
+    scrollbars = [d for d in out if d.class_name == "scrollbar"]
+    assert len(scrollbars) == 1
+    assert scrollbars[0].bbox == (1902, 115, 19, 917)
+
+
 def test_create_scrollbar_ignores_text_overlapping_end_arrow() -> None:
     from cua_mcp.scrollbar_arrows import create_scrollbars_from_arrow_pairs
 

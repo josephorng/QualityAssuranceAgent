@@ -732,10 +732,11 @@ def create_scrollbars_from_arrow_pairs(
 
     Pairs ``向上/下V箭頭``, ``向上/下三角``, ``向左/右V箭頭``, and ``向左/右三角``
     when both ends share a column (vertical) or row (horizontal). The scrollbar
-    bbox is the union of the two arrow boxes, then widened by
+    bbox is the union of the two arrow boxes, widened by
     :data:`_CREATE_SCROLLBAR_CROSS_EXPAND_PX` on each side of the cross axis
-    and lengthened by :data:`_FIT_SCROLLBAR_MAIN_EXPAND_PX` past each end.
-    Skips pairs whose (expanded) union overlaps any text, input, or an existing
+    and—after overlap validation—lengthened by
+    :data:`_FIT_SCROLLBAR_MAIN_EXPAND_PX` past each end. Skips pairs whose
+    cross-expanded union overlaps any text, input, or an existing
     **same-orientation** scrollbar (YOLO miss-fill only; V+H corner clips are
     allowed), except text that overlaps a directional end arrow (OCR-on-glyph
     noise). Each detection is used in at most one created pair. Matched ends
@@ -780,17 +781,17 @@ def create_scrollbars_from_arrow_pairs(
             if si in used or ei in used:
                 continue
             start, end = out[si], out[ei]
-            proposed = _expand_scrollbar_bbox_main_axis(
-                _expand_scrollbar_bbox_cross_axis(
-                    merge_two_boxes(start.bbox, end.bbox),
-                    vertical=vertical,
-                ),
+            base = _expand_scrollbar_bbox_cross_axis(
+                merge_two_boxes(start.bbox, end.bbox),
                 vertical=vertical,
             )
             if not _proposed_pair_bbox_valid(
-                proposed, out, reject_scrollbar_overlap=True
+                base, out, reject_scrollbar_overlap=True
             ):
                 continue
+            proposed = _expand_scrollbar_bbox_main_axis(
+                base, vertical=vertical
+            )
 
             out.append(
                 _rebuild_detection(

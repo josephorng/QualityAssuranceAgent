@@ -204,7 +204,7 @@ async def test_process_step_skip_verification_advances_without_checks(monkeypatc
 async def test_process_step_skip_verification_fails_actor_without_verifier(
     monkeypatch,
 ) -> None:
-    brain = _brain_for_process_step()
+    brain = _brain_for_process_step(max_step_attempts=1)
     brain.loop = AsyncMock(return_value=False)
     monkeypatch.setenv(SKIP_VERIFICATION_ENV, "1")
 
@@ -214,7 +214,7 @@ async def test_process_step_skip_verification_fails_actor_without_verifier(
     assert brain._script_step_index == 1
     metadata = brain._update_step_metadata.call_args.args[2]
     assert metadata["status"] == "failed"
-    assert metadata["verify"] is None
+    assert metadata["verify"]["branch"] == "retry"
 
 
 @pytest.mark.asyncio
@@ -273,17 +273,26 @@ async def test_process_step_auto_advances_when_expected_outcome_present() -> Non
 
 
 @pytest.mark.asyncio
-async def test_process_step_actor_failure_fails_without_vision_recovery() -> None:
-    brain = _brain_for_process_step()
+async def test_process_step_actor_failure_retries_until_max_attempts() -> None:
+    brain = _brain_for_process_step(max_step_attempts=2)
     brain.loop = AsyncMock(return_value=False)
+    brain._script_step_attempt_number = MagicMock(side_effect=[1, 2])
 
-    result = await brain.process_step()
-
-    assert result.step_finished is False
+    first = await brain.process_step()
+    assert first.step_finished is True
+    assert first.run_complete is False
     assert brain._script_step_index == 1
-    metadata = brain._update_step_metadata.call_args.args[2]
-    assert metadata["status"] == "failed"
-    assert metadata["verify"] is None
+    first_meta = brain._update_step_metadata.call_args.args[2]
+    assert first_meta["status"] == "failed"
+    assert first_meta["verify"]["branch"] == "retry"
+
+    second = await brain.process_step()
+    assert second.step_finished is False
+    assert brain._script_step_index == 1
+    second_meta = brain._update_step_metadata.call_args.args[2]
+    assert second_meta["status"] == "failed"
+    assert second_meta["attempt_number"] == 2
+    assert second_meta["max_attempts"] == 2
 
 
 @pytest.mark.asyncio

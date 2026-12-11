@@ -2779,32 +2779,45 @@ class BrainModule:
                             window_verify_passed=run_window_verify
                         )
                 else:
-                    # Actor failure (including move_mouse hold-retry): full retry only.
+                    # Actor failure: hold for overlay retry unless skip_on_fail advances.
                     self._clear_deferred_window_verify()
                     hold_retry = self._consume_hold_step_retry()
-                    if hold_retry is not None and not skip_on_fail:
+                    if skip_on_fail:
+                        if hold_retry is not None:
+                            self.manager.log_info(
+                                f"Script step {script_step_index + 1} move_mouse failed; "
+                                "skip_on_fail advances without overlay retry"
+                            )
+                        else:
+                            self.manager.log_info(
+                                f"Script step {script_step_index + 1} actor failed; "
+                                "skip_on_fail advances without overlay retry"
+                            )
+                        verify_result = None
+                    elif hold_retry is not None:
                         self.manager.log_info(
                             f"Script step {script_step_index + 1} move_mouse failed; "
                             "holding step for overlay retry"
                         )
                         verify_result = hold_retry
                     else:
-                        if hold_retry is not None and skip_on_fail:
-                            self.manager.log_info(
-                                f"Script step {script_step_index + 1} move_mouse failed; "
-                                "skip_on_fail advances without overlay retry"
-                            )
-                        elif skip_verification:
+                        if skip_verification:
                             self.manager.log_info(
                                 f"Script step {script_step_index + 1} skipping "
-                                "verification; actor failed"
+                                "verification; actor failed, holding step for overlay retry"
                             )
                         else:
                             self.manager.log_info(
                                 f"Script step {script_step_index + 1} actor failed; "
-                                "no screenshot verification recovery"
+                                "holding step for overlay retry"
                             )
-                        verify_result = None
+                        verify_result = ScriptStepVerifyResult(
+                            accomplished=False,
+                            branch="retry",
+                            target_step=None,
+                            clearly_unmet=True,
+                            reason=f"Script step {script_step_index + 1} actor failed",
+                        )
             finished_iso = datetime.now(timezone.utc).isoformat()
             duration_seconds = round(perf_counter() - started_at, 3)
             self._step_transcript_counter += 1

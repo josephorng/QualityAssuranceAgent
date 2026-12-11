@@ -2586,8 +2586,17 @@ def _efp_tree_match_at_point_impl(
 ) -> bool:
     """Return True if a UIA descendant of ``hwnd`` matching type/parents contains ``(x, y)``."""
     ct_token = str(control_type or "").strip().lower()
-    ct_id = control_type_id_from_token(ct_token)
-    if not int(hwnd or 0) or ct_id is None or int(ct_id) <= 0:
+    if ct_token == "input":
+        ct_ids = [
+            _UIA_EDIT_CONTROL_TYPE_ID,
+            _UIA_DOCUMENT_CONTROL_TYPE_ID,
+            _UIA_COMBOBOX_CONTROL_TYPE_ID,
+            _UIA_PANE_CONTROL_TYPE_ID,
+        ]
+    else:
+        single_id = control_type_id_from_token(ct_token)
+        ct_ids = [int(single_id)] if single_id is not None and int(single_id) > 0 else []
+    if not int(hwnd or 0) or not ct_ids:
         return False
 
     ole32, initialized_here = _coinitialize_uia()
@@ -2596,17 +2605,12 @@ def _efp_tree_match_at_point_impl(
 
     automation: ctypes.c_void_p | None = None
     window_root: ctypes.c_void_p | None = None
-    type_cond: ctypes.c_void_p | None = None
-    found: ctypes.c_void_p | None = None
     try:
         automation = _create_uia_automation()
         if automation is None:
             return False
         window_root = _element_from_handle(automation, int(hwnd))
         if window_root is None:
-            return False
-        type_cond = _create_control_type_condition(automation, int(ct_id))
-        if type_cond is None:
             return False
         find_all = ctypes.WINFUNCTYPE(
             ctypes.HRESULT,
@@ -2615,62 +2619,75 @@ def _efp_tree_match_at_point_impl(
             ctypes.c_void_p,
             ctypes.POINTER(ctypes.c_void_p),
         )(_com_vtable(window_root, _UIA_FIND_ALL + 1)[_UIA_FIND_ALL])
-        found_ptr = ctypes.c_void_p()
-        hr = find_all(
-            window_root,
-            _TREE_SCOPE_DESCENDANTS,
-            type_cond,
-            ctypes.byref(found_ptr),
-        )
-        if hr != _S_OK or not found_ptr:
-            return False
-        found = found_ptr
-        get_length = ctypes.WINFUNCTYPE(
-            ctypes.HRESULT,
-            ctypes.c_void_p,
-            ctypes.POINTER(ctypes.c_int),
-        )(_com_vtable(found, _UIA_ARRAY_GET_LENGTH + 1)[_UIA_ARRAY_GET_LENGTH])
-        get_element = ctypes.WINFUNCTYPE(
-            ctypes.HRESULT,
-            ctypes.c_void_p,
-            ctypes.c_int,
-            ctypes.POINTER(ctypes.c_void_p),
-        )(_com_vtable(found, _UIA_ARRAY_GET_ELEMENT + 1)[_UIA_ARRAY_GET_ELEMENT])
-        length = ctypes.c_int(0)
-        if get_length(found, ctypes.byref(length)) != _S_OK:
-            return False
         px, py = int(x), int(y)
         rec_toggle = str(toggle_state or "").strip().lower()
-        hit_count = min(int(length.value), _NAME_FINDALL_MAX_HITS)
-        for index in range(hit_count):
-            elem_ptr = ctypes.c_void_p()
-            if get_element(found, index, ctypes.byref(elem_ptr)) != _S_OK or not elem_ptr:
+        for ct_id in ct_ids:
+            type_cond = _create_control_type_condition(automation, int(ct_id))
+            if type_cond is None:
                 continue
-            element = elem_ptr
+            found: ctypes.c_void_p | None = None
             try:
-                bounds = _element_bounding_xyxy(element)
-                if bounds is None:
+                found_ptr = ctypes.c_void_p()
+                hr = find_all(
+                    window_root,
+                    _TREE_SCOPE_DESCENDANTS,
+                    type_cond,
+                    ctypes.byref(found_ptr),
+                )
+                if hr != _S_OK or not found_ptr:
                     continue
-                left, top, right, bottom = (int(v) for v in bounds)
-                if not (left <= px <= right and top <= py <= bottom):
+                found = found_ptr
+                get_length = ctypes.WINFUNCTYPE(
+                    ctypes.HRESULT,
+                    ctypes.c_void_p,
+                    ctypes.POINTER(ctypes.c_int),
+                )(_com_vtable(found, _UIA_ARRAY_GET_LENGTH + 1)[_UIA_ARRAY_GET_LENGTH])
+                get_element = ctypes.WINFUNCTYPE(
+                    ctypes.HRESULT,
+                    ctypes.c_void_p,
+                    ctypes.c_int,
+                    ctypes.POINTER(ctypes.c_void_p),
+                )(_com_vtable(found, _UIA_ARRAY_GET_ELEMENT + 1)[_UIA_ARRAY_GET_ELEMENT])
+                length = ctypes.c_int(0)
+                if get_length(found, ctypes.byref(length)) != _S_OK:
                     continue
-                if rec_toggle:
-                    live_toggle = str(_element_toggle_state(element) or "").strip().lower()
-                    if not live_toggle:
+                hit_count = min(int(length.value), _NAME_FINDALL_MAX_HITS)
+                for index in range(hit_count):
+                    elem_ptr = ctypes.c_void_p()
+                    if get_element(found, index, ctypes.byref(elem_ptr)) != _S_OK or not elem_ptr:
                         continue
-                if parents:
-                    live_parents = _element_parents_chain(automation, element)
-                    if not parents_chains_agree(parents, live_parents):
-                        continue
-                return True
+                    element = elem_ptr
+                    try:
+                        bounds = _element_bounding_xyxy(element)
+                        if bounds is None:
+                            continue
+                        left, top, right, bottom = (int(v) for v in bounds)
+                        if not (left <= px <= right and top <= py <= bottom):
+                            continue
+                        if rec_toggle:
+                            live_toggle = str(_element_toggle_state(element) or "").strip().lower()
+                            if not live_toggle:
+                                continue
+                        if parents:
+                            live_parents = _element_parents_chain(automation, element)
+                            p_ok = parents_chains_agree(parents, live_parents)
+                            if not p_ok and ct_id == _UIA_PANE_CONTROL_TYPE_ID:
+                                _el_lbl, el_name, _el_val = _element_label_parts(element)
+                                p0_name = str(parents[0].get("name") or "").strip()
+                                if p0_name and str(el_name or "").strip() == p0_name:
+                                    p_ok = not parents[1:] or parents_chains_agree(parents[1:], live_parents)
+                            if not p_ok:
+                                continue
+                        return True
+                    finally:
+                        _com_release(element)
             finally:
-                _com_release(element)
+                _com_release(found)
+                _com_release(type_cond)
         return False
     except Exception:
         return False
     finally:
-        _com_release(found)
-        _com_release(type_cond)
         _com_release(window_root)
         _com_release(automation)
         if initialized_here:
@@ -6040,6 +6057,19 @@ def _find_uia_leaf_by_efp_path_impl(
                 if not parents_chains_agree(parents, live_parents):
                     continue
                 matched.append((bbox, live_name, live_value, live_ct))
+            if len(matched) == 0:
+                scope_xywh = _positive_xywh_from_element(scope, window_xywh)
+                if scope_xywh is not None:
+                    _s_label, s_name, s_value = _element_label_parts(scope)
+                    if str(s_name or "").strip() == target:
+                        s_parents = _element_parents_chain(automation, scope)
+                        if not parents[1:] or parents_chains_agree(parents[1:], s_parents):
+                            s_ct = control_type_token_from_id(
+                                _element_control_type(scope, cached=False)
+                            )
+                            matched.append(
+                                (scope_xywh, str(s_name or ""), str(s_value or ""), str(s_ct or ""))
+                            )
         if len(matched) == 0 and parents:
             parent_name = str(parents[0].get("name") or "").strip()
             if parent_name:
@@ -6531,6 +6561,7 @@ def control_type_id_from_token(token: str | None) -> int | None:
         "header": _UIA_HEADER_CONTROL_TYPE_ID,
         "header_item": _UIA_HEADERITEM_CONTROL_TYPE_ID,
         "document": _UIA_DOCUMENT_CONTROL_TYPE_ID,
+        "input": _UIA_EDIT_CONTROL_TYPE_ID,
         "pane": _UIA_PANE_CONTROL_TYPE_ID,
         "combo_box": _UIA_COMBOBOX_CONTROL_TYPE_ID,
         "scrollbar": _UIA_SCROLLBAR_CONTROL_TYPE_ID,

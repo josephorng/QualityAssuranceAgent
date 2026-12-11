@@ -6,6 +6,8 @@ from src.common.settings import (
     apply_startup_vllm_host_probe,
     canonicalize_llm_backend,
     canonicalize_vision_backend,
+    clamp_script_max_step_retries,
+    clamp_script_retry_wait_seconds,
     clamp_uia_element_from_point_timeout_s,
     clamp_uia_findall_hover_max_hits,
     clamp_uia_findall_hover_max_nodes,
@@ -447,3 +449,52 @@ def test_overlay_findall_keys_from_json(tmp_path: Path, monkeypatch) -> None:
     assert data["uia_findall_max_seconds"] == 12.0
     assert data["uia_findall_max_hits"] == 400
     assert data["uia_findall_max_nodes"] == 2200
+
+
+def test_clamp_script_max_step_retries() -> None:
+    assert clamp_script_max_step_retries("nope") == 2
+    assert clamp_script_max_step_retries(-5) == 0
+    assert clamp_script_max_step_retries(99) == 20
+    assert clamp_script_max_step_retries(4) == 4
+
+
+def test_load_settings_applies_script_max_step_retries(tmp_path: Path, monkeypatch) -> None:
+    from src.common.io_utils import write_json
+    from src.common.settings import load_settings
+
+    path = tmp_path / "agent_settings.json"
+    write_json(
+        path,
+        {
+            "llm_backend": "vllm_server",
+            "vision_backend": "triton_192_168_0_17",
+            "script_max_step_retries": 5,
+        },
+    )
+    monkeypatch.setattr("src.common.settings.agent_settings_path", lambda: path)
+    settings = load_settings()
+    assert settings.script_max_step_attempts == 6
+
+
+def test_clamp_script_retry_wait_seconds() -> None:
+    assert clamp_script_retry_wait_seconds("nope") == 30
+    assert clamp_script_retry_wait_seconds(1) == 10
+    assert clamp_script_retry_wait_seconds(999) == 120
+    assert clamp_script_retry_wait_seconds(45) == 45
+
+
+def test_script_retry_wait_seconds_reads_saved_value(tmp_path: Path, monkeypatch) -> None:
+    from src.common.io_utils import write_json
+    from src.common.settings import script_retry_wait_seconds
+
+    path = tmp_path / "agent_settings.json"
+    write_json(
+        path,
+        {
+            "llm_backend": "vllm_server",
+            "vision_backend": "triton_192_168_0_17",
+            "script_retry_wait_seconds": 75,
+        },
+    )
+    monkeypatch.setattr("src.common.settings.agent_settings_path", lambda: path)
+    assert script_retry_wait_seconds() == 75

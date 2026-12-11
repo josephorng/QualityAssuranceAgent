@@ -3102,9 +3102,11 @@ class MainHub(ctk.CTk):
         self._status.configure(text="已暫停（點繼續以恢復）")
 
     def _start_retry_countdown(self) -> None:
-        """Pause is already set. Show 30 seconds, then resume unless 繼續 is clicked."""
+        """Pause is already set. Show countdown, then resume unless 繼續 is clicked."""
+        from src.common.settings import script_retry_wait_seconds
+
         self._cancel_retry_countdown()
-        self._retry_countdown_left = 30
+        self._retry_countdown_left = script_retry_wait_seconds()
         self._set_pause_button_paused()
         overlay = self._replay_overlay
         if overlay is not None:

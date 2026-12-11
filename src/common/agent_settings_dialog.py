@@ -14,12 +14,20 @@ from src.common.monitor_prompt import (
 )
 from src.common.settings import (
     BACKEND_PRESETS,
+    SCRIPT_MAX_STEP_RETRIES_DEFAULT,
+    SCRIPT_MAX_STEP_RETRIES_MAX,
+    SCRIPT_MAX_STEP_RETRIES_MIN,
+    SCRIPT_RETRY_WAIT_SECONDS_DEFAULT,
+    SCRIPT_RETRY_WAIT_SECONDS_MAX,
+    SCRIPT_RETRY_WAIT_SECONDS_MIN,
     UIA_ELEMENT_FROM_POINT_TIMEOUT_S_DEFAULT,
     UIA_ELEMENT_FROM_POINT_TIMEOUT_S_MAX,
     UIA_ELEMENT_FROM_POINT_TIMEOUT_S_MIN,
     VISION_BACKEND_PRESETS,
     canonicalize_llm_backend,
     canonicalize_vision_backend,
+    clamp_script_max_step_retries,
+    clamp_script_retry_wait_seconds,
     clamp_uia_element_from_point_timeout_s,
     default_uia_findall_settings,
     load_agent_settings_dict,
@@ -142,13 +150,25 @@ def open_agent_settings_dialog(
     tab_agent = tabs.add("代理設定")
     tab_script = tabs.add("腳本編輯器")
     tab_monitor = tabs.add("螢幕畫面")
-    tab_uia = tabs.add("UIA")
+    tab_others = tabs.add("其他")
     backend_var = ctk.StringVar(value=_backend_to_label(backend_initial))
     vision_var = ctk.StringVar(value=_vision_backend_to_label(vision_initial))
     initial_efp_timeout = clamp_uia_element_from_point_timeout_s(
         initial.get(
             "uia_element_from_point_timeout_s",
             UIA_ELEMENT_FROM_POINT_TIMEOUT_S_DEFAULT,
+        )
+    )
+    initial_step_retries = clamp_script_max_step_retries(
+        initial.get(
+            "script_max_step_retries",
+            SCRIPT_MAX_STEP_RETRIES_DEFAULT,
+        )
+    )
+    initial_retry_wait_s = clamp_script_retry_wait_seconds(
+        initial.get(
+            "script_retry_wait_seconds",
+            SCRIPT_RETRY_WAIT_SECONDS_DEFAULT,
         )
     )
 
@@ -359,15 +379,15 @@ def open_agent_settings_dialog(
         text_color=("gray30", "gray70"),
     ).pack(anchor="w", pady=(4, 0))
 
-    # ── Tab: UIA ────────────────────────────────────────────────────
+    # ── Tab: 其他 ───────────────────────────────────────────────────
     ctk.CTkLabel(
-        tab_uia,
+        tab_others,
         text="調整錄製時 ElementFromPoint（EFP）探測的最長等待時間。",
         font=ctk.CTkFont(size=12),
         text_color=("gray30", "gray70"),
     ).pack(anchor="w", pady=(8, 10))
 
-    efp_row = ctk.CTkFrame(tab_uia, fg_color="transparent")
+    efp_row = ctk.CTkFrame(tab_others, fg_color="transparent")
     efp_row.pack(fill="x", pady=(0, 10))
     ctk.CTkLabel(efp_row, text="EFP 逾時", width=120, anchor="w").pack(side="left")
     efp_value_label = ctk.CTkLabel(
@@ -399,8 +419,90 @@ def open_agent_settings_dialog(
     efp_slider.pack(side="left", fill="x", expand=True, padx=(0, 10))
 
     ctk.CTkLabel(
-        tab_uia,
+        tab_others,
         text="影響閒置 LED 與按下時的 EFP 探測。儲存後立即生效。",
+        font=ctk.CTkFont(size=12),
+        text_color=("gray30", "gray70"),
+    ).pack(anchor="w", pady=(4, 14))
+
+    ctk.CTkLabel(
+        tab_others,
+        text="調整腳本重播時單一步驟失敗後最多重試的次數。",
+        font=ctk.CTkFont(size=12),
+        text_color=("gray30", "gray70"),
+    ).pack(anchor="w", pady=(0, 10))
+
+    retry_row = ctk.CTkFrame(tab_others, fg_color="transparent")
+    retry_row.pack(fill="x", pady=(0, 10))
+    ctk.CTkLabel(retry_row, text="步驟最大重試", width=120, anchor="w").pack(side="left")
+    retry_value_label = ctk.CTkLabel(
+        retry_row,
+        text=f"{initial_step_retries} 次",
+        width=56,
+        anchor="e",
+    )
+    retry_value_label.pack(side="right")
+
+    def _apply_retry_preview(value: float) -> None:
+        retries = clamp_script_max_step_retries(value)
+        retry_value_label.configure(text=f"{retries} 次")
+
+    retry_steps = SCRIPT_MAX_STEP_RETRIES_MAX - SCRIPT_MAX_STEP_RETRIES_MIN
+    retry_slider = ctk.CTkSlider(
+        retry_row,
+        from_=SCRIPT_MAX_STEP_RETRIES_MIN,
+        to=SCRIPT_MAX_STEP_RETRIES_MAX,
+        number_of_steps=max(1, retry_steps),
+        command=_apply_retry_preview,
+    )
+    retry_slider.set(initial_step_retries)
+    retry_slider.pack(side="left", fill="x", expand=True, padx=(0, 10))
+
+    ctk.CTkLabel(
+        tab_others,
+        text="重試設定將於下次執行時生效。",
+        font=ctk.CTkFont(size=12),
+        text_color=("gray30", "gray70"),
+    ).pack(anchor="w", pady=(4, 14))
+
+    ctk.CTkLabel(
+        tab_others,
+        text="調整步驟重試前暫停等待的秒數（10–120 秒）。",
+        font=ctk.CTkFont(size=12),
+        text_color=("gray30", "gray70"),
+    ).pack(anchor="w", pady=(0, 10))
+
+    retry_wait_row = ctk.CTkFrame(tab_others, fg_color="transparent")
+    retry_wait_row.pack(fill="x", pady=(0, 10))
+    ctk.CTkLabel(retry_wait_row, text="重試等待時間", width=120, anchor="w").pack(
+        side="left"
+    )
+    retry_wait_value_label = ctk.CTkLabel(
+        retry_wait_row,
+        text=f"{initial_retry_wait_s} 秒",
+        width=56,
+        anchor="e",
+    )
+    retry_wait_value_label.pack(side="right")
+
+    def _apply_retry_wait_preview(value: float) -> None:
+        seconds = clamp_script_retry_wait_seconds(value)
+        retry_wait_value_label.configure(text=f"{seconds} 秒")
+
+    retry_wait_steps = SCRIPT_RETRY_WAIT_SECONDS_MAX - SCRIPT_RETRY_WAIT_SECONDS_MIN
+    retry_wait_slider = ctk.CTkSlider(
+        retry_wait_row,
+        from_=SCRIPT_RETRY_WAIT_SECONDS_MIN,
+        to=SCRIPT_RETRY_WAIT_SECONDS_MAX,
+        number_of_steps=max(1, retry_wait_steps),
+        command=_apply_retry_wait_preview,
+    )
+    retry_wait_slider.set(initial_retry_wait_s)
+    retry_wait_slider.pack(side="left", fill="x", expand=True, padx=(0, 10))
+
+    ctk.CTkLabel(
+        tab_others,
+        text="儲存後於下次重試時生效。",
         font=ctk.CTkFont(size=12),
         text_color=("gray30", "gray70"),
     ).pack(anchor="w", pady=(4, 0))
@@ -428,6 +530,12 @@ def open_agent_settings_dialog(
                 payload[key] = initial.get(key, default)
             payload["uia_element_from_point_timeout_s"] = (
                 clamp_uia_element_from_point_timeout_s(efp_slider.get())
+            )
+            payload["script_max_step_retries"] = clamp_script_max_step_retries(
+                retry_slider.get()
+            )
+            payload["script_retry_wait_seconds"] = clamp_script_retry_wait_seconds(
+                retry_wait_slider.get()
             )
             validated = validate_agent_settings_dict(payload)
             save_agent_settings_dict(validated)

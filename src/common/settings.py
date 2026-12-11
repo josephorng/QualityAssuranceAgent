@@ -25,6 +25,8 @@ AGENT_SETTINGS_KEYS = (
     "uia_findall_hover_max_nodes",
     "uia_findall_hover_roi_half_px",
     "uia_element_from_point_timeout_s",
+    "script_max_step_retries",
+    "script_retry_wait_seconds",
 )
 
 # FindAll density knobs stay in AGENT_SETTINGS_KEYS / defaults for replay walks,
@@ -61,6 +63,14 @@ UIA_FINDALL_HOVER_ROI_HALF_PX_MAX = 2000
 UIA_ELEMENT_FROM_POINT_TIMEOUT_S_DEFAULT = 10.0
 UIA_ELEMENT_FROM_POINT_TIMEOUT_S_MIN = 1.0
 UIA_ELEMENT_FROM_POINT_TIMEOUT_S_MAX = 60.0
+# Scripted playback max retries per step (agent_settings.json; total attempts = 1 + retries).
+SCRIPT_MAX_STEP_RETRIES_DEFAULT = 2
+SCRIPT_MAX_STEP_RETRIES_MIN = 0
+SCRIPT_MAX_STEP_RETRIES_MAX = 20
+# Pause duration before retrying a failed script step (agent_settings.json).
+SCRIPT_RETRY_WAIT_SECONDS_DEFAULT = 30
+SCRIPT_RETRY_WAIT_SECONDS_MIN = 10
+SCRIPT_RETRY_WAIT_SECONDS_MAX = 120
 _UIA_FINDALL_NUMERIC_KEYS = frozenset(
     {
         "uia_findall_max_seconds",
@@ -73,7 +83,11 @@ _UIA_FINDALL_NUMERIC_KEYS = frozenset(
     }
 )
 _UIA_NUMERIC_KEYS = _UIA_FINDALL_NUMERIC_KEYS | frozenset(
-    {"uia_element_from_point_timeout_s"}
+    {
+        "uia_element_from_point_timeout_s",
+        "script_max_step_retries",
+        "script_retry_wait_seconds",
+    }
 )
 
 # One-click FindAll 走訪 tab scenarios (fill settle + hover fields).
@@ -436,6 +450,28 @@ def clamp_uia_element_from_point_timeout_s(value: Any) -> float:
     )
 
 
+def clamp_script_max_step_retries(value: Any) -> int:
+    try:
+        retries = int(round(float(value)))
+    except (TypeError, ValueError):
+        retries = int(SCRIPT_MAX_STEP_RETRIES_DEFAULT)
+    return max(
+        int(SCRIPT_MAX_STEP_RETRIES_MIN),
+        min(int(SCRIPT_MAX_STEP_RETRIES_MAX), retries),
+    )
+
+
+def clamp_script_retry_wait_seconds(value: Any) -> int:
+    try:
+        seconds = int(round(float(value)))
+    except (TypeError, ValueError):
+        seconds = int(SCRIPT_RETRY_WAIT_SECONDS_DEFAULT)
+    return max(
+        int(SCRIPT_RETRY_WAIT_SECONDS_MIN),
+        min(int(SCRIPT_RETRY_WAIT_SECONDS_MAX), seconds),
+    )
+
+
 def default_uia_findall_settings() -> dict[str, Any]:
     return {
         "uia_findall_max_seconds": float(UIA_FINDALL_MAX_SECONDS_DEFAULT),
@@ -493,6 +529,8 @@ def default_agent_settings_dict() -> dict[str, Any]:
     data["triton_http_url"] = preset_for_vision_backend(base.vision_backend)["triton_http_url"]
     data.update(default_uia_findall_settings())
     data.update(default_uia_element_from_point_settings())
+    data["script_max_step_retries"] = int(SCRIPT_MAX_STEP_RETRIES_DEFAULT)
+    data["script_retry_wait_seconds"] = int(SCRIPT_RETRY_WAIT_SECONDS_DEFAULT)
     return data
 
 
@@ -585,6 +623,12 @@ def normalize_agent_settings_dict(data: dict[str, Any]) -> dict[str, Any]:
             efp_defaults["uia_element_from_point_timeout_s"],
         )
     )
+    out["script_max_step_retries"] = clamp_script_max_step_retries(
+        data.get("script_max_step_retries", SCRIPT_MAX_STEP_RETRIES_DEFAULT)
+    )
+    out["script_retry_wait_seconds"] = clamp_script_retry_wait_seconds(
+        data.get("script_retry_wait_seconds", SCRIPT_RETRY_WAIT_SECONDS_DEFAULT)
+    )
     return out
 
 
@@ -613,6 +657,14 @@ def element_from_point_timeout_s() -> float:
     """Clamped ElementFromPoint probe timeout from agent settings (live read)."""
     data = load_agent_settings_dict()
     return float(data["uia_element_from_point_timeout_s"])
+
+
+def script_retry_wait_seconds() -> int:
+    """Clamped wait duration before retrying a failed script step (live read)."""
+    data = load_agent_settings_dict()
+    return clamp_script_retry_wait_seconds(
+        data.get("script_retry_wait_seconds", SCRIPT_RETRY_WAIT_SECONDS_DEFAULT)
+    )
 
 
 def vllm_host_responds(host: str, *, timeout_seconds: float = _LLM_PROBE_TIMEOUT_SECONDS) -> bool:
@@ -754,6 +806,10 @@ def load_settings() -> Settings:
         "vision_backend": agent["vision_backend"],
         "triton_timeout_seconds": base.triton_timeout_seconds,
         "triton_max_inflight": base.triton_max_inflight,
+        "script_max_step_attempts": clamp_script_max_step_retries(
+            agent.get("script_max_step_retries", SCRIPT_MAX_STEP_RETRIES_DEFAULT)
+        )
+        + 1,
     }
     return Settings(**data)
 

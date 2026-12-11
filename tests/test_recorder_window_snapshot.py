@@ -1933,6 +1933,248 @@ def test_find_matching_click_window_skips_hidden_or_zero_size_stale_hwnd() -> No
     assert matched.class_name == "WorkerW"
 
 
+def test_find_matching_click_window_fuzzy_title_matches_version_drift() -> None:
+    recorded = ClickWindowInfo(
+        hwnd=263558,
+        title="神網7 (Ver: 2026/12/02 | Cert:2034/04/25)   Joseph(Joseph)",
+        process_name="WM7Ldr.exe",
+        left=-8,
+        top=-8,
+        width=1934,
+        height=888,
+        is_maximized=True,
+        class_name="WindowsForms10.Window.8.app.0.141b42a_r6_ad1",
+    )
+    live = _win(
+        5001,
+        "神網7 (Ver: 2026/12/09 | Cert:2034/04/25)   Joseph(Joseph)",
+        width=1934,
+        height=888,
+        class_name="WindowsForms10.Window.8.app.0.141b42a_r6_ad1",
+        process_name="WM7Ldr.exe",
+    )
+    with patch(
+        "src.recorder.window_snapshot._hwnd_still_valid",
+        return_value=False,
+    ), patch(
+        "src.recorder.window_snapshot.snapshot_top_level_windows",
+        return_value=[live],
+    ), patch(
+        "src.recorder.window_snapshot._click_window_from_window_info",
+        side_effect=lambda win: ClickWindowInfo(
+            hwnd=win.hwnd,
+            title=win.title,
+            process_name=win.process_name,
+            left=win.left,
+            top=win.top,
+            width=win.width,
+            height=win.height,
+            is_maximized=win.is_maximized,
+            class_name=win.class_name,
+        ),
+    ):
+        matched = find_matching_click_window(recorded)
+    assert matched is not None
+    assert matched.hwnd == 5001
+
+
+def test_find_matching_click_window_exact_title_beats_fuzzy_closer_area() -> None:
+    recorded = ClickWindowInfo(
+        hwnd=999,
+        title="MyApp Dashboard v1.0.0",
+        process_name="myapp.exe",
+        left=0,
+        top=0,
+        width=1000,
+        height=800,
+        is_maximized=False,
+        class_name="MainWnd",
+    )
+    fuzzy_closer = _win(
+        10,
+        "MyApp Dashboard v1.0.1",
+        width=1000,
+        height=800,
+        class_name="MainWnd",
+        process_name="myapp.exe",
+    )
+    exact_farther = _win(
+        20,
+        "MyApp Dashboard v1.0.0",
+        width=1400,
+        height=900,
+        class_name="MainWnd",
+        process_name="myapp.exe",
+    )
+    with patch(
+        "src.recorder.window_snapshot._hwnd_still_valid",
+        return_value=False,
+    ), patch(
+        "src.recorder.window_snapshot.snapshot_top_level_windows",
+        return_value=[fuzzy_closer, exact_farther],
+    ), patch(
+        "src.recorder.window_snapshot._click_window_from_window_info",
+        side_effect=lambda win: ClickWindowInfo(
+            hwnd=win.hwnd,
+            title=win.title,
+            process_name=win.process_name,
+            left=win.left,
+            top=win.top,
+            width=win.width,
+            height=win.height,
+            is_maximized=win.is_maximized,
+            class_name=win.class_name,
+        ),
+    ):
+        matched = find_matching_click_window(recorded)
+    assert matched is not None
+    assert matched.hwnd == 20
+
+
+def test_find_matching_click_window_fuzzy_rejects_different_process() -> None:
+    recorded = ClickWindowInfo(
+        hwnd=999,
+        title="MyApp Dashboard v1.0.0",
+        process_name="myapp.exe",
+        left=0,
+        top=0,
+        width=1000,
+        height=800,
+        is_maximized=False,
+        class_name="MainWnd",
+    )
+    other_proc = _win(
+        10,
+        "MyApp Dashboard v1.0.1",
+        width=1000,
+        height=800,
+        class_name="MainWnd",
+        process_name="other.exe",
+    )
+    with patch(
+        "src.recorder.window_snapshot._hwnd_still_valid",
+        return_value=False,
+    ), patch(
+        "src.recorder.window_snapshot.snapshot_top_level_windows",
+        return_value=[other_proc],
+    ):
+        assert find_matching_click_window(recorded) is None
+
+
+def test_find_matching_click_window_fuzzy_rejects_short_or_low_similarity() -> None:
+    short_recorded = ClickWindowInfo(
+        hwnd=999,
+        title="設定1",
+        process_name="myapp.exe",
+        left=0,
+        top=0,
+        width=400,
+        height=300,
+        is_maximized=False,
+    )
+    short_live = _win(10, "設定2", width=400, height=300, process_name="myapp.exe")
+
+    long_recorded = ClickWindowInfo(
+        hwnd=999,
+        title="MyApp Main Console",
+        process_name="myapp.exe",
+        left=0,
+        top=0,
+        width=1000,
+        height=800,
+        is_maximized=False,
+    )
+    unrelated_live = _win(
+        20,
+        "About Settings Dialog",
+        width=1000,
+        height=800,
+        process_name="myapp.exe",
+    )
+    with patch(
+        "src.recorder.window_snapshot._hwnd_still_valid",
+        return_value=False,
+    ), patch(
+        "src.recorder.window_snapshot.snapshot_top_level_windows",
+        return_value=[short_live],
+    ):
+        assert find_matching_click_window(short_recorded) is None
+
+    with patch(
+        "src.recorder.window_snapshot._hwnd_still_valid",
+        return_value=False,
+    ), patch(
+        "src.recorder.window_snapshot.snapshot_top_level_windows",
+        return_value=[unrelated_live],
+    ):
+        assert find_matching_click_window(long_recorded) is None
+
+
+def test_find_matching_click_window_fuzzy_prefers_class_then_ratio_then_area() -> None:
+    recorded = ClickWindowInfo(
+        hwnd=999,
+        title="MyApp Dashboard v1.0.0",
+        process_name="myapp.exe",
+        left=0,
+        top=0,
+        width=1000,
+        height=800,
+        is_maximized=False,
+        class_name="MainWnd",
+    )
+    wrong_class_higher_ratio = _win(
+        10,
+        "MyApp Dashboard v1.0.1",
+        width=1000,
+        height=800,
+        class_name="DialogWnd",
+        process_name="myapp.exe",
+    )
+    right_class_lower_ratio = _win(
+        20,
+        "MyApp Dashboard v1.0.22",
+        width=1200,
+        height=800,
+        class_name="MainWnd",
+        process_name="myapp.exe",
+    )
+    right_class_higher_ratio = _win(
+        30,
+        "MyApp Dashboard v1.0.2",
+        width=1200,
+        height=800,
+        class_name="MainWnd",
+        process_name="myapp.exe",
+    )
+    with patch(
+        "src.recorder.window_snapshot._hwnd_still_valid",
+        return_value=False,
+    ), patch(
+        "src.recorder.window_snapshot.snapshot_top_level_windows",
+        return_value=[
+            wrong_class_higher_ratio,
+            right_class_lower_ratio,
+            right_class_higher_ratio,
+        ],
+    ), patch(
+        "src.recorder.window_snapshot._click_window_from_window_info",
+        side_effect=lambda win: ClickWindowInfo(
+            hwnd=win.hwnd,
+            title=win.title,
+            process_name=win.process_name,
+            left=win.left,
+            top=win.top,
+            width=win.width,
+            height=win.height,
+            is_maximized=win.is_maximized,
+            class_name=win.class_name,
+        ),
+    ):
+        matched = find_matching_click_window(recorded)
+    assert matched is not None
+    assert matched.hwnd == 30
+
+
 def test_sample_foreground_click_window_resolves_process(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

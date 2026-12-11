@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import difflib
 import os
 import re
 import time
@@ -24,6 +25,8 @@ _FALLBACK_CAPTION_HEIGHT = 32
 _CAPTION_HIT_SLACK_PX = 12
 WINDOW_SETTLE_DELAY_S = 0.25
 WINDOW_SETTLE_TITLE_BAR_DELAY_S = 0.45
+CLICK_WINDOW_FUZZY_TITLE_MIN_LEN = 6
+CLICK_WINDOW_FUZZY_TITLE_MIN_RATIO = 0.85
 _SW_RESTORE = 9
 _SW_MAXIMIZE = 3
 CaptionBounds = tuple[int, int, int, int]
@@ -2735,7 +2738,8 @@ def find_matching_click_window(
     use_class_fallback = (not title_key) and bool(class_name) and not use_desktop_shell
     best: ClickWindowInfo | None = None
     best_area_delta: int | None = None
-    for win in snapshot_top_level_windows():
+    top_level_windows = snapshot_top_level_windows()
+    for win in top_level_windows:
         if not _live_hwnd_usable_for_match(win, require_visible=False):
             continue
         live_class = (win.class_name or "").strip() or (
@@ -2784,6 +2788,38 @@ def find_matching_click_window(
         if best is None or best_area_delta is None or delta < best_area_delta:
             best = live
             best_area_delta = delta
+
+    if (
+        best is None
+        and not use_desktop_shell
+        and not use_class_fallback
+        and process_name
+        and len(title_key) >= CLICK_WINDOW_FUZZY_TITLE_MIN_LEN
+    ):
+        best_fuzzy_rank: tuple[int, float, int] | None = None
+        for win in top_level_windows:
+            if not _live_hwnd_usable_for_match(win, require_visible=False):
+                continue
+            live_proc = (win.process_name or "").lower()
+            if live_proc != process_name:
+                continue
+            live_title_key = _normalize_title(win.title)
+            if not live_title_key:
+                continue
+            ratio = difflib.SequenceMatcher(None, title_key, live_title_key).ratio()
+            if ratio < CLICK_WINDOW_FUZZY_TITLE_MIN_RATIO:
+                continue
+            live_class = (win.class_name or "").strip() or (
+                _window_class_name(int(win.hwnd or 0)) or ""
+            ).strip()
+            class_matches = 1 if (class_name and live_class == class_name) else 0
+            live = _click_window_from_window_info(win)
+            area_delta = abs(live.area() - info.area())
+            rank = (class_matches, ratio, -area_delta)
+            if best_fuzzy_rank is None or rank > best_fuzzy_rank:
+                best = live
+                best_fuzzy_rank = rank
+
     return best
 
 

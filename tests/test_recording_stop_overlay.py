@@ -385,9 +385,19 @@ def test_replay_monitor_frame_overlay_set_progress_updates_labels() -> None:
         def lift(self) -> None:
             return None
 
+    class _FakeFrame:
+        def __init__(self) -> None:
+            self.fg_color: object = None
+
+        def configure(self, **kwargs: object) -> None:
+            if "fg_color" in kwargs:
+                self.fg_color = kwargs["fg_color"]
+
     overlay = ReplayMonitorFrameOverlay.__new__(ReplayMonitorFrameOverlay)
     overlay._destroyed = False
     win = _FakeWin()
+    strip_frame = _FakeFrame()
+    badge_frame = _FakeFrame()
     title = _Label()
     path = _Label()
     efp_target = _Label()
@@ -395,6 +405,8 @@ def test_replay_monitor_frame_overlay_set_progress_updates_labels() -> None:
     phase = _Label()
     elapsed = _Label()
     overlay._windows = [win]
+    overlay._colored_frames = [strip_frame, badge_frame]
+    overlay._current_color = "#e6a700"
     overlay._badges = [
         {
             "win": win,
@@ -445,6 +457,8 @@ def test_replay_monitor_frame_overlay_set_progress_updates_labels() -> None:
     overlay.set_progress(path_text="YOLO+OCR")
     assert path.text == "YOLO+OCR"
     assert path.mapped is True
+    assert strip_frame.fg_color == ("#f472b6", "#f472b6")
+    assert badge_frame.fg_color == ("#f472b6", "#f472b6")
 
     overlay.clear_progress()
     assert title.text == "重播中"
@@ -454,6 +468,8 @@ def test_replay_monitor_frame_overlay_set_progress_updates_labels() -> None:
     assert phase.mapped is False
     assert elapsed.text == ""
     assert elapsed.mapped is False
+    assert strip_frame.fg_color == ("#e6a700", "#e6a700")
+    assert badge_frame.fg_color == ("#e6a700", "#e6a700")
 
 
 def test_fill_verify_checks_does_not_stack_scroll_shells() -> None:

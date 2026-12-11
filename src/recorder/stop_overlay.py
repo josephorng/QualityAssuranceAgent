@@ -89,6 +89,7 @@ _STEP_ERROR_LIMIT = 160
 _ERROR_SHOW_MS = 3000
 
 _REPLAY_FRAME_COLOR = "#e6a700"
+_REPLAY_FRAME_YOLO_OCR_COLOR = "#f472b6"
 _REPLAY_FRAME_THICKNESS = 4
 _REPLAY_FRAME_BADGE_TEXT = "重播中"
 _REPLAY_FRAME_BADGE_MARGIN = 12
@@ -1498,8 +1499,15 @@ class RecordingUiaStatusOverlay:
             pass
 
 
+def replay_frame_color_for_path(path_text: str) -> str:
+    """Return the replay overlay color for the active vision path."""
+    if str(path_text or "").strip().upper() == "YOLO+OCR":
+        return _REPLAY_FRAME_YOLO_OCR_COLOR
+    return _REPLAY_FRAME_COLOR
+
+
 class ReplayMonitorFrameOverlay:
-    """Always-on-top amber frame + badge on selected monitors during replay."""
+    """Always-on-top frame + badge on selected monitors during replay (amber, pink on YOLO+OCR)."""
 
     def __init__(
         self,
@@ -1510,7 +1518,9 @@ class ReplayMonitorFrameOverlay:
         self._master = master
         self._destroyed = False
         self._windows: list[Any] = []
+        self._colored_frames: list[Any] = []
         self._badges: list[dict[str, Any]] = []
+        self._current_color = _REPLAY_FRAME_COLOR
         self._step_text = _REPLAY_FRAME_BADGE_TEXT
         self._path_text = ""
         self._efp_target_text = ""
@@ -1574,13 +1584,15 @@ class ReplayMonitorFrameOverlay:
         except Exception:
             pass
         if content is None:
+            color = getattr(self, "_current_color", _REPLAY_FRAME_COLOR)
             frame = ctk.CTkFrame(
                 win,
                 corner_radius=0,
-                fg_color=(_REPLAY_FRAME_COLOR, _REPLAY_FRAME_COLOR),
+                fg_color=(color, color),
                 border_width=0,
             )
             frame.pack(fill="both", expand=True)
+            self._colored_frames.append(frame)
         else:
             content(win)
         try:
@@ -1602,13 +1614,15 @@ class ReplayMonitorFrameOverlay:
 
         def _content(win: Any) -> None:
             nonlocal title_label, path_label, efp_target_label, yolo_ocr_target_label, phase_label, elapsed_label
+            color = getattr(self, "_current_color", _REPLAY_FRAME_COLOR)
             frame = ctk.CTkFrame(
                 win,
                 corner_radius=6,
-                fg_color=(_REPLAY_FRAME_COLOR, _REPLAY_FRAME_COLOR),
+                fg_color=(color, color),
                 border_width=0,
             )
             frame.pack(fill="both", expand=True, padx=1, pady=1)
+            self._colored_frames.append(frame)
             title_label = ctk.CTkLabel(
                 frame,
                 text=_REPLAY_FRAME_BADGE_TEXT,
@@ -1739,6 +1753,16 @@ class ReplayMonitorFrameOverlay:
         except Exception:
             pass
 
+    def _apply_frame_color(self, color: str) -> None:
+        if getattr(self, "_current_color", None) == color:
+            return
+        self._current_color = color
+        for frame in list(getattr(self, "_colored_frames", ())):
+            try:
+                frame.configure(fg_color=(color, color))
+            except Exception:
+                pass
+
     def set_progress(
         self,
         *,
@@ -1757,6 +1781,7 @@ class ReplayMonitorFrameOverlay:
             self._step_text = cleaned
         if path_text is not None:
             self._path_text = str(path_text).strip()
+        self._apply_frame_color(replay_frame_color_for_path(self._path_text))
         if efp_target is not None:
             self._efp_target_text = str(efp_target).strip()
         if yolo_ocr_target is not None:
@@ -1845,6 +1870,7 @@ class ReplayMonitorFrameOverlay:
             return
         self._destroyed = True
         self._badges = []
+        self._colored_frames = []
         windows = list(self._windows)
         self._windows = []
         for win in windows:

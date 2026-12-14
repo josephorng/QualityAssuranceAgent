@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import ctypes
 import json
+import os
 import sys
 from pathlib import Path
 from tempfile import mkdtemp
@@ -146,6 +148,164 @@ def _nudge_cursor_off_failsafe_corner() -> bool:
     return True
 
 
+_WM_LBUTTONDOWN = 0x0201
+_WM_LBUTTONUP = 0x0202
+_WM_LBUTTONDBLCLK = 0x0203
+_MK_LBUTTON = 0x0001
+_MK_SHIFT = 0x0004
+_MK_CONTROL = 0x0008
+_SMTO_ABORTIFHUNG = 0x0002
+_DOUBLE_CLICK_MSG_TIMEOUT_MS = 1000
+_LEFT_DOUBLE_CLICK_MESSAGES = (
+    _WM_LBUTTONDOWN,
+    _WM_LBUTTONUP,
+    _WM_LBUTTONDBLCLK,
+    _WM_LBUTTONUP,
+)
+
+
+def _is_left_button(button: str | int) -> bool:
+    return button in ("left", 1)
+
+
+def _is_left_double_click(button: str | int, clicks: int) -> bool:
+    try:
+        count = int(clicks)
+    except (TypeError, ValueError):
+        return False
+    return _is_left_button(button) and count == 2
+
+
+def _child_hwnd_at_point(x: int, y: int) -> int:
+    """Return the child window under a screen point, or 0 when none is found.
+
+    Desktop shortcuts are hit on ``SysListView32``, not the ``Progman`` /
+    ``WorkerW`` root, so this keeps the ``WindowFromPoint`` hwnd.
+    """
+    if os.name != "nt":
+        return 0
+    try:
+        class POINT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        pt = POINT(int(x), int(y))
+        return int(ctypes.windll.user32.WindowFromPoint(pt) or 0)
+    except Exception:
+        return 0
+
+
+def _screen_to_client(hwnd: int, x: int, y: int) -> tuple[int, int] | None:
+    """Convert a screen point into ``hwnd`` client coordinates."""
+    if os.name != "nt" or int(hwnd) == 0:
+        return None
+    try:
+        class POINT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        pt = POINT(int(x), int(y))
+        if not ctypes.windll.user32.ScreenToClient(int(hwnd), ctypes.byref(pt)):
+            return None
+        return int(pt.x), int(pt.y)
+    except Exception:
+        return None
+
+
+def _mouse_message_lparam(x: int, y: int) -> int:
+    """Pack client coordinates into a mouse-message lParam."""
+    return ((int(y) & 0xFFFF) << 16) | (int(x) & 0xFFFF)
+
+
+def _double_click_wparam(held: list[str]) -> int:
+    """Build MK_LBUTTON plus held Ctrl/Shift flags for a left double-click."""
+    wparam = _MK_LBUTTON
+    tokens = {str(key).strip().lower() for key in held}
+    if "ctrl" in tokens:
+        wparam |= _MK_CONTROL
+    if "shift" in tokens:
+        wparam |= _MK_SHIFT
+    return wparam
+
+
+def _send_message_timeout_sender():
+    """Bound ``SendMessageTimeoutW`` prototype, or None when it cannot be built."""
+    if os.name != "nt":
+        return None
+    try:
+        from ctypes import wintypes
+
+        proto = ctypes.WINFUNCTYPE(
+            ctypes.c_void_p,
+            wintypes.HWND,
+            wintypes.UINT,
+            ctypes.c_size_t,
+            ctypes.c_ssize_t,
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.POINTER(ctypes.c_size_t),
+        )
+        return proto(("SendMessageTimeoutW", ctypes.windll.user32))
+    except Exception:
+        return None
+
+
+def _send_mouse_message(
+    send,
+    hwnd: int,
+    message: int,
+    wparam: int,
+    lparam: int,
+) -> bool:
+    """Send one mouse message and return True when the window answers in time."""
+    if send is None or int(hwnd) == 0:
+        return False
+    try:
+        from ctypes import wintypes
+
+        result = ctypes.c_size_t(0)
+        ok = send(
+            wintypes.HWND(int(hwnd)),
+            wintypes.UINT(int(message)),
+            ctypes.c_size_t(int(wparam)),
+            ctypes.c_ssize_t(int(lparam)),
+            wintypes.UINT(_SMTO_ABORTIFHUNG),
+            wintypes.UINT(_DOUBLE_CLICK_MSG_TIMEOUT_MS),
+            ctypes.byref(result),
+        )
+        return bool(ok)
+    except Exception:
+        return False
+
+
+def _deliver_left_double_click_messages(
+    x: int,
+    y: int,
+    held: list[str],
+) -> str:
+    """Post a left double-click sequence to the child window under ``(x, y)``.
+
+    Returns ``ok`` when every message is accepted, ``not_started`` when the
+    path cannot begin, and ``partial`` when a later send fails after earlier
+    messages were already delivered.
+    """
+    hwnd = _child_hwnd_at_point(x, y)
+    if hwnd == 0:
+        return "not_started"
+    client = _screen_to_client(hwnd, x, y)
+    if client is None:
+        return "not_started"
+    send = _send_message_timeout_sender()
+    if send is None:
+        return "not_started"
+    wparam = _double_click_wparam(held)
+    lparam = _mouse_message_lparam(client[0], client[1])
+    sent = 0
+    for message in _LEFT_DOUBLE_CLICK_MESSAGES:
+        if not _send_mouse_message(send, hwnd, message, wparam, lparam):
+            return "partial" if sent else "not_started"
+        sent += 1
+    return "ok"
+
+
 def click(
     x: int | None = None,
     y: int | None = None,
@@ -159,6 +319,9 @@ def click(
     Optional ``modifiers`` (e.g. ``["ctrl"]``, ``["shift"]``) are held via
     keyDown for the duration of the click, then released in reverse order.
     The root window under the click point is read before the button goes down.
+    Left double-clicks post ``WM_LBUTTONDBLCLK`` to the child window under the
+    cursor, then fall back to the PyAutoGUI mouse double-click when that
+    message path cannot start.
     """
     _notify_click_phase()
     button = _normalize_button(button)
@@ -175,14 +338,30 @@ def click(
     point_window = _press_time_point_window(rx, ry)
     for key in held:
         pyautogui.keyDown(key)
+    click_delivery: str | None = None
     try:
-        try:
-            pyautogui.click(x=rx, y=ry, button=button, clicks=clicks, interval=interval)
-        except pyautogui.FailSafeException:
-            _nudge_cursor_off_failsafe_corner()
-            if _is_pyautogui_failsafe_corner(rx, ry):
-                raise
-            pyautogui.click(x=rx, y=ry, button=button, clicks=clicks, interval=interval)
+        used_message_path = False
+        if _is_left_double_click(button, clicks):
+            move(rx, ry, duration=0.0)
+            delivery = _deliver_left_double_click_messages(rx, ry, held)
+            if delivery == "ok":
+                used_message_path = True
+                click_delivery = "wm_lbuttondblclk"
+            elif delivery == "partial":
+                # Earlier messages already reached the window; a mouse
+                # fallback would mix two incomplete gestures.
+                used_message_path = True
+                click_delivery = "wm_lbuttondblclk"
+            else:
+                click_delivery = "mouse_fallback"
+        if not used_message_path:
+            try:
+                pyautogui.click(x=rx, y=ry, button=button, clicks=clicks, interval=interval)
+            except pyautogui.FailSafeException:
+                _nudge_cursor_off_failsafe_corner()
+                if _is_pyautogui_failsafe_corner(rx, ry):
+                    raise
+                pyautogui.click(x=rx, y=ry, button=button, clicks=clicks, interval=interval)
         result: dict[str, Any] = {
             "x": rx,
             "y": ry,
@@ -191,6 +370,8 @@ def click(
             "interval": interval,
             "modifiers": held,
         }
+        if click_delivery is not None:
+            result["click_delivery"] = click_delivery
         if isinstance(point_window, dict) and point_window:
             result["point_window"] = point_window
         return result

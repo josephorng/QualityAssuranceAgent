@@ -120,6 +120,35 @@ def test_emit_uia_path_readiness_greens_usable_efp() -> None:
     assert "findall_label" not in statuses[-1]
 
 
+def test_emit_uia_path_readiness_greens_same_bbox_textbox_wrapper() -> None:
+    from src.recorder.uia_probe import promote_efp_same_bbox_named_wrapper
+
+    payload = {
+        "bbox": [215, 274, 1353, 21],
+        "control_type": "tree_item",
+        "parents": [
+            {
+                "control_type": "pane",
+                "name": "財產編號|Textbox|txt_PC_AssetSN",
+                "automation_id": "txt_PC_AssetSN",
+                "bbox": [215, 274, 1353, 21],
+            }
+        ],
+    }
+    assert promote_efp_same_bbox_named_wrapper(payload) is True
+    statuses: list[dict] = []
+    session = RecordingSession(runs_root=None)  # type: ignore[arg-type]
+    session.set_on_uia_status(statuses.append)
+    session._idle_efp_cursor_xy = (500, 285)
+    session._idle_efp_probed_name = str(payload.get("name") or "")
+    session._idle_efp_probed_value = ""
+    session._idle_efp_probed_control_type = str(payload.get("control_type") or "")
+    session._idle_efp_payload = payload
+    session._emit_uia_path_readiness()
+    assert statuses[-1]["state"] == "green"
+    assert statuses[-1]["efp_name"] == "財產編號|Textbox|txt_PC_AssetSN"
+
+
 def test_emit_uia_path_readiness_red_when_empty() -> None:
     statuses: list[dict] = []
     session = RecordingSession(runs_root=None)  # type: ignore[arg-type]

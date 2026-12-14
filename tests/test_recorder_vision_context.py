@@ -3851,3 +3851,81 @@ def test_uia_primary_guard_keeps_uia_named_primaries() -> None:
     assert not _maybe_demote_uia_path_for_non_uia_primary(
         vision_timing=yolo_timing, uia_primary=None, detections=[]
     )
+
+
+def test_stored_unlabeled_tree_item_same_bbox_textbox_takes_uia_path(
+    tmp_path: Path,
+) -> None:
+    """Old unlabeled hover EFP promotes the same-bbox Textbox wrapper hub."""
+    from src.recorder.analyze import rebuild_pointer_instruction
+    from src.recorder.compile_tool_calls import compile_tool_calls
+
+    run_dir = tmp_path / "wrapper_hub"
+    (run_dir / "screenshots").mkdir(parents=True)
+    (run_dir / "screenshots" / "event_010.jpeg").write_bytes(b"x")
+    field_name = "財產編號|Textbox|txt_PC_AssetSN"
+    stored_efp = {
+        "bbox": [215, 274, 1353, 21],
+        "control_type": "tree_item",
+        "name": "",
+        "value": "",
+        "parents": [
+            {
+                "control_type": "pane",
+                "name": field_name,
+                "automation_id": "txt_PC_AssetSN",
+                "bbox": [215, 274, 1353, 21],
+            },
+            {
+                "control_type": "pane",
+                "automation_id": "EditPanel",
+                "bbox": [115, 134, 1531, 649],
+            },
+        ],
+    }
+    event = RecordedEvent(
+        index=10,
+        timestamp_utc="t",
+        kind="click",
+        cursor_xy=(500, 284),
+        click_count=1,
+        button="left",
+        screenshot_path=str(run_dir / "screenshots" / "event_010.jpeg"),
+        monitor_offset=(0, 0),
+        element_from_point=dict(stored_efp),
+    )
+    ocr = _detection_from_bbox(
+        (10, 10, 40, 14), YOLO_CLASS_TEXT, text="附近OCR", source="ocr"
+    )
+    with patch(
+        "src.recorder.vision_context.imread_bgr",
+        return_value=np.zeros((800, 1700, 3), dtype=np.uint8),
+    ), patch(
+        "src.recorder.vision_context._detect_mouse_targets_from_bgr",
+        return_value=[ocr],
+    ), patch(
+        "src.recorder.window_snapshot.find_matching_click_window",
+        return_value=None,
+    ):
+        vision = build_vision_context_at_point(
+            event,
+            local_x=500,
+            local_y=284,
+            run_dir=run_dir,
+            persist_debug=False,
+        )
+    assert vision.get("vision_path") == "uia"
+    assert event.element_from_point is not None
+    assert event.element_from_point["name"] == field_name
+    assert event.element_from_point["control_type"] == "input"
+    assert event.element_from_point.get("efp_host", {}).get("control_type") == "tree_item"
+    assert vision["candidates"][0]["source"] == "uia_efp"
+    assert vision["candidates"][0]["text"] == field_name
+    instruction = rebuild_pointer_instruction(event, vision)
+    assert instruction is not None
+    calls = compile_tool_calls(event, instruction, vision=vision)
+    assert calls is not None
+    move = calls[0]["arguments"]
+    assert move["hub_source"] == "uia_efp"
+    assert move["name"] == field_name
+    assert move["efp_control_type"] == "input"

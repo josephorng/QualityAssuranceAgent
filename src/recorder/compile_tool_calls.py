@@ -740,6 +740,9 @@ def compile_tool_calls(
     run_dir: Path | None = None,
 ) -> list[dict[str, Any]] | None:
     """Compile MCP tool calls for one recording step, or None when unsupported."""
+    from src.recorder.uia_probe import apply_recorded_efp_same_bbox_wrapper
+
+    apply_recorded_efp_same_bbox_wrapper(event)
     goal = instruction.strip()
     if not goal:
         return None

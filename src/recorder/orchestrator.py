@@ -492,6 +492,9 @@ async def prepare_event_vision(
     """
     started = time.perf_counter()
     text_resolution: dict[str, Any] | None = None
+    from src.recorder.uia_probe import apply_recorded_efp_same_bbox_wrapper
+
+    apply_recorded_efp_same_bbox_wrapper(event)
     event_for_llm = event
     vision_cache_hit = False
     if event.kind == "text_input":

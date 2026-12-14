@@ -86,7 +86,7 @@ A pointer event typically stores:
 
 - `index`, `kind`, `cursor_xy`, button / modifiers / click count
 - `screenshot_path`, `monitor_index`, `monitor_offset`, `click_window`
-- `element_from_point` — Name / Value / bbox / control_type / **`parents`** (ControlView ancestor chain; worker probe, not the mouse hook). When the raw leaf cannot open the UIA hub (e.g. weak `CoreInput`), a budgeted point-child drill may promote a usable labeled descendant and attach **`efp_host`** (original leaf) plus capped **`children`**
+- `element_from_point` — Name / Value / bbox / control_type / **`parents`** (ControlView ancestor chain; worker probe, not the mouse hook). When the raw leaf cannot open the UIA hub (e.g. weak `CoreInput`), a budgeted point-child drill may promote a usable labeled descendant and attach **`efp_host`** (original leaf) plus capped **`children`**. If drill still cannot open the hub, a same-bbox named Textbox/ComboBox wrapper (immediate parent, bbox within 1px) may promote the leaf to a named `input` / `combo_box`, copying the wrapper Name and keeping the original unlabeled leaf in **`efp_host`**. Already-open hubs stay unchanged. Analysis and compile apply the same in-memory rewrite so older unlabeled WinForms field recordings can take the UIA path without rewriting `events/*.json`
 - **no** `uia_snapshot` / `end_uia_snapshot` on new recordings (fields absent; FindAll walks are gone)
 - later patches: `window_change`, `focused_element`, drag `end_*`
 
@@ -138,7 +138,7 @@ flowchart TD
   Weak -->|ok| Keep[keep UIA primary]
 ```
 
-- **Sole UIA hub:** press-time EFP (`source` / `hub_source=uia_efp`). Opens when EFP is a usable labeled leaf, `data_item`, or WinForms scrollbar thumb (`Position` + bbox) — **no FindAll hub**; never `hub_source=findall`.
+- **Sole UIA hub:** press-time EFP (`source` / `hub_source=uia_efp`). Opens when EFP is a usable labeled leaf, `data_item`, or WinForms scrollbar thumb (`Position` + bbox) — **no FindAll hub**; never `hub_source=findall`. A same-bbox named Textbox/ComboBox wrapper may first promote an unlabeled hover leaf (`tree_item` / empty Name) to a named `input` / `combo_box` so the hub can open.
 - **Nearby / `landmark_geometry`:** YOLO+OCR peers only (`existing=[]` when injecting the EFP peer).
 - **Weak-EFP demotion:** after a UIA path is chosen, OCR that clearly disagrees with the EFP hub can demote to `vision_path=yolo_ocr`.
 - Compile stamps `hub_source=uia_efp` only for EFP primaries; emits EFP `name` / `value` / `parents` (never singular `parent` / `hub_parent`).

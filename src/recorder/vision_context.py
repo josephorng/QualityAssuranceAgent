@@ -214,6 +214,15 @@ def vision_source_fingerprint(event: RecordedEvent) -> str:
         payload["uia_snapshot"] = event.uia_snapshot
     if event.end_uia_snapshot is not None:
         payload["end_uia_snapshot"] = event.end_uia_snapshot
+    efp = getattr(event, "element_from_point", None)
+    if isinstance(efp, dict):
+        payload["element_from_point"] = {
+            "name": efp.get("name"),
+            "value": efp.get("value"),
+            "control_type": efp.get("control_type"),
+            "bbox": efp.get("bbox"),
+            "parents": efp.get("parents"),
+        }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -5606,6 +5615,9 @@ def build_vision_context_at_point(
         "candidates": [],
         "detection_count": 0,
     }
+    from src.recorder.uia_probe import apply_recorded_efp_same_bbox_wrapper
+
+    apply_recorded_efp_same_bbox_wrapper(event)
     fingerprint = source_fingerprint or vision_source_fingerprint(event)
 
     resolved = resolve_event_screenshot_path(
@@ -6647,6 +6659,9 @@ def run_pointer_event_yolo_ocr(
     if event.kind not in POINTER_EVENT_KINDS:
         return empty
 
+    from src.recorder.uia_probe import apply_recorded_efp_same_bbox_wrapper
+
+    apply_recorded_efp_same_bbox_wrapper(event)
     fingerprint = vision_source_fingerprint(event)
 
     if event.kind == "drag":

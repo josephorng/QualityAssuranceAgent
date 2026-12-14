@@ -3269,3 +3269,175 @@ def test_parents_chain_and_leaf_meta_at_point_promote_weak_efp_host(
     assert seen_chain_el == [333]
     assert meta == {"control_type": "hyperlink", "toggle_state": "on"}
     assert promote_calls == [(222, 940, 629), (222, 940, 629)]
+
+
+def _unlabeled_textbox_wrapper_efp(
+    *,
+    name: str = "財產編號|Textbox|txt_PC_AssetSN",
+    bbox: list[int] | None = None,
+    parent_bbox: list[int] | None = None,
+) -> dict:
+    leaf_bbox = list(bbox or [215, 274, 1353, 21])
+    return {
+        "bbox": leaf_bbox,
+        "control_type": "tree_item",
+        "parents": [
+            {
+                "control_type": "pane",
+                "name": name,
+                "automation_id": "txt_PC_AssetSN",
+                "bbox": list(parent_bbox or leaf_bbox),
+            },
+            {
+                "control_type": "pane",
+                "automation_id": "EditPanel",
+                "bbox": [115, 134, 1531, 649],
+            },
+        ],
+    }
+
+
+def test_promote_efp_same_bbox_named_wrapper_opens_hub() -> None:
+    from src.recorder.uia_probe import (
+        efp_payload_opens_uia_hub,
+        promote_efp_same_bbox_named_wrapper,
+    )
+
+    for field_name, bbox in (
+        ("財產編號|Textbox|txt_PC_AssetSN", [215, 274, 1353, 21]),
+        ("機殼序號|Textbox|txt_PC_CaseSN", [215, 309, 1353, 21]),
+        ("機型廠牌|Textbox|txt_Define4", [215, 554, 1353, 21]),
+    ):
+        payload = _unlabeled_textbox_wrapper_efp(name=field_name, bbox=bbox)
+        assert efp_payload_opens_uia_hub(payload) is False
+        assert promote_efp_same_bbox_named_wrapper(payload) is True
+        assert payload["name"] == field_name
+        assert payload["control_type"] == "input"
+        assert payload["bbox"] == bbox
+        assert payload["parents"][0]["name"] == field_name
+        assert payload["efp_host"]["control_type"] == "tree_item"
+        assert efp_payload_opens_uia_hub(payload) is True
+        assert promote_efp_same_bbox_named_wrapper(payload) is False
+        assert payload["name"] == field_name
+
+
+def test_promote_efp_same_bbox_named_wrapper_allows_one_pixel_drift() -> None:
+    from src.recorder.uia_probe import promote_efp_same_bbox_named_wrapper
+
+    payload = _unlabeled_textbox_wrapper_efp(
+        parent_bbox=[216, 273, 1353, 22],
+    )
+    assert promote_efp_same_bbox_named_wrapper(payload) is True
+    payload = _unlabeled_textbox_wrapper_efp(
+        parent_bbox=[217, 274, 1353, 21],
+    )
+    assert promote_efp_same_bbox_named_wrapper(payload) is False
+
+
+def test_promote_efp_same_bbox_named_wrapper_rejects_larger_hosts() -> None:
+    from src.recorder.uia_probe import promote_efp_same_bbox_named_wrapper
+
+    payload = _unlabeled_textbox_wrapper_efp()
+    payload["parents"] = [
+        {
+            "control_type": "pane",
+            "automation_id": "EditPanel",
+            "name": "編輯電腦資產|Textbox|panel",
+            "bbox": [115, 134, 1531, 649],
+        }
+    ]
+    assert promote_efp_same_bbox_named_wrapper(payload) is False
+
+    grid = {
+        "name": "電腦名稱",
+        "value": "SERVER2019-L",
+        "bbox": [446, 271, 130, 22],
+        "control_type": "data_item",
+        "parents": [
+            {
+                "control_type": "tree_item",
+                "name": "清單 row 8",
+                "bbox": [406, 270, 1330, 24],
+            }
+        ],
+    }
+    assert promote_efp_same_bbox_named_wrapper(grid) is False
+
+    window = _unlabeled_textbox_wrapper_efp()
+    window["parents"] = [
+        {
+            "control_type": "window",
+            "name": "編輯電腦資產|Textbox|wm",
+            "bbox": [215, 274, 1353, 21],
+        }
+    ]
+    assert promote_efp_same_bbox_named_wrapper(window) is False
+
+
+def test_promote_efp_same_bbox_named_wrapper_skips_open_combo_and_empty_name() -> None:
+    from src.recorder.uia_probe import promote_efp_same_bbox_named_wrapper
+
+    combo = {
+        "name": "",
+        "value": "Lannie",
+        "bbox": [215, 204, 1349, 21],
+        "control_type": "combo_box",
+        "parents": [
+            {
+                "control_type": "combo_box",
+                "name": "保管人|ComboBox|txt_PC_Custodian",
+                "bbox": [215, 204, 1349, 21],
+            }
+        ],
+    }
+    assert promote_efp_same_bbox_named_wrapper(combo) is False
+    assert combo.get("name") == ""
+    assert combo["value"] == "Lannie"
+
+    unnamed = _unlabeled_textbox_wrapper_efp(name="")
+    unnamed["parents"][0]["name"] = ""
+    assert promote_efp_same_bbox_named_wrapper(unnamed) is False
+
+
+def test_uia_text_element_at_point_promotes_same_bbox_wrapper(monkeypatch) -> None:
+    import ctypes
+    from src.recorder import uia_probe as uia_mod
+
+    class _FakeOle32:
+        def CoInitializeEx(self, _reserved, _coinit):
+            return uia_mod._S_FALSE
+
+        def CoCreateInstance(self, _clsid, _outer, _ctx, _iid, out_ptr):
+            out_ptr._obj.value = 111
+            return uia_mod._S_OK
+
+    monkeypatch.setattr(uia_mod, "os", type("O", (), {"name": "nt"})())
+    monkeypatch.setattr(
+        uia_mod.ctypes,
+        "windll",
+        type("W", (), {"ole32": _FakeOle32()})(),
+        raising=False,
+    )
+    monkeypatch.setattr(uia_mod, "_guid_from_string", lambda _s: ctypes.c_int(0))
+    monkeypatch.setattr(uia_mod, "_com_release", lambda _ptr: None)
+    leaf = ctypes.c_void_p(222)
+    monkeypatch.setattr(uia_mod, "_element_from_point", lambda _auto, _x, _y: leaf)
+    monkeypatch.setattr(
+        uia_mod,
+        "_promote_weak_efp_leaf_element_if_needed",
+        lambda _a, el, _x, _y: el,
+    )
+
+    def fake_apply(out, _element, _automation=None):
+        out.clear()
+        out.update(_unlabeled_textbox_wrapper_efp())
+
+    monkeypatch.setattr(uia_mod, "_apply_efp_leaf_fields", fake_apply)
+    hit = uia_mod._uia_text_element_at_point_impl(500, 285)
+    assert hit == (
+        "財產編號|Textbox|txt_PC_AssetSN",
+        (215, 274, 1353, 21),
+        "input",
+        "財產編號|Textbox|txt_PC_AssetSN",
+        "",
+    )

@@ -985,6 +985,135 @@ def efp_payload_is_usable_labeled_leaf(payload: dict[str, Any] | None) -> bool:
     return efp_payload_screen_bbox_xywh(payload) is not None
 
 
+# Same-bbox wrapper Pane/Edit: each edge may drift by this many screen pixels.
+_EFP_SAME_BBOX_WRAPPER_EDGE_PX = 1
+
+
+def efp_bboxes_near_equal(
+    left: tuple[int, int, int, int] | list[int] | None,
+    right: tuple[int, int, int, int] | list[int] | None,
+    *,
+    edge_px: int = _EFP_SAME_BBOX_WRAPPER_EDGE_PX,
+) -> bool:
+    """True when two screen xywh boxes match within ``edge_px`` on every edge."""
+    a = efp_payload_screen_bbox_xywh({"bbox": left} if left is not None else None)
+    b = efp_payload_screen_bbox_xywh({"bbox": right} if right is not None else None)
+    if a is None or b is None:
+        return False
+    tol = max(0, int(edge_px))
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    return (
+        abs(ax - bx) <= tol
+        and abs(ay - by) <= tol
+        and abs((ax + aw) - (bx + bw)) <= tol
+        and abs((ay + ah) - (by + bh)) <= tol
+    )
+
+
+# Field-host wrappers WinForms hover often lands on as an unlabeled child.
+_EFP_SAME_BBOX_WRAPPER_PARENT_TYPES = frozenset(
+    {
+        "",
+        "pane",
+        "input",
+        "combo_box",
+        "custom",
+        "edit",
+    }
+)
+
+
+def _efp_wrapper_field_control_type(parent: dict[str, Any] | None) -> str:
+    """``input`` / ``combo_box`` when ``parent`` is a named field wrapper."""
+    if not isinstance(parent, dict):
+        return ""
+    parent_type = str(parent.get("control_type") or "").strip().casefold()
+    if parent_type not in _EFP_SAME_BBOX_WRAPPER_PARENT_TYPES:
+        return ""
+    name = str(parent.get("name") or "")
+    if parent_type == "combo_box" or "|ComboBox|" in name:
+        return "combo_box"
+    if parent_type == "input" or "|Textbox|" in name:
+        return "input"
+    return ""
+
+
+def promote_efp_same_bbox_named_wrapper(payload: dict[str, Any] | None) -> bool:
+    """Copy a same-bbox named Textbox/ComboBox wrapper onto an unlabeled leaf.
+
+    WinForms field hosts often expose the accessibility Name on an immediate
+    parent Pane whose bbox matches the hover ``tree_item``. When the leaf
+    cannot open the UIA hub, rewrite ``name`` / ``control_type`` so the
+    recording LED and analysis treat the field as a named input/combo.
+    Mutates ``payload`` in place. Returns True when promotion ran.
+
+    Leaves that already open the hub are unchanged. Only the immediate parent
+    is considered; larger hosts such as ``EditPanel`` stay closed.
+    """
+    if not isinstance(payload, dict):
+        return False
+    if efp_payload_opens_uia_hub(payload):
+        return False
+    leaf_box = efp_payload_screen_bbox_xywh(payload)
+    if leaf_box is None:
+        return False
+    parents = payload.get("parents")
+    if not isinstance(parents, list) or not parents:
+        return False
+    parent = parents[0] if isinstance(parents[0], dict) else None
+    if parent is None:
+        return False
+    parent_box = _normalize_parent_bbox_xywh(parent.get("bbox"))
+    if parent_box is None or not efp_bboxes_near_equal(leaf_box, parent_box):
+        return False
+    parent_name = canonicalize_uia_shell_status_label(
+        str(parent.get("name") or "").strip()
+    )
+    label = resolve_usable_uia_probe_label(name=parent_name, value="")
+    if (
+        not label
+        or not is_usable_uia_landmark_label(label)
+        or is_weak_efp_hub_label(label)
+        or is_uia_desktop_root_name(label)
+    ):
+        return False
+    field_type = _efp_wrapper_field_control_type(parent)
+    if not field_type:
+        return False
+    host = _efp_host_snapshot_from_leaf_payload(payload)
+    payload["name"] = parent_name
+    payload["value"] = str(payload.get("value") or "").strip()
+    payload["control_type"] = field_type
+    if host and not (
+        isinstance(payload.get("efp_host"), dict) and payload.get("efp_host")
+    ):
+        payload["efp_host"] = host
+    return True
+
+
+def rewrite_efp_payload_same_bbox_named_wrapper(
+    payload: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Return ``payload`` or a promoted copy when a same-bbox wrapper applies."""
+    if not isinstance(payload, dict):
+        return payload
+    rewritten = dict(payload)
+    if promote_efp_same_bbox_named_wrapper(rewritten):
+        return rewritten
+    return payload
+
+
+def apply_recorded_efp_same_bbox_wrapper(event: Any) -> None:
+    """Rewrite in-memory press EFP so analysis/compile see the wrapper hub."""
+    payload = getattr(event, "element_from_point", None)
+    rewritten = rewrite_efp_payload_same_bbox_named_wrapper(
+        payload if isinstance(payload, dict) else None
+    )
+    if rewritten is not payload and isinstance(rewritten, dict):
+        event.element_from_point = rewritten
+
+
 def efp_payload_opens_uia_hub(payload: dict[str, Any] | None) -> bool:
     """True when idle/press EFP alone can open a UIA analysis hub (no FindAll).
 
@@ -2007,6 +2136,7 @@ def uia_text_element_at_point(
     leaf cannot open the UIA hub (e.g. weak ``CoreInput``), the same budgeted
     point-child drill as :func:`element_from_point_name_value` may promote a
     usable labeled descendant so replay EFP gates match recorded Names.
+    A same-bbox named Textbox/ComboBox wrapper may also supply the hub Name.
     Marshals onto the UIA worker thread.
     """
     from src.recorder.uia_thread import uia_call
@@ -3034,7 +3164,9 @@ def _element_from_point_name_value_impl(x: int, y: int) -> dict[str, Any]:
     UIA hub, drills budgeted point-containing ControlView children (then one
     parent) and may promote a usable labeled descendant. Successful drills
     attach ``efp_host`` (original leaf) and ``children`` (capped labeled
-    hits). Behind-flyout punch-through results are stripped of hub-opening
+    hits). If drill still cannot open the hub, a same-bbox named Textbox /
+    ComboBox wrapper parent may promote the leaf to a named input/combo.
+    Behind-flyout punch-through results are stripped of hub-opening
     sidecars so idle/press stay on YOLO+OCR instead of a wrong UIA hub.
     """
     started = time.perf_counter()
@@ -3097,6 +3229,8 @@ def _element_from_point_name_value_impl(x: int, y: int) -> dict[str, Any]:
                 # No usable child under the point (empty container background).
                 # Keep ``efp_host`` so opens_uia_hub can reopen this host leaf.
                 out["efp_host"] = host
+            if not efp_payload_opens_uia_hub(out):
+                promote_efp_same_bbox_named_wrapper(out)
         if efp_payload_is_behind_flyout_fallthrough(out, flyout_hwnd):
             _strip_behind_flyout_fallthrough_hub(out)
         return out
@@ -3184,22 +3318,21 @@ def _uia_text_element_at_point_impl(
         element = _promote_weak_efp_leaf_element_if_needed(
             automation, element, int(x), int(y)
         )
-        label, name, value = _element_label_parts(element)
-        label = label.strip()
-        name = str(name or "").strip()
-        value = str(value or "").strip()
-        bounds = _element_bounding_xyxy(element)
+        payload: dict[str, Any] = {}
+        _apply_efp_leaf_fields(payload, element, automation)
+        if not efp_payload_opens_uia_hub(payload):
+            promote_efp_same_bbox_named_wrapper(payload)
+        name = str(payload.get("name") or "").strip()
+        value = str(payload.get("value") or "").strip()
+        label = resolve_usable_uia_probe_label(name=name, value=value)
+        label = str(label or "").strip()
+        bounds = efp_payload_screen_bbox_xywh(payload)
         if not label or bounds is None:
             return None
-        left, top, right, bottom = bounds
-        width = int(right) - int(left)
-        height = int(bottom) - int(top)
-        if width <= 0 or height <= 0:
-            return None
-        control_type = control_type_token_from_id(_element_control_type(element))
+        control_type = str(payload.get("control_type") or "").strip()
         return (
             label,
-            (int(left), int(top), width, height),
+            bounds,
             control_type,
             name,
             value,

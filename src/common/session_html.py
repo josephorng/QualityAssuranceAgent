@@ -6705,6 +6705,8 @@ def _format_window_verify_value(
         parts: list[str] = []
         if "name" in value:
             parts.append(f"name={value.get('name')!r}")
+        if "control_type" in value:
+            parts.append(f"control_type={value.get('control_type')!r}")
         if "value" in value:
             parts.append(f"value={value.get('value')!r}")
         return (

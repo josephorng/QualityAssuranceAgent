@@ -63,6 +63,9 @@ _UIA_GET_CURRENT_PATTERN = 16
 _UIA_GET_CURRENT_NAME = 23
 # IUIAutomationTreeWalker.GetParent
 _UIA_WALKER_GET_PARENT = 3
+# GetAncestor root. Same value window_at_point uses for the press-time window.
+_GA_ROOT = 2
+_UIA_PARENT_WALK_FOCUS_WINDOW = 24
 
 _UIA_TOGGLE_PATTERN = 10015
 _UIA_SELECTION_ITEM_PATTERN = 10010
@@ -367,6 +370,50 @@ def _point_identity(cursor_xy: tuple[int, int] | None) -> dict[str, Any] | None:
     return identity_from_window(win)
 
 
+def _positive_hwnd(value: Any) -> int:
+    if isinstance(value, bool) or value is None:
+        return 0
+    try:
+        hwnd = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return hwnd if hwnd > 0 else 0
+
+
+def _root_hwnd(hwnd: Any) -> int:
+    """Top-level owner of a native handle. 0 when the handle is missing."""
+    native = _positive_hwnd(hwnd)
+    if not native or os.name != "nt":
+        return native
+    try:
+        root = int(ctypes.windll.user32.GetAncestor(native, _GA_ROOT))
+    except Exception:
+        return native
+    return root if root else native
+
+
+def _point_window_hwnd(cursor_xy: tuple[int, int] | None) -> int:
+    """Root hwnd of the window under the cursor. 0 when it cannot be read."""
+    if cursor_xy is None:
+        return 0
+    try:
+        win = window_at_point(int(cursor_xy[0]), int(cursor_xy[1]))
+    except Exception:
+        return 0
+    if win is None:
+        return 0
+    return _positive_hwnd(getattr(win, "hwnd", 0))
+
+
+def _store_point_window_hwnd(
+    sample: dict[str, Any],
+    cursor_xy: tuple[int, int] | None,
+) -> None:
+    hwnd = _point_window_hwnd(cursor_xy)
+    if hwnd:
+        sample["point_window_hwnd"] = hwnd
+
+
 def _read_clipboard() -> str | None:
     """Read clipboard text. A clipboard owner can block, so give up quickly."""
     import threading
@@ -527,6 +574,7 @@ def capture_fast_signals(
         sample["foreground_rect"] = _foreground_window_rect()
     if cursor_xy is not None:
         sample["point_window"] = _point_identity(cursor_xy)
+        _store_point_window_hwnd(sample, cursor_xy)
     if include_caret:
         sample["caret"] = _caret_snapshot()
     return sample
@@ -564,6 +612,7 @@ def capture_slow_signals(
         point = _point_identity(cursor_xy)
         if isinstance(point, dict) and point:
             sample["point_window"] = point
+        _store_point_window_hwnd(sample, cursor_xy)
     sample = strip_combo_if_combolbox(sample) or sample
     note_committed_combo_from_signals(sample)
     return sample
@@ -601,7 +650,7 @@ def read_uia_for_kind(
         return read_uia_fields(
             cursor_xy=cursor_xy,
             want_control=True,
-            want_focused=False,
+            want_focused=True,
             want_scroll=False,
             want_combo=True,
         )
@@ -910,6 +959,62 @@ def _focused_changed(
     if value_changed:
         stored["value"] = after_value
     return stored or None
+
+
+#: Click focus is asserted only when the after-focus is one of these UIA tokens.
+#: Edit maps to ``input`` in ``control_type_token_from_id``.
+#: Excel cells are ``data_item``; the focused name is the cell address.
+_CLICK_FOCUS_CONTROL_TYPES = frozenset(
+    {"input", "combo_box", "document", "data_item"}
+)
+
+
+def _click_focused_field(
+    before: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+) -> dict[str, str] | None:
+    """Name and control type when a click moved focus onto an editable control.
+
+    Value is omitted: field contents can differ between recording and replay
+    for reasons unrelated to the click.
+    """
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return None
+    if "focused" not in before or "focused" not in after:
+        return None
+    after_focused = after.get("focused")
+    if not isinstance(after_focused, dict):
+        return None
+    control_type = str(after_focused.get("control_type") or "").strip()
+    if control_type not in _CLICK_FOCUS_CONTROL_TYPES:
+        return None
+    after_name = str(after_focused.get("name") or "").strip()
+    if not after_name:
+        return None
+    before_focused = before.get("focused")
+    before_name = ""
+    before_type = ""
+    if isinstance(before_focused, dict):
+        before_name = str(before_focused.get("name") or "").strip()
+        before_type = str(before_focused.get("control_type") or "").strip()
+    if after_name == before_name and control_type == before_type:
+        return None
+    # The operated window is the press-time root under the cursor, not the
+    # window that happens to be foreground after the click settles.
+    press_hwnd = _positive_hwnd(before.get("point_window_hwnd"))
+    focus_hwnd = _positive_hwnd(after.get("focused_window_hwnd"))
+    if not press_hwnd or not focus_hwnd or press_hwnd != focus_hwnd:
+        return None
+    return {"name": after_name, "control_type": control_type}
+
+
+def _log_focus_unreadable() -> None:
+    try:
+        from cua_mcp.select_mouse_target import _log_info
+
+        _log_info("focus unreadable")
+    except Exception:
+        pass
 
 
 def _is_scroll_percent_number(value: Any) -> bool:
@@ -1310,6 +1415,10 @@ def signal_verify_fields(
         focused = _focused_changed(before, after)
         if focused is not None:
             fields["focused"] = focused
+    elif kind in CLICK_KINDS:
+        focused = _click_focused_field(before, after)
+        if focused is not None:
+            fields["focused"] = focused
 
     # control_state is captured for debug in signals_before/after but is not a
     # replay assertion: after a flyout closes, ElementFromPoint often hits a
@@ -1376,15 +1485,32 @@ def signal_assertions_satisfied(
     focused = recorded.get("focused")
     if isinstance(focused, dict) and focused:
         live_focused = live_after.get("focused")
+        recorded_type = str(focused.get("control_type") or "").strip()
+        recorded_name = str(focused.get("name") or "").strip()
+        miss = "window verify missed focused"
+        if recorded_name:
+            miss = f"{miss}: {recorded_name}"
         if not isinstance(live_focused, dict):
-            return False, "window verify missed focused"
-        if "name" in focused and str(live_focused.get("name") or "") != str(focused.get("name") or ""):
-            return False, "window verify missed focused"
-        if "value" in focused and not focused_values_match(
-            str(focused.get("value") or ""),
-            str(live_focused.get("value") or ""),
-        ):
-            return False, "window verify missed focused"
+            # Click assertions carry control_type. A temporary UIA read failure
+            # is not a wrong click; typing assertions still fail closed.
+            if recorded_type:
+                _log_focus_unreadable()
+            else:
+                return False, miss
+        else:
+            if "name" in focused and str(live_focused.get("name") or "") != str(
+                focused.get("name") or ""
+            ):
+                return False, miss
+            if recorded_type:
+                live_type = str(live_focused.get("control_type") or "").strip()
+                if live_type and live_type != recorded_type:
+                    return False, miss
+            if "value" in focused and not focused_values_match(
+                str(focused.get("value") or ""),
+                str(live_focused.get("value") or ""),
+            ):
+                return False, miss
 
     recorded_scroll = recorded.get("scroll")
     if _has_scroll_assertion(recorded_scroll):
@@ -2424,6 +2550,39 @@ def _uia_parent(walker: ctypes.c_void_p, element: ctypes.c_void_p) -> ctypes.c_v
     return parent
 
 
+def _uia_focused_root_hwnd(
+    element: ctypes.c_void_p,
+    walker: ctypes.c_void_p | None,
+) -> int:
+    """Root hwnd of the focused control. Child elements often have no handle."""
+    from src.recorder.uia_probe import _element_native_hwnd
+
+    current: ctypes.c_void_p | None = element
+    owned = False
+    try:
+        for _index in range(_UIA_PARENT_WALK_FOCUS_WINDOW):
+            if current is None:
+                return 0
+            try:
+                native = _element_native_hwnd(current)
+            except Exception:
+                native = 0
+            root = _root_hwnd(native)
+            if root:
+                return root
+            if walker is None:
+                return 0
+            parent = _uia_parent(walker, current)
+            if owned:
+                _com_release(current)
+            current = parent
+            owned = True
+        return 0
+    finally:
+        if owned and current is not None:
+            _com_release(current)
+
+
 def _walk_for(
     element: ctypes.c_void_p,
     walker: ctypes.c_void_p | None,
@@ -2520,7 +2679,12 @@ def _read_uia_fields_impl(
             if hr == _S_OK and focused_ptr:
                 focused = focused_ptr
 
-        if point_element is not None and (want_control or want_scroll or want_combo):
+        # Focused children often have no native handle, so the parent walk needs
+        # a walker even when the step did not ask for a point-element control.
+        need_walker = want_focused or (
+            point_element is not None and (want_control or want_scroll or want_combo)
+        )
+        if need_walker:
             get_walker = ctypes.WINFUNCTYPE(
                 ctypes.HRESULT,
                 ctypes.c_void_p,
@@ -2582,6 +2746,9 @@ def _read_uia_fields_impl(
             focused_value = None
             if focused is not None:
                 focused_value = _uia_focused_value(focused)
+                focused_hwnd = _uia_focused_root_hwnd(focused, walker)
+                if focused_hwnd:
+                    fields["focused_window_hwnd"] = focused_hwnd
             fields["focused"] = focused_value
         return fields
     except Exception:

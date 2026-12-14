@@ -1667,3 +1667,66 @@ def test_parse_json_object_uses_last_json_object() -> None:
     assert result.branch == "goto"
     assert result.target_step == 1
     assert result.accomplished is False
+
+
+@pytest.mark.asyncio
+async def test_process_step_click_focus_miss_retries(monkeypatch) -> None:
+    brain = _brain_for_process_step()
+    brain.script_expected_outcomes = [None, None, None]
+    brain.script_baseline_after_paths = [None, None, None]
+    brain.script_window_verifies = [
+        {},
+        {"focused": {"name": "財產編號", "control_type": "input"}},
+        {},
+    ]
+    brain.loop = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        "src.brain.module.snapshot_top_level_windows",
+        lambda: [],
+    )
+    monkeypatch.setattr(
+        "src.brain.module.capture_replay_after_signals",
+        lambda _recorded, _press_point=None: {
+            "focused": {"name": "尺寸", "control_type": "input"},
+        },
+    )
+    sleep_mock = AsyncMock()
+    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+
+    result = await brain.process_step()
+
+    assert result.step_finished is True
+    assert brain._script_step_index == 1
+    metadata = brain._update_step_metadata.call_args.args[2]
+    assert metadata["status"] == "verify_failed"
+    assert metadata["verify"]["branch"] == "retry"
+    assert metadata["verify"]["reason"] == "window verify missed focused: 財產編號"
+
+
+@pytest.mark.asyncio
+async def test_process_step_unreadable_click_focus_advances(monkeypatch) -> None:
+    brain = _brain_for_process_step()
+    brain.script_expected_outcomes = [None, None, None]
+    brain.script_baseline_after_paths = [None, None, None]
+    brain.script_window_verifies = [
+        {},
+        {"focused": {"name": "財產編號", "control_type": "input"}},
+        {},
+    ]
+    brain.loop = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        "src.brain.module.snapshot_top_level_windows",
+        lambda: [],
+    )
+    monkeypatch.setattr(
+        "src.brain.module.capture_replay_after_signals",
+        lambda _recorded, _press_point=None: {"focused": None},
+    )
+    monkeypatch.setattr("src.brain.module.asyncio.sleep", AsyncMock())
+
+    result = await brain.process_step()
+
+    assert result.step_finished is True
+    assert brain._script_step_index == 2
+    metadata = brain._update_step_metadata.call_args.args[2]
+    assert metadata["verify"]["accomplished"] is True

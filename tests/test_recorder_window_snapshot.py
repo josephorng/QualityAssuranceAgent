@@ -4203,3 +4203,262 @@ def test_omit_click_window_from_tool_calls_strips_roi_args() -> None:
     assert stripped[1]["arguments"] == {"start_instruction": "a"}
     assert stripped[2]["arguments"] == {"button": "left"}
     assert calls[0]["arguments"]["click_window"]["title"] == "A"
+
+
+def test_click_records_focused_input_without_value(monkeypatch) -> None:
+    from src.recorder.verify_signals import (
+        capture_fast_signals,
+        read_uia_for_kind,
+        signal_verify_fields,
+    )
+
+    calls: list[dict[str, object]] = []
+
+    def _fields(**kwargs: object) -> dict[str, object]:
+        calls.append(dict(kwargs))
+        return {}
+
+    monkeypatch.setattr("src.recorder.verify_signals.read_uia_fields", _fields)
+    assert read_uia_for_kind("click", (4, 8)) == {}
+    assert calls and calls[0].get("want_focused") is True
+    assert calls[0].get("want_control") is True
+
+    excel = WindowInfo(
+        hwnd=100,
+        title="Book1",
+        pid=1,
+        left=0,
+        top=0,
+        width=800,
+        height=600,
+        is_minimized=False,
+        is_maximized=False,
+        class_name="XLMAIN",
+        process_name="EXCEL.EXE",
+    )
+    monkeypatch.setattr(
+        "src.recorder.verify_signals.window_at_point",
+        lambda _x, _y: excel,
+    )
+    press = capture_fast_signals(
+        cursor_xy=(4, 8),
+        include_foreground=False,
+        include_caret=False,
+    )
+    assert press["point_window_hwnd"] == 100
+    assert "hwnd" not in (press.get("point_window") or {})
+
+    from src.recorder.verify_signals import capture_slow_signals
+
+    monkeypatch.setattr("src.recorder.verify_signals._read_clipboard", lambda: None)
+    slow = capture_slow_signals((4, 8))
+    assert slow["point_window_hwnd"] == 100
+
+    recorded = signal_verify_fields(
+        {
+            "point_window_hwnd": 100,
+            "focused": {
+                "name": "尺寸",
+                "value": "",
+                "control_type": "input",
+            },
+        },
+        {
+            "focused_window_hwnd": 100,
+            "focused": {
+                "name": "財產編號",
+                "value": "secret",
+                "control_type": "input",
+            },
+        },
+        kind="click",
+    )
+    assert recorded == {
+        "focused": {"name": "財產編號", "control_type": "input"}
+    }
+    assert "value" not in recorded["focused"]
+    assert "point_window_hwnd" not in recorded
+    assert "focused_window_hwnd" not in recorded
+
+
+def test_click_records_focused_data_item_without_value() -> None:
+    from src.recorder.verify_signals import signal_verify_fields
+
+    recorded = signal_verify_fields(
+        {
+            "point_window_hwnd": 100,
+            "focused": {
+                "name": "A1",
+                "value": "",
+                "control_type": "data_item",
+            },
+        },
+        {
+            "focused_window_hwnd": 100,
+            "focused": {
+                "name": "H15",
+                "value": "123",
+                "control_type": "data_item",
+            },
+        },
+        kind="click",
+    )
+    assert recorded == {"focused": {"name": "H15", "control_type": "data_item"}}
+    ok, reason = window_verify_satisfied(
+        recorded,
+        {},
+        live_after={"focused": {"name": "H16", "control_type": "data_item"}},
+    )
+    assert ok is False
+    assert reason == "window verify missed focused: H15"
+
+
+def test_click_on_button_or_unchanged_focus_records_no_focused() -> None:
+    from src.recorder.verify_signals import signal_verify_fields
+
+    same = {"point_window_hwnd": 100, "focused_window_hwnd": 100}
+    button = signal_verify_fields(
+        {**same, "focused": {"name": "財產編號", "control_type": "input"}},
+        {**same, "focused": {"name": "確定", "control_type": "button"}},
+        kind="click",
+    )
+    assert "focused" not in button
+
+    list_item = signal_verify_fields(
+        {**same, "focused": {"name": "空白活頁簿", "control_type": "list_item"}},
+        {**same, "focused": {"name": "常用", "control_type": "list_item"}},
+        kind="click",
+    )
+    assert "focused" not in list_item
+
+    unchanged = signal_verify_fields(
+        {
+            **same,
+            "focused": {"name": "財產編號", "control_type": "input", "value": ""},
+        },
+        {
+            **same,
+            "focused": {"name": "財產編號", "control_type": "input", "value": "typed"},
+        },
+        kind="click",
+    )
+    assert "focused" not in unchanged
+
+
+def test_click_foreign_or_unknown_focus_window_records_no_focused() -> None:
+    from src.recorder.verify_signals import signal_verify_fields
+
+    foreign = signal_verify_fields(
+        {
+            "point_window_hwnd": 100,
+            "focused": {"name": "K13", "control_type": "data_item"},
+        },
+        {
+            "focused_window_hwnd": 200,
+            "focused": {
+                "name": "工作階段報告列表",
+                "control_type": "document",
+            },
+        },
+        kind="click",
+    )
+    assert "focused" not in foreign
+
+    missing_press = signal_verify_fields(
+        {"focused": {"name": "K13", "control_type": "data_item"}},
+        {
+            "focused_window_hwnd": 100,
+            "focused": {"name": "K12", "control_type": "data_item"},
+        },
+        kind="click",
+    )
+    assert "focused" not in missing_press
+
+    missing_focus = signal_verify_fields(
+        {
+            "point_window_hwnd": 100,
+            "focused": {"name": "K13", "control_type": "data_item"},
+        },
+        {"focused": {"name": "K12", "control_type": "data_item"}},
+        kind="click",
+    )
+    assert "focused" not in missing_focus
+
+
+def test_focused_root_hwnd_walks_to_parent_handle(monkeypatch) -> None:
+    from src.recorder.verify_signals import _uia_focused_root_hwnd
+
+    child = object()
+    parent = object()
+    handles = {child: 0, parent: 100}
+
+    monkeypatch.setattr(
+        "src.recorder.uia_probe._element_native_hwnd",
+        lambda element: handles.get(element, 0),
+    )
+    monkeypatch.setattr(
+        "src.recorder.verify_signals._uia_parent",
+        lambda _walker, element: parent if element is child else None,
+    )
+    monkeypatch.setattr("src.recorder.verify_signals._com_release", lambda _ptr: None)
+    monkeypatch.setattr("src.recorder.verify_signals._root_hwnd", lambda hwnd: int(hwnd or 0))
+
+    assert _uia_focused_root_hwnd(child, object()) == 100
+    assert _uia_focused_root_hwnd(child, None) == 0
+
+
+def test_click_focus_replay_matches_misses_and_skips_unreadable(monkeypatch) -> None:
+    from src.recorder.verify_signals import signal_verify_fields
+
+    recorded = signal_verify_fields(
+        {
+            "point_window_hwnd": 100,
+            "focused": {"name": "尺寸", "control_type": "input"},
+        },
+        {
+            "focused_window_hwnd": 100,
+            "focused": {"name": "財產編號", "control_type": "input"},
+        },
+        kind="click",
+    )
+    ok, _reason = window_verify_satisfied(
+        recorded,
+        {},
+        live_after={"focused": {"name": "財產編號", "control_type": "input"}},
+    )
+    assert ok is True
+
+    ok, reason = window_verify_satisfied(
+        recorded,
+        {},
+        live_after={"focused": {"name": "尺寸", "control_type": "input"}},
+    )
+    assert ok is False
+    assert reason == "window verify missed focused: 財產編號"
+
+    logs: list[str] = []
+    monkeypatch.setattr(
+        "cua_mcp.select_mouse_target._log_info",
+        lambda message: logs.append(str(message)),
+    )
+    ok, reason = window_verify_satisfied(
+        recorded,
+        {},
+        live_after={"focused": None},
+    )
+    assert ok is True
+    assert reason == ""
+    assert any("focus unreadable" in line for line in logs)
+
+
+def test_legacy_click_without_focused_ignores_live_focus() -> None:
+    ok, reason = window_verify_satisfied(
+        {"click_window": _explorer_foreground()},
+        {},
+        live_after={
+            "point_window": _explorer_foreground(),
+            "focused": {"name": "尺寸", "control_type": "input"},
+        },
+    )
+    assert ok is True
+    assert reason == ""

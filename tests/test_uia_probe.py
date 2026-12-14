@@ -66,6 +66,7 @@ from src.recorder.uia_probe import (
     summarize_findall_timing,
     uia_label_combine_name_value,
     uia_label_prefer_value,
+    uia_shell_status_names_agree,
     uia_snapshot_covers_efp_at_point,
     uia_snapshot_has_rich_labels,
     uia_snapshot_image_local,
@@ -329,6 +330,99 @@ def test_efp_path_impl_matches_unnamed_typed_child_in_named_wrapper_pane(
         parents=parents,
     )
     assert hit == ((897, 433, 158, 21), "", "", "input")
+
+
+def test_efp_path_impl_matches_shell_status_name_variant(monkeypatch) -> None:
+    """Pinned vs running taskbar Names still resolve when the tail changed."""
+    import src.recorder.uia_probe as uia_mod
+
+    sentinel = object()
+    monkeypatch.setattr(uia_mod, "_coinitialize_uia", lambda: (object(), False))
+    monkeypatch.setattr(uia_mod, "_create_uia_automation", lambda: sentinel)
+    monkeypatch.setattr(uia_mod, "_element_from_handle", lambda _a, _h: sentinel)
+    monkeypatch.setattr(
+        uia_mod,
+        "_resolve_ancestor_scope_element",
+        lambda _a, _root, _parents: (sentinel, False),
+    )
+    monkeypatch.setattr(uia_mod, "_element_bounding_xyxy", lambda _e: None)
+    monkeypatch.setattr(uia_mod, "_com_release", lambda _x: None)
+    monkeypatch.setattr(uia_mod, "_collect_name_hits_under_root", lambda *_a, **_k: [])
+    monkeypatch.setattr(
+        uia_mod,
+        "_collect_typed_hits_under_root",
+        lambda *_a, **_k: [
+            (
+                (973, 1032, 44, 48),
+                "Outlook - 1 個執行中視窗 - 已釘選",
+                "",
+                "button",
+                [],
+            ),
+            (
+                (1017, 1032, 44, 48),
+                "Google Chrome - 2 個執行中視窗 - 已釘選",
+                "",
+                "button",
+                [],
+            ),
+        ],
+    )
+
+    hit = _find_uia_leaf_by_efp_path_impl(
+        42,
+        "Outlook - 已釘選",
+        "",
+        control_type_id=_UIA_BUTTON_CONTROL_TYPE_ID,
+        parents=[],
+    )
+    assert hit == (
+        (973, 1032, 44, 48),
+        "Outlook - 1 個執行中視窗 - 已釘選",
+        "",
+        "button",
+    )
+
+
+def test_efp_path_impl_rejects_ambiguous_shell_status_name(monkeypatch) -> None:
+    """Two live buttons that canonicalize to the same app Name stay a miss."""
+    import src.recorder.uia_probe as uia_mod
+
+    sentinel = object()
+    monkeypatch.setattr(uia_mod, "_coinitialize_uia", lambda: (object(), False))
+    monkeypatch.setattr(uia_mod, "_create_uia_automation", lambda: sentinel)
+    monkeypatch.setattr(uia_mod, "_element_from_handle", lambda _a, _h: sentinel)
+    monkeypatch.setattr(
+        uia_mod,
+        "_resolve_ancestor_scope_element",
+        lambda _a, _root, _parents: (sentinel, False),
+    )
+    monkeypatch.setattr(uia_mod, "_element_bounding_xyxy", lambda _e: None)
+    monkeypatch.setattr(uia_mod, "_com_release", lambda _x: None)
+    monkeypatch.setattr(uia_mod, "_collect_name_hits_under_root", lambda *_a, **_k: [])
+    monkeypatch.setattr(
+        uia_mod,
+        "_collect_typed_hits_under_root",
+        lambda *_a, **_k: [
+            ((973, 1032, 44, 48), "Outlook - 已釘選", "", "button", []),
+            (
+                (1020, 1032, 44, 48),
+                "Outlook - 1 個執行中視窗 - 已釘選",
+                "",
+                "button",
+                [],
+            ),
+        ],
+    )
+
+    hit = _find_uia_leaf_by_efp_path_impl(
+        42,
+        "Outlook - 已釘選",
+        "",
+        control_type_id=_UIA_BUTTON_CONTROL_TYPE_ID,
+        parents=[],
+    )
+    assert hit is None
 
 
 def test_efp_path_impl_rejects_wrong_page_or_ambiguous_url(monkeypatch) -> None:
@@ -1440,6 +1534,16 @@ def test_canonicalize_uia_shell_status_label_strips_taskbar_tails() -> None:
     )
     assert canonicalize_uia_shell_status_label("Notes - Pinned") == "Notes"
     assert canonicalize_uia_shell_status_label("Excel") == "Excel"
+    assert uia_shell_status_names_agree(
+        "Outlook - 1 個執行中視窗 - 已釘選",
+        "Outlook - 已釘選",
+    )
+    assert uia_shell_status_names_agree("Outlook", "Outlook - 已釘選")
+    assert not uia_shell_status_names_agree(
+        "Chrome - 已釘選",
+        "Outlook - 已釘選",
+    )
+    assert not uia_shell_status_names_agree("已釘選", "Outlook - 已釘選")
     assert uia_label_prefer_value("Excel - 已釘選", "name") == "Excel"
     assert is_usable_uia_landmark_label("Excel - 已釘選") is True
     assert is_usable_uia_landmark_label("（已釘選）") is False

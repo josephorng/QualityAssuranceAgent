@@ -4911,10 +4911,15 @@ def _efp_name_value_matches(
 ) -> bool:
     """True when live EFP matches recorded Name/Value.
 
-    Name is strip-equal. Value is strip-equal, or two http(s) URLs that agree
-    apart from per-session query params (see ``uia_value_matches``).
+    Name agrees after stripping disposable Windows shell-status tails
+    (`` - 已釘選``, `` - N 個執行中視窗``, `` (已釘選)``, …). Value is
+    strip-equal / URL-session equal, or the same shell-status agree when
+    both sides carry those tails.
     """
-    from src.recorder.uia_probe import uia_value_matches
+    from src.recorder.uia_probe import (
+        uia_shell_status_names_agree,
+        uia_value_matches,
+    )
 
     rn = str(recorded_name or "").strip()
     rv = str(recorded_value or "").strip()
@@ -4922,10 +4927,11 @@ def _efp_name_value_matches(
     lv = str(live_value or "").strip()
     if not rn and not rv:
         return True
-    if rn and ln != rn:
+    if rn and not uia_shell_status_names_agree(ln, rn):
         return False
     if rv and not uia_value_matches(rv, lv):
-        return False
+        if not (lv and uia_shell_status_names_agree(lv, rv)):
+            return False
     return True
 
 

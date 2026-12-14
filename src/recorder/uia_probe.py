@@ -607,6 +607,26 @@ def canonicalize_uia_shell_status_label(text: str | None) -> str:
     return visible
 
 
+def uia_shell_status_names_agree(left: str | None, right: str | None) -> bool:
+    """True when Names match after dropping disposable shell-status tails.
+
+    ``Outlook - 已釘選`` and ``Outlook - 1 個執行中視窗 - 已釘選`` are the
+    same taskbar control. Exact strip-equal still wins. If either side
+    canonicalizes to empty, only the original strings can match.
+    """
+    a = str(left or "").strip()
+    b = str(right or "").strip()
+    if a == b:
+        return True
+    if not a or not b:
+        return False
+    a_canon = canonicalize_uia_shell_status_label(a)
+    b_canon = canonicalize_uia_shell_status_label(b)
+    if not a_canon or not b_canon:
+        return False
+    return a_canon == b_canon
+
+
 def control_type_token_from_id(control_type_id: int | None) -> str:
     """Stable token for a UIA control type, or ``""`` when unmapped.
 
@@ -5924,7 +5944,7 @@ def _collect_name_hits_via_raw_walker(
                 if depth > 0:
                     visited += 1
                     _label, live_name, live_value = _element_label_parts(current)
-                    if str(live_name or "").strip() == target:
+                    if uia_shell_status_names_agree(live_name, target):
                         live_ct_id = _element_control_type(current, cached=False)
                         if (
                             control_type_id is None
@@ -6014,6 +6034,18 @@ def _find_uia_leaf_by_efp_path_impl(
             control_type_id,
             window_xywh=window_xywh,
         )
+        if not hits and control_type_id is not None and int(control_type_id) > 0:
+            # Exact Name FindAll misses when pin/running tails changed.
+            hits = [
+                hit
+                for hit in _collect_typed_hits_under_root(
+                    scope,
+                    automation,
+                    int(control_type_id),
+                    window_xywh=window_xywh,
+                )
+                if uia_shell_status_names_agree(hit[1], target)
+            ]
         if not hits and scope_owned:
             hits = _collect_name_hits_via_raw_walker(
                 scope,
@@ -6025,10 +6057,12 @@ def _find_uia_leaf_by_efp_path_impl(
         target_value = str(value or "").strip()
         matched: list[tuple[RectXywh, str, str, str]] = []
         for bbox, live_name, live_value, live_ct, live_parents in hits:
-            if str(live_name or "").strip() != target:
+            if not uia_shell_status_names_agree(live_name, target):
                 continue
             if target_value and str(live_value or "").strip():
-                if not uia_value_matches(target_value, live_value):
+                if not uia_value_matches(target_value, live_value) and not (
+                    uia_shell_status_names_agree(live_value, target_value)
+                ):
                     continue
             if not parents_chains_agree(parents, live_parents):
                 continue
@@ -6049,10 +6083,14 @@ def _find_uia_leaf_by_efp_path_impl(
             )
             for bbox, live_name, live_value, live_ct, live_parents in typed_hits:
                 live_name_s = str(live_name or "").strip()
-                if live_name_s and live_name_s != target:
+                if live_name_s and not uia_shell_status_names_agree(
+                    live_name_s, target
+                ):
                     continue
                 if target_value and str(live_value or "").strip():
-                    if not uia_value_matches(target_value, live_value):
+                    if not uia_value_matches(target_value, live_value) and not (
+                        uia_shell_status_names_agree(live_value, target_value)
+                    ):
                         continue
                 if not parents_chains_agree(parents, live_parents):
                     continue
@@ -6061,7 +6099,7 @@ def _find_uia_leaf_by_efp_path_impl(
                 scope_xywh = _positive_xywh_from_element(scope, window_xywh)
                 if scope_xywh is not None:
                     _s_label, s_name, s_value = _element_label_parts(scope)
-                    if str(s_name or "").strip() == target:
+                    if uia_shell_status_names_agree(s_name, target):
                         s_parents = _element_parents_chain(automation, scope)
                         if not parents[1:] or parents_chains_agree(parents[1:], s_parents):
                             s_ct = control_type_token_from_id(
@@ -6087,6 +6125,21 @@ def _find_uia_leaf_by_efp_path_impl(
                             control_type_id,
                             window_xywh=window_xywh,
                         )
+                        if (
+                            not virt_hits
+                            and control_type_id is not None
+                            and int(control_type_id) > 0
+                        ):
+                            virt_hits = [
+                                hit
+                                for hit in _collect_typed_hits_under_root(
+                                    virt_item,
+                                    automation,
+                                    int(control_type_id),
+                                    window_xywh=window_xywh,
+                                )
+                                if uia_shell_status_names_agree(hit[1], target)
+                            ]
                         if not virt_hits:
                             virt_hits = _collect_name_hits_via_raw_walker(
                                 virt_item,
@@ -6096,10 +6149,14 @@ def _find_uia_leaf_by_efp_path_impl(
                                 window_xywh=window_xywh,
                             )
                         for bbox, live_name, live_value, live_ct, live_parents in virt_hits:
-                            if str(live_name or "").strip() != target:
+                            if not uia_shell_status_names_agree(live_name, target):
                                 continue
                             if target_value and str(live_value or "").strip():
-                                if not uia_value_matches(target_value, live_value):
+                                if not uia_value_matches(
+                                    target_value, live_value
+                                ) and not uia_shell_status_names_agree(
+                                    live_value, target_value
+                                ):
                                     continue
                             if not parents_chains_agree(parents, live_parents):
                                 continue
@@ -6135,9 +6192,12 @@ def find_uia_leaf_by_efp_path(
     """Resolve a leaf under ``hwnd`` via ancestor-scoped Name FindAll + chain gate.
 
     Finds the deepest usable recorded ancestor as search scope (falls back to the
-    window root), then Name(+ControlType) FindAll under that scope. Keeps the
-    hit only when exactly one match agrees on Value (when both sides expose it)
-    and ``parents_chains_agree`` with the recorded chain.
+    window root), then Name(+ControlType) FindAll under that scope. When the
+    exact Name is gone because a pin/running-window tail changed, a ControlType
+    FindAll keeps descendants whose Names agree after shell-status
+    canonicalization. Keeps the hit only when exactly one match agrees on Value
+    (when both sides expose it) and ``parents_chains_agree`` with the recorded
+    chain.
 
     Returns ``(screen_xywh, live_name, live_value, control_type_token)`` or
     ``None``. Marshals onto the UIA worker thread.

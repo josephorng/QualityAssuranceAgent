@@ -153,6 +153,25 @@ def test_efp_name_value_matches_rules() -> None:
     assert not _efp_name_value_matches("其他", "下載 (已釘選)", "下載 (已釘選)", "下載 (已釘選)")
     assert not _efp_name_value_matches("下載 (已釘選)", "錯", "下載 (已釘選)", "下載 (已釘選)")
     assert _efp_name_value_matches("下載 (已釘選)", "anything", "下載 (已釘選)", "")
+    assert _efp_name_value_matches(
+        "Outlook - 1 個執行中視窗 - 已釘選",
+        "",
+        "Outlook - 已釘選",
+        "",
+    )
+    assert _efp_name_value_matches("Outlook", "", "Outlook - 已釘選", "")
+    assert not _efp_name_value_matches(
+        "Chrome - 1 個執行中視窗 - 已釘選",
+        "",
+        "Outlook - 已釘選",
+        "",
+    )
+    assert _efp_name_value_matches(
+        "下載",
+        "下載",
+        "下載 (已釘選)",
+        "下載 (已釘選)",
+    )
 
 
 def test_order_prefers_geom_then_distance() -> None:
@@ -237,7 +256,7 @@ def test_verify_miss_logs_live_efp_name_value(monkeypatch) -> None:
 
     def probe(x: int, y: int):
         if (x, y) == (10, 10):
-            return ("label", None, "text", "Word", "")
+            return ("label", None, "text", "Excel", "")
         return ("label", None, "text", "任務列", "")
 
     monkeypatch.setattr(
@@ -259,7 +278,7 @@ def test_verify_miss_logs_live_efp_name_value(monkeypatch) -> None:
     joined = "\n".join(logs)
     assert "landmark_geometry_efp_miss" in joined
     assert "recorded_name='Word - 已釘選'" in joined
-    assert "name='Word'" in joined
+    assert "name='Excel'" in joined
     assert "name='任務列'" in joined
     assert "[pool] point=[10,10]" in joined
     assert "[synth] point=[12,10]" in joined

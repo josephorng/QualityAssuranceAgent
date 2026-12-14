@@ -1715,6 +1715,65 @@ async def test_analyze_event_to_cache_non_caption_close_keeps_click(tmp_path: Pa
 
 
 @pytest.mark.asyncio
+async def test_analyze_event_to_cache_office_caption_close_recovers_instruction(
+    tmp_path: Path,
+) -> None:
+    """A 60px Office Close UIA hit is a title-bar close even if the stored flag is false."""
+    event = RecordedEvent(
+        index=14,
+        timestamp_utc="t",
+        kind="click",
+        cursor_xy=(3805, 40),
+        button="left",
+        screenshot_path="",
+        window_change={
+            "action": "close",
+            "title": "活頁簿1.xlsx - Excel",
+            "confidence": "high",
+            "from_title_bar_close": False,
+            "process_name": "EXCEL.EXE",
+        },
+        window_snapshot_debug={
+            "target_hwnd": 593092,
+            "windows_before": [
+                {
+                    "hwnd": 593092,
+                    "title": "活頁簿1.xlsx - Excel",
+                    "pid": 41560,
+                    "left": 1912,
+                    "top": -9,
+                    "width": 1936,
+                    "height": 1048,
+                    "is_minimized": False,
+                    "is_maximized": True,
+                    "class_name": "XLMAIN",
+                    "process_name": "EXCEL.EXE",
+                }
+            ],
+        },
+        element_from_point={
+            "name": "關閉",
+            "value": "",
+            "bbox": [3780, -1, 60, 60],
+            "control_type": "button",
+        },
+    )
+
+    with patch(
+        "src.recorder.analyze.request_json_with_retry",
+        new=AsyncMock(),
+    ) as llm_mock:
+        result = await analyze_event_to_cache(
+            event,
+            run_dir=tmp_path,
+            vision={"used_vision": False, "candidate_text": "", "local_cursor": None},
+        )
+
+    assert result == {"instruction": "關閉「活頁簿1.xlsx - Excel」視窗"}
+    llm_mock.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_analyze_event_to_cache_cancel_close_keeps_click(tmp_path: Path) -> None:
     event = RecordedEvent(
         index=5,

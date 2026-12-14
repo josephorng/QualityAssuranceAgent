@@ -30,6 +30,7 @@ from cua_mcp.char_target import format_char_target_anchor, parse_char_target_ins
 from src.recorder.window_snapshot import (
     WindowInfo,
     caption_button_role_at_point,
+    close_click_is_title_bar,
     format_window_change_hint,
     instruction_for_window_change,
 )
@@ -1159,7 +1160,28 @@ async def analyze_event_to_cache(
             return {"instruction": key_instruction}
 
     if event.window_change:
-        deterministic = instruction_for_window_change(event.window_change)
+        change_for_instruction = event.window_change
+        if isinstance(event.window_change, dict):
+            debug = (
+                event.window_snapshot_debug
+                if isinstance(event.window_snapshot_debug, dict)
+                else {}
+            )
+            recovered = close_click_is_title_bar(
+                event.window_change,
+                click_xy=event.cursor_xy or event.anchor_click_xy,
+                element_from_point=(
+                    event.element_from_point
+                    if isinstance(event.element_from_point, dict)
+                    else None
+                ),
+                windows_before=debug.get("windows_before"),
+                target_hwnd=debug.get("target_hwnd"),
+            )
+            if recovered and not event.window_change.get("from_title_bar_close"):
+                change_for_instruction = dict(event.window_change)
+                change_for_instruction["from_title_bar_close"] = True
+        deterministic = instruction_for_window_change(change_for_instruction)
         if deterministic is not None:
             return {"instruction": deterministic}
 

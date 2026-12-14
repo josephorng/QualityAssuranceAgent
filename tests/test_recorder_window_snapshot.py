@@ -12,6 +12,7 @@ from src.recorder.window_snapshot import (
     WindowStateChange,
     build_window_verify_predicate,
     click_hits_caption_buttons,
+    close_click_is_title_bar,
     click_window_identity_from_tool_calls,
     diff_snapshots,
     diff_snapshots_with_debug,
@@ -797,6 +798,71 @@ def test_click_hits_caption_buttons_includes_bottom_right_edge() -> None:
     assert click_hits_caption_buttons((3810, 23), win)
     assert not click_hits_caption_buttons((3814, 40), win)  # well below caption
     assert not click_hits_caption_buttons((3600, 21), win)  # left of caption strip
+
+
+def test_close_click_is_title_bar_recovers_office_uia_close() -> None:
+    change = {
+        "action": "close",
+        "title": "活頁簿1.xlsx - Excel",
+        "confidence": "high",
+        "from_title_bar_close": False,
+    }
+    windows_before = [
+        {
+            "hwnd": 593092,
+            "title": "活頁簿1.xlsx - Excel",
+            "pid": 41560,
+            "left": 1912,
+            "top": -9,
+            "width": 1936,
+            "height": 1048,
+            "is_minimized": False,
+            "is_maximized": True,
+            "class_name": "XLMAIN",
+            "process_name": "EXCEL.EXE",
+        }
+    ]
+    assert close_click_is_title_bar(
+        change,
+        click_xy=(3805, 40),
+        element_from_point={
+            "name": "關閉",
+            "bbox": [3780, -1, 60, 60],
+            "control_type": "button",
+        },
+        windows_before=windows_before,
+        target_hwnd=593092,
+    )
+    assert not close_click_is_title_bar(
+        {
+            "action": "close",
+            "title": "另存新檔",
+            "confidence": "high",
+            "from_title_bar_close": False,
+        },
+        click_xy=(2675, 629),
+        element_from_point={
+            "name": "儲存(S)",
+            "bbox": [2635, 613, 99, 28],
+            "control_type": "button",
+        },
+        windows_before=[
+            {
+                "hwnd": 1,
+                "title": "另存新檔",
+                "pid": 1,
+                "left": 1920,
+                "top": -1,
+                "width": 941,
+                "height": 667,
+                "is_minimized": False,
+                "is_maximized": False,
+                "class_name": "#32770",
+                "process_name": "EXCEL.EXE",
+            }
+        ],
+        target_hwnd=1,
+    )
 
 
 def test_format_hint_notes_non_caption_close() -> None:

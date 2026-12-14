@@ -62,6 +62,7 @@ from src.recorder.window_snapshot import (
     ClickWindowInfo,
     WindowInfo,
     _windows_debug_list,
+    close_click_is_title_bar,
     diff_snapshots_with_debug,
     resolve_click_window,
     settle_delay_for_click,
@@ -7132,6 +7133,23 @@ class RecordingSession:
             if result.change is not None:
                 change = result.change.to_dict()
                 title = result.change.title or None
+                if (
+                    isinstance(change, dict)
+                    and str(change.get("action") or "") == "close"
+                    and not change.get("from_title_bar_close")
+                    and close_click_is_title_bar(
+                        change,
+                        click_xy=item.cursor_xy,
+                        element_from_point=(
+                            item.element_from_point
+                            if isinstance(item.element_from_point, dict)
+                            else None
+                        ),
+                        windows_before=item.windows_before,
+                        target_hwnd=debug.get("target_hwnd"),
+                    )
+                ):
+                    change["from_title_bar_close"] = True
         debug["signals_before"] = signals_before
         debug["signals_after"] = signals_after
         debug["signal_kind"] = item.kind

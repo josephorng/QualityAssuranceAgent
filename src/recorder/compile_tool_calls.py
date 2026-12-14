@@ -29,6 +29,7 @@ from src.recorder.landmark_geometry import build_landmark_geometry
 from src.recorder.models import RecordedEvent, event_json_path
 from src.recorder.to_cache import validate_tool_calls
 from src.recorder.window_snapshot import (
+    close_click_is_title_bar,
     is_agent_app_minimize,
     should_ignore_window_change,
 )
@@ -763,7 +764,23 @@ def compile_tool_calls(
             and not should_ignore_window_change(event.window_change)
             and not is_agent_app_minimize(event.window_change)
         ):
-            if action != "close" or event.window_change.get("from_title_bar_close"):
+            debug = (
+                event.window_snapshot_debug
+                if isinstance(event.window_snapshot_debug, dict)
+                else {}
+            )
+            title_bar_close = close_click_is_title_bar(
+                event.window_change,
+                click_xy=event.cursor_xy or event.anchor_click_xy,
+                element_from_point=(
+                    event.element_from_point
+                    if isinstance(event.element_from_point, dict)
+                    else None
+                ),
+                windows_before=debug.get("windows_before"),
+                target_hwnd=debug.get("target_hwnd"),
+            )
+            if action != "close" or title_bar_close:
                 compiled = _compile_window_change(event, goal, analysis)
                 if compiled is not None:
                     return _validated(compiled)

@@ -420,6 +420,57 @@ def test_compile_window_maximize() -> None:
     ]
 
 
+def test_compile_office_caption_close_recovers_close_windows() -> None:
+    """Recovered Office caption Close compiles to close_windows with the close instruction."""
+    event = _event(
+        kind="click",
+        cursor_xy=(3805, 40),
+        window_change={
+            "action": "close",
+            "title": "活頁簿1.xlsx - Excel",
+            "confidence": "high",
+            "from_title_bar_close": False,
+            "process_name": "EXCEL.EXE",
+        },
+        window_snapshot_debug={
+            "target_hwnd": 593092,
+            "windows_before": [
+                {
+                    "hwnd": 593092,
+                    "title": "活頁簿1.xlsx - Excel",
+                    "pid": 41560,
+                    "left": 1912,
+                    "top": -9,
+                    "width": 1936,
+                    "height": 1048,
+                    "is_minimized": False,
+                    "is_maximized": True,
+                    "class_name": "XLMAIN",
+                    "process_name": "EXCEL.EXE",
+                }
+            ],
+        },
+        element_from_point={
+            "name": "關閉",
+            "value": "",
+            "bbox": [3780, -1, 60, 60],
+            "control_type": "button",
+        },
+    )
+    instruction = "關閉「活頁簿1.xlsx - Excel」視窗"
+    calls = compile_tool_calls(event, instruction)
+    assert calls == [
+        {
+            "name": "close_windows",
+            "arguments": {
+                "window_title_contains": "活頁簿1.xlsx - Excel",
+                "instruction": instruction,
+                "process_name": "EXCEL.EXE",
+            },
+        }
+    ]
+
+
 def test_compile_window_close_emits_process_name_from_window_change() -> None:
     event = _event(
         kind="click",

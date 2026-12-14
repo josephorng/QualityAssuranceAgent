@@ -1816,6 +1816,10 @@ class MainHub(ctk.CTk):
             row, text="加入錄製", width=100, command=self._queue_add_recording
         )
         b_add_rec.pack(side="left", padx=(0, 8))
+        self._queue_select_all_btn = ctk.CTkButton(
+            row, text="全選", width=96, command=self._queue_toggle_select_all
+        )
+        self._queue_select_all_btn.pack(side="left", padx=(0, 8))
         b_clear = ctk.CTkButton(row, text="清空", width=80, command=self._queue_clear)
         b_clear.pack(side="left")
         self._queue_warning_label = ctk.CTkLabel(
@@ -1828,7 +1832,8 @@ class MainHub(ctk.CTk):
         )
         self._queue_list_frame = ctk.CTkScrollableFrame(parent)
         self._queue_list_frame.pack(fill="both", expand=True, padx=8, pady=(8, 8))
-        self._queue_controls.extend([b_add, b_add_rec, b_clear])
+        self._queue_controls.extend([b_add, b_add_rec, self._queue_select_all_btn, b_clear])
+        self._update_queue_select_all_button()
 
     def _queue_controls_busy(self) -> bool:
         return self._worker_thread is not None and self._worker_thread.is_alive()
@@ -1887,6 +1892,31 @@ class MainHub(ctk.CTk):
         if index < 0 or index >= len(self._queue_enabled):
             return
         self._queue_enabled[index] = checkbox.get() == 1
+        self._update_queue_select_all_button()
+        self._persist_hub_ui_state()
+
+    def _queue_all_enabled(self) -> bool:
+        self._sync_queue_enabled_length()
+        if not self._queue_paths:
+            return False
+        return all(bool(flag) for flag in self._queue_enabled)
+
+    def _update_queue_select_all_button(self) -> None:
+        btn = getattr(self, "_queue_select_all_btn", None)
+        if btn is None:
+            return
+        all_on = self._queue_all_enabled()
+        btn.configure(text="取消全選" if all_on else "全選")
+        busy = self._queue_controls_busy()
+        btn.configure(state="disabled" if busy or not self._queue_paths else "normal")
+
+    def _queue_toggle_select_all(self) -> None:
+        if self._queue_controls_busy() or not self._queue_paths:
+            return
+        self._sync_queue_enabled_length()
+        select_all = not self._queue_all_enabled()
+        self._queue_enabled = [select_all] * len(self._queue_paths)
+        self._refresh_queue_list()
         self._persist_hub_ui_state()
 
     def _refresh_queue_list(self, *, missing_flags: list[bool] | None = None) -> None:
@@ -1898,6 +1928,7 @@ class MainHub(ctk.CTk):
         for w in frame.winfo_children():
             w.destroy()
         self._update_queue_missing_warning(missing_flags=missing_flags)
+        self._update_queue_select_all_button()
         if not self._queue_paths:
             ctk.CTkLabel(
                 frame,

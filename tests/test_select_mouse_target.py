@@ -4507,6 +4507,200 @@ def test_prefilter_anchors_by_nearby_relaxes_side_when_none_match() -> None:
     assert kept == [anchor]
 
 
+def _nine_nearby_hints() -> list[str]:
+    return [
+        "在「財產編號」文字的右邊",
+        "在「192.168.11.101」文字的上面",
+        "在「Lannie」文字的下面",
+        "在「機殼序號」文字的右上方",
+        "在「取消」文字的左下方",
+        "在「保管人」文字的右下方",
+        "在「放置地點」文字的右上方",
+        "在「尺寸」文字的右下方",
+        "在「備註」文字的下面",
+    ]
+
+
+def test_nearby_landmark_coverage_counts_distinct_hints() -> None:
+    from cua_mcp.select_mouse_target import _nearby_landmark_coverage
+
+    hints = _nine_nearby_hints()
+    stray = [_detection_from_bbox((96, 493, 8, 13), YOLO_CLASS_TEXT, text="財產編號")]
+    covered, required, total = _nearby_landmark_coverage(stray, hints)
+    assert (covered, required, total) == (1, 3, 9)
+
+    three = [
+        _detection_from_bbox((10, 10, 20, 12), YOLO_CLASS_TEXT, text="財產編號"),
+        _detection_from_bbox((10, 40, 20, 12), YOLO_CLASS_TEXT, text="Lannie"),
+        _detection_from_bbox((10, 70, 20, 12), YOLO_CLASS_TEXT, text="取消"),
+    ]
+    covered, required, total = _nearby_landmark_coverage(three, hints)
+    assert (covered, required, total) == (3, 3, 9)
+
+    two_hints = ["在「財產編號」文字的右邊", "在「尺寸」文字的下面"]
+    covered, required, total = _nearby_landmark_coverage(stray, two_hints)
+    assert (covered, required, total) == (1, 2, 2)
+
+
+@pytest.mark.asyncio
+async def test_find_mouse_point_replay_misses_when_fewer_than_three_landmarks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cua_mcp import select_mouse_target as smt
+
+    async def fake_pick(*_a, **_k):
+        raise AssertionError("visual one-pass must not run during replay")
+
+    def fake_parse(instruction: str):
+        return ("輸入欄", 0, 0, [], None, 0, None)
+
+    detections = [
+        _detection_from_bbox((215, 273, 80, 21), YOLO_CLASS_INPUT, text=""),
+        _detection_from_bbox((215, 480, 80, 21), YOLO_CLASS_INPUT, text=""),
+        _detection_from_bbox((96, 493, 8, 13), YOLO_CLASS_TEXT, text="財產編號"),
+    ]
+    _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
+    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
+
+    with smt.require_similarity_match():
+        found = await smt.find_mouse_point(
+            "輸入欄",
+            nearby_objects=_nine_nearby_hints(),
+        )
+    assert found is None
+
+    with smt.require_similarity_match():
+        with pytest.raises(ValueError, match="No mouse target matched"):
+            await smt.resolve_mouse_point(
+                "輸入欄",
+                nearby_objects=_nine_nearby_hints(),
+            )
+
+
+@pytest.mark.asyncio
+async def test_find_mouse_point_replay_continues_with_three_landmarks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cua_mcp import select_mouse_target as smt
+
+    async def fake_pick(*_a, **_k):
+        raise AssertionError("visual one-pass must not run during replay")
+
+    def fake_parse(instruction: str):
+        return ("「財產編號」文字", 0, 0, [], None, 0, None)
+
+    detections = [
+        _detection_from_bbox((40, 40, 40, 14), YOLO_CLASS_TEXT, text="財產編號"),
+        _detection_from_bbox((10, 80, 30, 12), YOLO_CLASS_TEXT, text="Lannie"),
+        _detection_from_bbox((10, 110, 20, 12), YOLO_CLASS_TEXT, text="取消"),
+    ]
+    _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
+    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
+
+    with smt.require_similarity_match():
+        found = await smt.find_mouse_point(
+            "「財產編號」文字",
+            nearby_objects=_nine_nearby_hints(),
+        )
+    assert found is not None
+    assert (found[0], found[1]) == (detections[0].cx, detections[0].cy)
+
+
+@pytest.mark.asyncio
+async def test_find_mouse_point_replay_short_hints_require_all(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cua_mcp import select_mouse_target as smt
+
+    async def fake_pick(*_a, **_k):
+        raise AssertionError("visual one-pass must not run during replay")
+
+    def fake_parse(instruction: str):
+        return ("「文件」文字", 0, 0, [], None, 0, None)
+
+    detections = [
+        _detection_from_bbox((54, 302, 30, 14), YOLO_CLASS_TEXT, text="文件"),
+        _detection_from_bbox((55, 334, 28, 14), YOLO_CLASS_TEXT, text="圖片"),
+    ]
+    _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
+    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
+
+    with smt.require_similarity_match():
+        found = await smt.find_mouse_point(
+            "「文件」文字",
+            nearby_objects=["圖片文字", "目未知"],
+        )
+    assert found is None
+
+
+@pytest.mark.asyncio
+async def test_find_mouse_point_replay_without_nearby_hints_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cua_mcp import select_mouse_target as smt
+
+    async def fake_pick(*_a, **_k):
+        raise AssertionError("visual one-pass must not run during replay")
+
+    def fake_parse(instruction: str):
+        return ("「文件」文字", 0, 0, [], None, 0, None)
+
+    target = _detection_from_bbox((54, 302, 30, 14), YOLO_CLASS_TEXT, text="文件")
+    _install_find_mouse_point_fakes(monkeypatch, [target], pick=fake_pick)
+    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
+
+    with smt.require_similarity_match():
+        found = await smt.find_mouse_point("「文件」文字")
+    assert found is not None
+    assert (found[0], found[1]) == (target.cx, target.cy)
+
+
+@pytest.mark.asyncio
+async def test_find_mouse_point_live_move_ignores_landmark_minimum(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cua_mcp import select_mouse_target as smt
+
+    async def fake_pick(*_a, **_k):
+        raise AssertionError("single text match should not call the picker")
+
+    def fake_parse(instruction: str):
+        return ("「文件」文字", 0, 0, [], None, 0, None)
+
+    target = _detection_from_bbox((54, 302, 30, 14), YOLO_CLASS_TEXT, text="文件")
+    stray = _detection_from_bbox((10, 10, 20, 12), YOLO_CLASS_TEXT, text="圖片")
+    _install_find_mouse_point_fakes(monkeypatch, [target, stray], pick=fake_pick)
+    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
+    monkeypatch.setattr(smt, "_select_center_with_llm", fake_pick)
+
+    found = await smt.find_mouse_point(
+        "「文件」文字",
+        nearby_objects=["圖片文字", "目未知", "關閉文字"],
+    )
+    assert found is not None
+    assert (found[0], found[1]) == (target.cx, target.cy)
+
+
+@pytest.mark.asyncio
+async def test_find_mouse_point_replay_unique_landmark_fixture_still_picks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cua_mcp import select_mouse_target as smt
+
+    async def fake_pick(*_a, **_k):
+        raise AssertionError("visual one-pass fallback must not run during replay")
+
+    detections = _grid_icon_scene(second_icon=False)
+    _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
+    with smt.require_similarity_match():
+        found = await smt.find_mouse_point(
+            "「網格檢視」圖示",
+            nearby_objects=_GRID_NEARBY,
+        )
+    assert found is not None
+    assert (found[0], found[1]) == (detections[0].cx, detections[0].cy)
+
+
 @pytest.mark.asyncio
 async def test_resolve_mouse_point_nearby_prefilter_skips_ollama(
     monkeypatch: pytest.MonkeyPatch,

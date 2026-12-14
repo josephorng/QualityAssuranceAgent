@@ -3780,6 +3780,31 @@ def test_window_verify_ignores_legacy_click_window_matching_disappeared() -> Non
     assert reason == ""
 
 
+def test_window_verify_omits_focused_when_window_disappeared() -> None:
+    """Close: next-focus is session noise once the operated window is gone."""
+    from src.recorder.window_snapshot import omit_foreground_when_structural
+
+    predicate = omit_foreground_when_structural(
+        {
+            "disappeared": [
+                {
+                    "class_name": "OpusApp",
+                    "title": "測試.docx - Word",
+                    "process_name": "WINWORD.EXE",
+                }
+            ],
+            "focused": {"name": "Prompt", "control_type": "input"},
+        }
+    )
+    assert "focused" not in predicate
+    assert predicate["disappeared"][0]["title"] == "測試.docx - Word"
+
+    kept = omit_foreground_when_structural(
+        {"focused": {"name": "檔案名稱:", "control_type": "input"}}
+    )
+    assert kept["focused"]["name"] == "檔案名稱:"
+
+
 def test_window_verify_omits_click_window_when_it_matches_state() -> None:
     """Maximize/minimize: press-time window is the one that changed state."""
     from src.recorder.window_snapshot import omit_foreground_when_structural

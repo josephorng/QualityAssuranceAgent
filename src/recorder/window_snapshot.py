@@ -1668,7 +1668,9 @@ def omit_foreground_when_structural(predicate: dict[str, Any]) -> dict[str, Any]
     redundant: the structural change is the success signal, and chrome tools
     (``close_windows`` / ``maximize_windows`` / ``minimize_windows``) never
     produce a press-point window for replay. Older recordings may still store
-    both; replay strips them the same way.
+    both; replay strips them the same way. ``focused`` after a close is the
+    same incidental next-focus: the operated window is gone, so the control
+    that happens to be focused is not part of the close result.
     """
     if not isinstance(predicate, dict):
         return predicate
@@ -1676,6 +1678,14 @@ def omit_foreground_when_structural(predicate: dict[str, Any]) -> dict[str, Any]
     changed = False
     if predicate_has_structural_window_assertions(trimmed) and "foreground" in trimmed:
         trimmed.pop("foreground", None)
+        changed = True
+    disappeared = trimmed.get("disappeared")
+    if (
+        isinstance(disappeared, list)
+        and any(isinstance(item, dict) for item in disappeared)
+        and "focused" in trimmed
+    ):
+        trimmed.pop("focused", None)
         changed = True
     click = trimmed.get("click_window")
     if isinstance(click, dict) and click:

@@ -3223,6 +3223,83 @@ def test_window_verify_ignores_taskbar_appear_disappear() -> None:
     assert ok is True
 
 
+def test_window_verify_ignores_tooltip_toast_appear_disappear() -> None:
+    """LINE toasts and hover tooltips must not become appear/disappear asserts."""
+    toast = _win(
+        1,
+        "LINE",
+        class_name="Qt663QWindowToolTipSaveBits",
+        process_name="LINE.exe",
+        width=246,
+        height=60,
+    )
+    chrome = _win(
+        2,
+        "天氣 - Google 搜尋 - Google Chrome",
+        class_name="Chrome_WidgetWin_1",
+        process_name="chrome.exe",
+    )
+    line_main = _win(
+        3,
+        "LINE",
+        class_name="Qt663QWindowIcon",
+        process_name="LINE.exe",
+    )
+    hover = _win(
+        4,
+        "",
+        class_name="tooltips_class32",
+        process_name="explorer.exe",
+        width=80,
+        height=24,
+    )
+    wpf_tip = _win(
+        5,
+        "",
+        class_name="MicrosoftWindowsTooltip",
+        process_name="ApplicationFrameHost.exe",
+        width=120,
+        height=28,
+    )
+    qt_tip = _win(
+        6,
+        "",
+        class_name="Qt6121QWindowToolTip",
+        process_name="LINE.exe",
+        width=90,
+        height=22,
+    )
+    before = [toast, chrome, line_main, hover, wpf_tip, qt_tip]
+    after = [chrome, line_main]
+    assert build_window_verify_predicate(before, after) == {}
+    recorded = {
+        "disappeared": [
+            {
+                "class_name": "Qt663QWindowToolTipSaveBits",
+                "title": "LINE",
+                "process_name": "LINE.exe",
+            }
+        ],
+        "scroll": {"vertical": 100.0},
+        "scroll_source": "scroll_pattern",
+    }
+    ok, _reason = window_verify_satisfied(
+        recorded,
+        {},
+        live_after={"scroll": {"vertical": 100.0}},
+        live_windows_after=[toast, chrome, line_main],
+    )
+    assert ok is True
+    closed_main = build_window_verify_predicate([chrome, line_main], [chrome])
+    assert closed_main.get("disappeared") == [
+        {
+            "class_name": "Qt663QWindowIcon",
+            "title": "LINE",
+            "process_name": "LINE.exe",
+        }
+    ]
+
+
 def test_window_verify_drops_agent_hub_restore() -> None:
     before = [
         _win(

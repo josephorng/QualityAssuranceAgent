@@ -43,6 +43,19 @@ _TASKBAR_CLASS_NAMES = frozenset(
 # Hwnds flicker when focus changes. A sibling with the same class usually remains,
 # so an appear/disappear entry for this class can never pass replay.
 _INPUT_PANE_CLASS_NAMES = frozenset({"EdgeUiInputTopWndClass"})
+# Hover tooltips and app notification toasts. They appear and auto-dismiss on
+# their own timer, independent of the recorded gesture.
+_TOOLTIP_TOAST_CLASS_NAMES = frozenset(
+    {
+        "tooltips_class32",
+        "MicrosoftWindowsTooltip",
+    }
+)
+# Qt prefixes the toolkit version, e.g. Qt663QWindowToolTipSaveBits.
+_QT_TOOLTIP_CLASS_SUFFIXES = (
+    "QWindowToolTipSaveBits",
+    "QWindowToolTip",
+)
 # Shell / Start / search overlays that should keep their own (often untitled) rect.
 # Explorer WinUI popups (View/Sort/Filter menus) use PopupWindowSiteBridge.
 _FLYOUT_CLASS_NAMES = frozenset(
@@ -1465,11 +1478,15 @@ def _is_agent_hub_window(win: WindowInfo) -> bool:
 
 
 def _verify_noise_class(class_name: str) -> bool:
-    return class_name in _TASKBAR_CLASS_NAMES or class_name in _INPUT_PANE_CLASS_NAMES
+    if class_name in _TASKBAR_CLASS_NAMES or class_name in _INPUT_PANE_CLASS_NAMES:
+        return True
+    if class_name in _TOOLTIP_TOAST_CLASS_NAMES:
+        return True
+    return any(class_name.endswith(suffix) for suffix in _QT_TOOLTIP_CLASS_SUFFIXES)
 
 
 def _is_window_verify_noise(win: WindowInfo | dict[str, Any]) -> bool:
-    """Taskbar and input-pane hwnd churn is not an appear/disappear assertion."""
+    """Taskbar, input-pane, tooltip, and toast hwnd churn is not an assertion."""
     if isinstance(win, WindowInfo):
         return _verify_noise_class(win.class_name or "")
     return _verify_noise_class(str(win.get("class_name", "") or ""))
@@ -1534,9 +1551,10 @@ def build_window_verify_predicate(
 ) -> dict[str, Any]:
     """Stable appear/disappear/state delta for replay. Match key is not hwnd.
 
-    Drops the agent hub window, the taskbar, input-pane strips, and a title
-    change on an hwnd that is still present. Flyouts such as 「快顯主機」 are
-    included here; script instructions still ignore them. An appeared window
+    Drops the agent hub window, the taskbar, input-pane strips, tooltip/toast
+    windows, and a title change on an hwnd that is still present. Flyouts such
+    as 「快顯主機」 are included here; script instructions still ignore them.
+    An appeared window
     and a disappeared window that share class and process cancel one-to-one
     only when both entries have titles (retitle / swap). A blank-titled appear
     does not cancel a titled close, and an untitled disappear does not cancel

@@ -2165,7 +2165,7 @@ class MainHub(ctk.CTk):
         )
         if not folders:
             return
-        added, invalid = partition_recording_dirs(folders, existing=self._queue_paths)
+        added, invalid = partition_recording_dirs(folders)
         for script in added:
             self._queue_paths.append(script)
             self._queue_enabled.append(True)
@@ -2178,8 +2178,6 @@ class MainHub(ctk.CTk):
                 self._status.configure(text=f"已加入錄製 {script_display_name(added[0])}")
             else:
                 self._status.configure(text=f"已加入 {len(added)} 個錄製")
-        elif not invalid:
-            self._status.configure(text="所選錄製已在佇列中")
         if invalid and not added:
             show_ctk_message(
                 self,
@@ -4958,7 +4956,7 @@ class MainHub(ctk.CTk):
                 kind="warning",
             )
             return
-        added, _invalid = partition_recording_dirs([folder], existing=self._queue_paths)
+        added, _invalid = partition_recording_dirs([folder])
         if added:
             for script in added:
                 self._queue_paths.append(script)
@@ -4969,7 +4967,13 @@ class MainHub(ctk.CTk):
             self._persist_hub_ui_state()
             self._status.configure(text=f"已加入錄製 {script_display_name(added[0])}")
         else:
-            self._status.configure(text="所選錄製已在佇列中")
+            show_ctk_message(
+                self,
+                "錄製分析完成",
+                "找不到錄製資料夾，無法加入佇列。",
+                kind="warning",
+            )
+            return
         try:
             self._mode_tabs.set(_MODE_TAB_QUEUE)
         except Exception:

@@ -48,6 +48,9 @@ _StepTargetsCallback = Callable[[str, str], None]
 _step_efp_target: str = ""
 _step_yolo_ocr_target: str = ""
 _step_targets_callback: _StepTargetsCallback | None = None
+# Screen point the replay mouse is about to move/click.
+_PointerTargetCallback = Callable[[int, int], None]
+_pointer_target_callback: _PointerTargetCallback | None = None
 _active_step_lock = threading.Lock()
 
 # Recording replay script on disk may have changed (hub edits). Cleared when brain reloads.
@@ -151,6 +154,7 @@ def clear_active_step() -> None:
     global _step_progress_phase, _step_progress_callback
     global _step_vision_path, _step_vision_path_callback
     global _step_efp_target, _step_yolo_ocr_target, _step_targets_callback
+    global _pointer_target_callback
     with _active_step_lock:
         _active_step_index = None
         _active_step_instruction = None
@@ -169,6 +173,7 @@ def clear_active_step() -> None:
         _step_efp_target = ""
         _step_yolo_ocr_target = ""
         _step_targets_callback = None
+        _pointer_target_callback = None
 
 
 def set_step_progress_callback(callback: _StepProgressCallback | None) -> None:
@@ -251,6 +256,25 @@ def step_targets() -> tuple[str, str]:
     """Return ``(efp_target, yolo_ocr_target)`` for the in-progress step."""
     with _active_step_lock:
         return _step_efp_target, _step_yolo_ocr_target
+
+
+def set_pointer_target_callback(callback: _PointerTargetCallback | None) -> None:
+    """Register or clear the pre-move/click callback used to dodge replay overlays."""
+    global _pointer_target_callback
+    with _active_step_lock:
+        _pointer_target_callback = callback
+
+
+def notify_pointer_target(x: int, y: int) -> None:
+    """Tell the hub the replay mouse is about to act at screen ``(x, y)``."""
+    with _active_step_lock:
+        callback = _pointer_target_callback
+    if callback is None:
+        return
+    try:
+        callback(int(x), int(y))
+    except Exception:
+        return
 
 
 def notify_active_step(

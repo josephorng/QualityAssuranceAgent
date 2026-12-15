@@ -39,6 +39,26 @@ def test_move_refuses_failsafe_corner(monkeypatch: pytest.MonkeyPatch) -> None:
     assert moved == [(100, 200)]
 
 
+def test_move_notifies_pointer_target_before_moving(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+    monkeypatch.setattr(
+        hand_tools,
+        "notify_pointer_target",
+        lambda x, y: order.append(f"target:{x},{y}"),
+    )
+    monkeypatch.setattr(hand_tools, "notify_step_progress", lambda _phase: None)
+
+    def _fake_moveTo(*, x: int, y: int, duration: float = 0.0) -> None:
+        del duration
+        order.append(f"move:{x},{y}")
+
+    monkeypatch.setattr(hand_tools.pyautogui, "moveTo", _fake_moveTo)
+    hand_tools.move(40, 50)
+    assert order == ["target:40,50", "move:40,50"]
+
+
 def test_move_recovers_from_failsafe_when_cursor_already_in_corner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import os
 import threading
+import time
 from contextlib import contextmanager
 from typing import Any, Callable
 
@@ -83,6 +84,13 @@ _UIA_STATUS_POLL_MS = 120
 _OVERLAY_MARGIN = 16
 _UIA_STATUS_CURSOR_PAD_PX = 20
 _UIA_STATUS_SLOTS = ("center", "left", "right")
+# Inflate overlay rects so a click target is treated as overlapping before it is fully covered.
+_REPLAY_OVERLAY_POINTER_PAD_PX = 20
+_REPLAY_CONTROL_SLOTS = ("center", "bottom-left")
+_REPLAY_BADGE_SLOTS = ("left", "bottom-left")
+_REPLAY_BADGE_AVOID_REACH_PX = 8
+_REPLAY_BADGE_AVOID_HOLD_S = 2.0
+_REPLAY_BADGE_POLL_MS = 80
 _MONITORS_CACHE_TTL_S = 2.0
 _STEP_SNIPPET_LIMIT = 42
 _STEP_ERROR_LIMIT = 160
@@ -223,6 +231,89 @@ def _rect_contains(
     )
 
 
+def replay_control_geometry(
+    mon: dict[str, int],
+    width: int,
+    height: int,
+    slot: str = "center",
+    *,
+    margin: int = _OVERLAY_MARGIN,
+) -> tuple[int, int, int, int]:
+    """Return (width, height, x, y) for the replay control strip."""
+    key = str(slot or "center").strip().lower()
+    if key not in _REPLAY_CONTROL_SLOTS:
+        key = "center"
+    if key == "bottom-left":
+        left = int(mon["left"])
+        top = int(mon["top"])
+        mon_h = int(mon["height"])
+        ox = left + margin
+        oy = top + max(margin, mon_h - int(height) - margin)
+        return width, height, ox, oy
+    return _top_edge_geometry(mon, width, height, "center", margin=margin)
+
+
+def replay_control_slot_for_point(
+    mon: dict[str, int],
+    width: int,
+    height: int,
+    x: int,
+    y: int,
+    *,
+    pad: int = _REPLAY_OVERLAY_POINTER_PAD_PX,
+    margin: int = _OVERLAY_MARGIN,
+) -> str:
+    """Keep the replay control strip on top-center unless a click would land on it."""
+    _w, _h, ox, oy = replay_control_geometry(
+        mon, width, height, "center", margin=margin
+    )
+    if not _rect_contains(x, y, ox, oy, width, height, pad=pad):
+        return "center"
+    return "bottom-left"
+
+
+def replay_frame_badge_origin(
+    mon: dict[str, int],
+    *,
+    margin: int = _REPLAY_FRAME_BADGE_MARGIN,
+    slot: str = "left",
+    width: int | None = None,
+    height: int | None = None,
+) -> tuple[int, int]:
+    """Screen origin for the replay badge on ``mon``."""
+    del width
+    key = str(slot or "left").strip().lower()
+    if key not in _REPLAY_BADGE_SLOTS:
+        key = "left"
+    left = int(mon["left"])
+    top = int(mon["top"])
+    pad = max(0, int(margin))
+    ox = left + pad
+    if key == "bottom-left":
+        badge_h = max(0, int(height or _REPLAY_FRAME_BADGE_MIN_HEIGHT))
+        oy = top + max(pad, int(mon["height"]) - badge_h - pad)
+    else:
+        oy = top + pad
+    return ox, oy
+
+
+def replay_badge_slot_for_point(
+    mon: dict[str, int],
+    width: int,
+    height: int,
+    x: int,
+    y: int,
+    *,
+    pad: int = _REPLAY_OVERLAY_POINTER_PAD_PX,
+    margin: int = _REPLAY_FRAME_BADGE_MARGIN,
+) -> str:
+    """Keep the replay badge top-left unless a click would land on it."""
+    ox, oy = replay_frame_badge_origin(mon, margin=margin, slot="left")
+    if not _rect_contains(x, y, ox, oy, width, height, pad=pad):
+        return "left"
+    return "bottom-left"
+
+
 def _uia_status_slot_for_cursor(
     mon: dict[str, int],
     width: int,
@@ -320,18 +411,6 @@ def replay_frame_strip_geometries(
         (t, side_h, left, top + t),
         (t, side_h, left + width - t, top + t),
     ]
-
-
-def replay_frame_badge_origin(
-    mon: dict[str, int],
-    *,
-    margin: int = _REPLAY_FRAME_BADGE_MARGIN,
-) -> tuple[int, int]:
-    """Top-left screen origin for the replay badge on ``mon``."""
-    return (
-        int(mon["left"]) + max(0, int(margin)),
-        int(mon["top"]) + max(0, int(margin)),
-    )
 
 
 class _EdgeRevealOverlay:
@@ -1527,6 +1606,9 @@ class ReplayMonitorFrameOverlay:
         self._yolo_ocr_target_text = ""
         self._phase_text = ""
         self._elapsed_text = ""
+        self._poll_after_id: str | None = None
+        self._avoid_point: tuple[int, int] | None = None
+        self._avoid_until = 0.0
         mons = resolve_replay_frame_monitors(monitor_indices)
         if not mons:
             mons = [_fallback_monitor(master)]
@@ -1536,6 +1618,7 @@ class ReplayMonitorFrameOverlay:
             master.after(_REPLAY_FRAME_HARDEN_MS, self._harden_all)
         except Exception:
             self._harden_all()
+        self._schedule_badge_poll()
 
     def _build_monitor(self, master: Any, mon: dict[str, int]) -> None:
         for width, height, ox, oy in replay_frame_strip_geometries(mon):
@@ -1688,6 +1771,9 @@ class ReplayMonitorFrameOverlay:
             {
                 "win": win,
                 "mon": dict(mon),
+                "slot": "left",
+                "width": _REPLAY_FRAME_BADGE_MIN_WIDTH,
+                "height": _REPLAY_FRAME_BADGE_MIN_HEIGHT,
                 "title": title_label,
                 "path": path_label,
                 "efp_target": efp_target_label,
@@ -1744,14 +1830,106 @@ class ReplayMonitorFrameOverlay:
         mon = badge.get("mon")
         if win is None or not isinstance(mon, dict):
             return
-        ox, oy = replay_frame_badge_origin(mon)
         try:
             win.update_idletasks()
             width = max(int(win.winfo_reqwidth()), _REPLAY_FRAME_BADGE_MIN_WIDTH)
             height = max(int(win.winfo_reqheight()), _REPLAY_FRAME_BADGE_MIN_HEIGHT)
+        except Exception:
+            width = max(
+                int(badge.get("width") or 0), _REPLAY_FRAME_BADGE_MIN_WIDTH
+            )
+            height = max(
+                int(badge.get("height") or 0), _REPLAY_FRAME_BADGE_MIN_HEIGHT
+            )
+        badge["width"] = width
+        badge["height"] = height
+        slot = str(badge.get("slot") or "left")
+        ox, oy = replay_frame_badge_origin(
+            mon, slot=slot, width=width, height=height
+        )
+        try:
             win.geometry(f"{width}x{height}+{ox}+{oy}")
         except Exception:
             pass
+
+    def avoid_pointer(self, x: int, y: int) -> None:
+        """Move badges to the bottom-left when a click would land on the default corner."""
+        if self._destroyed:
+            return
+        self._avoid_point = (int(x), int(y))
+        self._avoid_until = time.monotonic() + _REPLAY_BADGE_AVOID_HOLD_S
+        self._apply_badge_slots(self._avoid_point)
+
+    def _cursor_xy(self) -> tuple[int, int] | None:
+        try:
+            pos = pyautogui.position()
+            return int(pos.x), int(pos.y)
+        except Exception:
+            return None
+
+    def _clear_point_for_badges(self) -> tuple[int, int] | None:
+        avoid = self._avoid_point
+        cursor = self._cursor_xy()
+        if avoid is None:
+            return cursor
+        if time.monotonic() >= float(self._avoid_until):
+            self._avoid_point = None
+            return cursor
+        if cursor is not None:
+            dx = abs(int(cursor[0]) - int(avoid[0]))
+            dy = abs(int(cursor[1]) - int(avoid[1]))
+            if dx <= _REPLAY_BADGE_AVOID_REACH_PX and dy <= _REPLAY_BADGE_AVOID_REACH_PX:
+                self._avoid_point = None
+                return cursor
+        return avoid
+
+    def _apply_badge_slots(self, point: tuple[int, int] | None) -> None:
+        for badge in list(self._badges):
+            mon = badge.get("mon")
+            if not isinstance(mon, dict):
+                continue
+            width = max(
+                int(badge.get("width") or 0), _REPLAY_FRAME_BADGE_MIN_WIDTH
+            )
+            height = max(
+                int(badge.get("height") or 0), _REPLAY_FRAME_BADGE_MIN_HEIGHT
+            )
+            slot = "left"
+            if point is not None:
+                slot = replay_badge_slot_for_point(
+                    mon, width, height, int(point[0]), int(point[1])
+                )
+            if slot == badge.get("slot"):
+                continue
+            badge["slot"] = slot
+            self._resize_badge(badge)
+
+    def _schedule_badge_poll(self) -> None:
+        if self._destroyed:
+            return
+        try:
+            self._poll_after_id = self._master.after(
+                _REPLAY_BADGE_POLL_MS, self._poll_badge_cursor
+            )
+        except Exception:
+            self._poll_after_id = None
+
+    def _cancel_badge_poll(self) -> None:
+        after_id = getattr(self, "_poll_after_id", None)
+        self._poll_after_id = None
+        if after_id is None:
+            return
+        try:
+            self._master.after_cancel(after_id)
+        except Exception:
+            pass
+
+    def _poll_badge_cursor(self) -> None:
+        self._poll_after_id = None
+        if self._destroyed:
+            return
+        self._apply_badge_slots(self._clear_point_for_badges())
+        self._schedule_badge_poll()
 
     def _apply_frame_color(self, color: str) -> None:
         if getattr(self, "_current_color", None) == color:
@@ -1869,6 +2047,8 @@ class ReplayMonitorFrameOverlay:
         if self._destroyed:
             return
         self._destroyed = True
+        self._cancel_badge_poll()
+        self._avoid_point = None
         self._badges = []
         self._colored_frames = []
         windows = list(self._windows)
@@ -1924,6 +2104,7 @@ class ReplayControlOverlay(_EdgeRevealOverlay):
         self._shown_error = ""
         self._error_show_after_id: str | None = None
         self._countdown_active = False
+        self._slot = "center"
         self._countdown_label: ctk.CTkLabel | None = None
         self._nav_index: int | None = None
         self._nav_total = 0
@@ -2187,6 +2368,49 @@ class ReplayControlOverlay(_EdgeRevealOverlay):
             justify="left",
             anchor="w",
         )
+
+    def _reveal_near_cursor(self, x: int, y: int) -> None:
+        win = self._window
+        if win is None:
+            return
+        mon = self._monitor_for_point(x, y) or _fallback_monitor(win)
+        self._place_on_monitor(mon, reveal=True)
+
+    def _place_on_monitor(self, mon: dict[str, int], *, reveal: bool = False) -> None:
+        win = self._window
+        if win is None:
+            return
+        width, height, ox, oy = replay_control_geometry(
+            mon, self._width, self._height, self._slot
+        )
+        try:
+            win.geometry(f"{width}x{height}+{ox}+{oy}")
+            if reveal or self._visible:
+                win.attributes("-topmost", True)
+            if reveal and not self._visible:
+                win.deiconify()
+                win.lift()
+                self._visible = True
+        except Exception:
+            pass
+
+    def avoid_pointer(self, x: int, y: int) -> None:
+        """Shift to the bottom-left when a click would land on the centered strip."""
+        if self._destroyed:
+            return
+        win = self._window
+        mon = self._monitor_for_point(int(x), int(y)) or _fallback_monitor(win)
+        self._slot = replay_control_slot_for_point(
+            mon, self._width, self._height, int(x), int(y)
+        )
+        if self._visible:
+            self._place_on_monitor(mon, reveal=False)
+
+    def _hide(self) -> None:
+        was_visible = self._visible
+        super()._hide()
+        if was_visible and not self._visible:
+            self._slot = "center"
 
     def set_paused(self, paused: bool) -> None:
         """Switch the pause button between 暫停 and 繼續."""
@@ -2791,9 +3015,13 @@ class ReplayControlOverlay(_EdgeRevealOverlay):
             self._width = max(int(win.winfo_reqwidth()), min_width)
             self._height = max(int(win.winfo_reqheight()), min_height)
             if was_visible:
-                win.geometry(
-                    f"{self._width}x{self._height}+{int(win.winfo_x())}+{int(win.winfo_y())}"
+                mon = (
+                    self._monitor_for_point(
+                        int(win.winfo_rootx()), int(win.winfo_rooty())
+                    )
+                    or _fallback_monitor(win)
                 )
+                self._place_on_monitor(mon, reveal=False)
         except Exception:
             pass
 

@@ -18,15 +18,24 @@ from cua_mcp.llm_json import parse_json_object
 from src.common.llm_factory import get_llm_client
 from src.common.llm_text import strip_llm_quote_wrappers
 from src.common.prompting import get_prompt
-from src.common.run_control import notify_step_progress
+from src.common.run_control import notify_pointer_target, notify_step_progress
 from src.common.settings import load_settings
 from src.eye.capture import capture_active_monitor_to_file
 
 
-def _notify_click_phase() -> None:
-    """Mark the replay badge as acting (click / drag / move-to-target)."""
+def _notify_click_phase(x: int | None = None, y: int | None = None) -> None:
+    """Mark the replay badge as acting and dodge overlays off the click point."""
     try:
         notify_step_progress("點擊")
+    except Exception:
+        pass
+    try:
+        if x is None or y is None:
+            pos = pyautogui.position()
+            px, py = int(pos.x), int(pos.y)
+        else:
+            px, py = int(x), int(y)
+        notify_pointer_target(px, py)
     except Exception:
         pass
 
@@ -323,7 +332,6 @@ def click(
     cursor, then fall back to the PyAutoGUI mouse double-click when that
     message path cannot start.
     """
-    _notify_click_phase()
     button = _normalize_button(button)
     held = [_canonicalize_key(m) for m in (modifiers or []) if str(m).strip()]
     if x is not None and y is not None:
@@ -335,6 +343,7 @@ def click(
     else:
         pos = pyautogui.position()
         rx, ry = int(pos.x), int(pos.y)
+    _notify_click_phase(rx, ry)
     point_window = _press_time_point_window(rx, ry)
     for key in held:
         pyautogui.keyDown(key)
@@ -469,8 +478,8 @@ def move(x: int, y: int, duration: float = 0.0) -> dict[str, Any]:
     Refuses primary-monitor fail-safe corners. If FAILSAFE trips because the
     cursor was already in a corner, nudge inward and retry once.
     """
-    _notify_click_phase()
     tx, ty = int(x), int(y)
+    _notify_click_phase(tx, ty)
     if _is_pyautogui_failsafe_corner(tx, ty):
         raise ValueError(
             f"Refusing to move mouse to PyAutoGUI fail-safe corner ({tx}, {ty})"
@@ -509,6 +518,7 @@ def write_text(
     if len(coordinate) != 2:
         raise ValueError("coordinate must be [x, y]")
     x, y = coordinate
+    _notify_click_phase(int(x), int(y))
     pyautogui.click(x=x, y=y, button="left")
     pyautogui.write(text, interval=interval)
     return {
@@ -528,9 +538,10 @@ def drag(
     button: str = "left",
 ) -> dict[str, Any]:
     """Drag from (x1,y1) to (x2,y2)."""
-    _notify_click_phase()
     button = _normalize_button(button)
+    _notify_click_phase(int(x1), int(y1))
     pyautogui.moveTo(x1, y1)
+    _notify_click_phase(int(x2), int(y2))
     pyautogui.dragTo(x2, y2, duration=duration, button=button)
     return {
         "x1": x1,
@@ -592,8 +603,8 @@ def drag_scrollbar_to_scroll_percent(
         set_scroll_percents,
     )
 
-    _notify_click_phase()
     button = _normalize_button(button)
+    _notify_click_phase(int(x1), int(y1))
     remember_scroll_pin(pin_xy)
     target = _round_scroll_percent(end_percent)
     start_goal = _round_scroll_percent(start_percent)
@@ -616,6 +627,7 @@ def drag_scrollbar_to_scroll_percent(
     )
 
     pyautogui.moveTo(int(x1), int(y1))
+    _notify_click_phase(int(end_xy[0]), int(end_xy[1]))
     pyautogui.mouseDown(button=button)
     samples: list[float] = []
     stopped_x, stopped_y = int(x1), int(y1)
@@ -716,7 +728,10 @@ def cursor_position() -> dict[str, Any]:
 def mouse_down(x: int | None = None, y: int | None = None, button: str = "left") -> dict[str, Any]:
     button = _normalize_button(button)
     if x is not None and y is not None:
+        _notify_click_phase(int(x), int(y))
         pyautogui.moveTo(x, y)
+    else:
+        _notify_click_phase()
     pyautogui.mouseDown(button=button)
     out: dict[str, Any] = {"button": button}
     if x is not None:
@@ -729,7 +744,10 @@ def mouse_down(x: int | None = None, y: int | None = None, button: str = "left")
 def mouse_up(x: int | None = None, y: int | None = None, button: str = "left") -> dict[str, Any]:
     button = _normalize_button(button)
     if x is not None and y is not None:
+        _notify_click_phase(int(x), int(y))
         pyautogui.moveTo(x, y)
+    else:
+        _notify_click_phase()
     pyautogui.mouseUp(button=button)
     out: dict[str, Any] = {"button": button}
     if x is not None:
@@ -754,7 +772,10 @@ def _pyautogui_vertical_scroll_amount(clicks: int) -> int:
 
 def scroll_at(clicks: int, x: int | None = None, y: int | None = None) -> dict[str, Any]:
     if x is not None and y is not None:
+        _notify_click_phase(int(x), int(y))
         pyautogui.moveTo(x, y)
+    else:
+        _notify_click_phase()
     # Positive MCP `clicks` = scroll document/view downward (往下滑); PyAutoGUI uses
     # the opposite sign on Windows and X11.
     pyautogui.scroll(-_pyautogui_vertical_scroll_amount(clicks))
@@ -781,6 +802,7 @@ def hold_mouse(
 ) -> dict[str, Any]:
     button = _normalize_button(button)
     held = [_canonicalize_key(m) for m in (modifiers or []) if str(m).strip()]
+    _notify_click_phase()
     for key in held:
         pyautogui.keyDown(key)
     try:
@@ -1222,7 +1244,10 @@ async def minimize_windows(
 
 def zoom_scroll(scroll_clicks: int, x: int | None = None, y: int | None = None) -> dict[str, Any]:
     if x is not None and y is not None:
+        _notify_click_phase(int(x), int(y))
         pyautogui.moveTo(x, y)
+    else:
+        _notify_click_phase()
     pyautogui.keyDown("ctrl")
     try:
         pyautogui.scroll(_pyautogui_vertical_scroll_amount(scroll_clicks))

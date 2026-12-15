@@ -10,11 +10,21 @@ from src.recorder.stop_overlay import (
     ReplayMonitorFrameOverlay,
     _EDGE_TRIGGER_PX,
     _ERROR_SHOW_MS,
+    _OVERLAY_MARGIN,
+    _REPLAY_FRAME_BADGE_MARGIN,
+    _REPLAY_FRAME_BADGE_MIN_WIDTH,
     _REPLAY_FRAME_THICKNESS,
     clip_step_snippet,
+    replay_badge_slot_for_point,
+    replay_control_slot_for_point,
     replay_frame_badge_origin,
     replay_frame_strip_geometries,
     resolve_replay_frame_monitors,
+)
+from src.common.run_control import (
+    notify_pointer_target,
+    reset_run_control,
+    set_pointer_target_callback,
 )
 
 
@@ -313,6 +323,12 @@ def test_replay_frame_strip_geometries_four_edges() -> None:
         (4, 92, 296, 54),
     ]
     assert replay_frame_badge_origin(mon) == (112, 62)
+    assert replay_frame_badge_origin(
+        mon, slot="bottom-left", height=28
+    ) == (
+        112,
+        50 + max(_REPLAY_FRAME_BADGE_MARGIN, 100 - 28 - _REPLAY_FRAME_BADGE_MARGIN),
+    )
 
 
 def test_replay_monitor_frame_overlay_destroy_is_idempotent() -> None:
@@ -504,3 +520,103 @@ def test_fill_verify_checks_does_not_stack_scroll_shells() -> None:
         assert overlay._checks_scroll._parent_frame is parents[0]
     finally:
         root.destroy()
+
+
+def test_replay_control_slot_moves_bottom_left_when_click_hits_center() -> None:
+    mon = {"left": 0, "top": 0, "width": 1920, "height": 1080}
+    width, height = 620, 196
+    assert replay_control_slot_for_point(mon, width, height, 960, 40) == "bottom-left"
+    assert replay_control_slot_for_point(mon, width, height, 80, 40) == "center"
+    assert replay_control_slot_for_point(mon, width, height, 960, 400) == "center"
+
+
+def test_replay_badge_slot_moves_bottom_left_when_click_hits_left_badge() -> None:
+    mon = {"left": 0, "top": 0, "width": 1920, "height": 1080}
+    width, height = _REPLAY_FRAME_BADGE_MIN_WIDTH, 40
+    assert replay_badge_slot_for_point(mon, width, height, 20, 20) == "bottom-left"
+    assert replay_badge_slot_for_point(mon, width, height, 400, 20) == "left"
+
+
+def test_replay_control_avoid_pointer_places_visible_overlay_on_the_bottom_left(
+    monkeypatch,
+) -> None:
+    monitors = [{"left": 0, "top": 0, "width": 1920, "height": 1080}]
+    monkeypatch.setattr(
+        "src.recorder.stop_overlay._cached_monitors",
+        lambda force=False: monitors,
+    )
+
+    class _Win:
+        def __init__(self) -> None:
+            self.geometry_calls: list[str] = []
+
+        def geometry(self, value: str) -> None:
+            self.geometry_calls.append(value)
+
+        def attributes(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+    overlay = ReplayControlOverlay.__new__(ReplayControlOverlay)
+    overlay._destroyed = False
+    overlay._visible = True
+    overlay._window = _Win()
+    overlay._width = 620
+    overlay._height = 196
+    overlay._slot = "center"
+    overlay.avoid_pointer(960, 40)
+    assert overlay._slot == "bottom-left"
+    assert overlay._window.geometry_calls
+    geom = overlay._window.geometry_calls[-1]
+    assert geom.startswith("620x196+")
+    _size, ox, oy = geom.split("+")
+    assert int(ox) == _OVERLAY_MARGIN
+    assert int(oy) == 1080 - 196 - _OVERLAY_MARGIN
+
+
+def test_replay_badge_avoid_pointer_moves_to_bottom_left() -> None:
+    class _Win:
+        def __init__(self) -> None:
+            self.geometry_calls: list[str] = []
+
+        def update_idletasks(self) -> None:
+            return None
+
+        def winfo_reqwidth(self) -> int:
+            return 140
+
+        def winfo_reqheight(self) -> int:
+            return 40
+
+        def geometry(self, value: str) -> None:
+            self.geometry_calls.append(value)
+
+    overlay = ReplayMonitorFrameOverlay.__new__(ReplayMonitorFrameOverlay)
+    overlay._destroyed = False
+    overlay._avoid_point = None
+    overlay._avoid_until = 0.0
+    win = _Win()
+    overlay._badges = [
+        {
+            "win": win,
+            "mon": {"left": 0, "top": 0, "width": 1920, "height": 1080},
+            "slot": "left",
+            "width": 140,
+            "height": 40,
+        }
+    ]
+    overlay.avoid_pointer(24, 24)
+    assert overlay._badges[0]["slot"] == "bottom-left"
+    assert win.geometry_calls[-1].endswith(
+        f"+{_REPLAY_FRAME_BADGE_MARGIN}+{1080 - 40 - _REPLAY_FRAME_BADGE_MARGIN}"
+    )
+
+
+def test_pointer_target_callback_receives_click_point() -> None:
+    reset_run_control()
+    seen: list[tuple[int, int]] = []
+    set_pointer_target_callback(lambda x, y: seen.append((x, y)))
+    notify_pointer_target(12, 34)
+    assert seen == [(12, 34)]
+    reset_run_control()
+    notify_pointer_target(1, 2)
+    assert seen == [(12, 34)]

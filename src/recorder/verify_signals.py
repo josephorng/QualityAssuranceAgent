@@ -2210,6 +2210,12 @@ def _click_scroll_thumb_refresh(xy: tuple[int, int]) -> bool:
         return False
     rx, ry = int(xy[0]), int(xy[1])
     try:
+        from src.common.run_control import notify_pointer_target
+
+        notify_pointer_target(rx, ry)
+    except Exception:
+        pass
+    try:
         pyautogui.click(x=rx, y=ry, button="left")
         return True
     except Exception:

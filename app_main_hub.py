@@ -43,6 +43,7 @@ from src.common.run_control import (
     request_step_jump,
     set_pause_at_step,
     set_pause_at_step_callback,
+    set_pointer_target_callback,
     set_step_progress_callback,
     set_step_targets_callback,
     set_step_vision_path_callback,
@@ -3645,6 +3646,30 @@ class MainHub(ctk.CTk):
         self._refresh_replay_monitor_progress()
         self._schedule_replay_elapsed_tick()
 
+    def _on_pointer_target_from_worker(self, x: int, y: int) -> None:
+        """Move replay overlays off ``(x, y)`` before the worker clicks there."""
+        applied = threading.Event()
+
+        def apply() -> None:
+            try:
+                overlay = self._replay_overlay
+                if overlay is not None:
+                    overlay.avoid_pointer(int(x), int(y))
+                frames = self._replay_monitor_frames
+                if frames is not None:
+                    frames.avoid_pointer(int(x), int(y))
+            finally:
+                applied.set()
+
+        if threading.current_thread() is threading.main_thread():
+            apply()
+            return
+        try:
+            self.after(0, apply)
+        except Exception:
+            return
+        applied.wait(timeout=0.25)
+
     def _on_step_targets_from_worker(
         self, efp_target: str, yolo_ocr_target: str
     ) -> None:
@@ -3723,6 +3748,7 @@ class MainHub(ctk.CTk):
             self,
             monitor_indices=self._selected_monitor_indices(),
         )
+        set_pointer_target_callback(self._on_pointer_target_from_worker)
         set_step_progress_callback(self._on_step_progress_from_worker)
         set_step_vision_path_callback(self._on_step_vision_path_from_worker)
         set_step_targets_callback(self._on_step_targets_from_worker)
@@ -3750,6 +3776,7 @@ class MainHub(ctk.CTk):
             frames.destroy()
 
     def _destroy_replay_overlay(self) -> None:
+        set_pointer_target_callback(None)
         set_step_progress_callback(None)
         set_step_vision_path_callback(None)
         set_step_targets_callback(None)

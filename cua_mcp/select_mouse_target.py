@@ -7983,19 +7983,14 @@ def similarity_match_required() -> bool:
     return _require_similarity_match.get()
 
 
-#: Cached replay needs this many recorded nearby landmarks on screen.
-#: A step with fewer recorded hints requires every one of those hints.
-_REPLAY_NEARBY_LANDMARK_MIN = 3
-
-
 def _nearby_landmark_coverage(
     detections: list[UiDetection],
     nearby_hints: list[Any] | None,
-) -> tuple[int, int, int]:
-    """Return ``(covered, required, hint_count)`` for recorded nearby landmarks."""
+) -> tuple[int, int]:
+    """Return ``(covered, hint_count)`` for recorded nearby landmarks."""
     hints = normalize_nearby_hints(nearby_hints)
     if not hints:
-        return 0, 0, 0
+        return 0, 0
     covered = 0
     for hint in hints:
         label = (hint.label or "").strip()
@@ -8007,25 +8002,23 @@ def _nearby_landmark_coverage(
             for det in detections
         ):
             covered += 1
-    required = min(_REPLAY_NEARBY_LANDMARK_MIN, len(hints))
-    return covered, required, len(hints)
+    return covered, len(hints)
 
 
-def _replay_nearby_landmarks_ready(
+def _log_replay_nearby_landmark_coverage(
     detections: list[UiDetection],
     nearby_hints: list[Any] | None,
-) -> bool:
-    """False when cache replay is missing the required nearby landmarks."""
+) -> None:
+    """Log how many recorded nearby landmarks are visible (does not gate replay)."""
     if not similarity_match_required():
-        return True
-    covered, required, total = _nearby_landmark_coverage(detections, nearby_hints)
+        return
+    covered, total = _nearby_landmark_coverage(detections, nearby_hints)
     if total == 0:
-        return True
+        return
     _log_info(
         "move_mouse nearby landmarks "
-        f"covered={covered} required={required} hints={total}"
+        f"covered={covered} hints={total}"
     )
-    return covered >= required
 
 
 @contextmanager
@@ -10105,14 +10098,7 @@ async def _find_mouse_point_attempt(
     _log_move_mouse_detections("after_filter anchor_matches", anchor_matches)
     _log_move_mouse_detections("after_filter nearby_matches", nearby_matches)
 
-    # Before geometry or a unique nearby survivor: a blank dialog can leave one
-    # stray landmark and still look like a unique pick.
-    if not _replay_nearby_landmarks_ready(detections, nearby_hints):
-        _log_info(
-            "move_mouse: nearby landmarks below replay minimum; "
-            "similarity match required"
-        )
-        return _pack(None)
+    _log_replay_nearby_landmark_coverage(detections, nearby_hints)
 
     selected_text: str | None = None
     select_phase = "select"

@@ -4526,55 +4526,49 @@ def test_nearby_landmark_coverage_counts_distinct_hints() -> None:
 
     hints = _nine_nearby_hints()
     stray = [_detection_from_bbox((96, 493, 8, 13), YOLO_CLASS_TEXT, text="財產編號")]
-    covered, required, total = _nearby_landmark_coverage(stray, hints)
-    assert (covered, required, total) == (1, 3, 9)
+    covered, total = _nearby_landmark_coverage(stray, hints)
+    assert (covered, total) == (1, 9)
 
     three = [
         _detection_from_bbox((10, 10, 20, 12), YOLO_CLASS_TEXT, text="財產編號"),
         _detection_from_bbox((10, 40, 20, 12), YOLO_CLASS_TEXT, text="Lannie"),
         _detection_from_bbox((10, 70, 20, 12), YOLO_CLASS_TEXT, text="取消"),
     ]
-    covered, required, total = _nearby_landmark_coverage(three, hints)
-    assert (covered, required, total) == (3, 3, 9)
+    covered, total = _nearby_landmark_coverage(three, hints)
+    assert (covered, total) == (3, 9)
 
     two_hints = ["在「財產編號」文字的右邊", "在「尺寸」文字的下面"]
-    covered, required, total = _nearby_landmark_coverage(stray, two_hints)
-    assert (covered, required, total) == (1, 2, 2)
+    covered, total = _nearby_landmark_coverage(stray, two_hints)
+    assert (covered, total) == (1, 2)
 
 
 @pytest.mark.asyncio
-async def test_find_mouse_point_replay_misses_when_fewer_than_three_landmarks(
+async def test_find_mouse_point_replay_continues_with_partial_nearby_landmarks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Sparse nearby coverage must not block replay when the anchor is unique."""
     from cua_mcp import select_mouse_target as smt
 
     async def fake_pick(*_a, **_k):
         raise AssertionError("visual one-pass must not run during replay")
 
     def fake_parse(instruction: str):
-        return ("輸入欄", 0, 0, [], None, 0, None)
+        return ("「財產編號」文字", 0, 0, [], None, 0, None)
 
     detections = [
-        _detection_from_bbox((215, 273, 80, 21), YOLO_CLASS_INPUT, text=""),
-        _detection_from_bbox((215, 480, 80, 21), YOLO_CLASS_INPUT, text=""),
-        _detection_from_bbox((96, 493, 8, 13), YOLO_CLASS_TEXT, text="財產編號"),
+        _detection_from_bbox((40, 40, 40, 14), YOLO_CLASS_TEXT, text="財產編號"),
+        _detection_from_bbox((96, 493, 8, 13), YOLO_CLASS_TEXT, text="僅一附近"),
     ]
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
     monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
 
     with smt.require_similarity_match():
         found = await smt.find_mouse_point(
-            "輸入欄",
+            "「財產編號」文字",
             nearby_objects=_nine_nearby_hints(),
         )
-    assert found is None
-
-    with smt.require_similarity_match():
-        with pytest.raises(ValueError, match="No mouse target matched"):
-            await smt.resolve_mouse_point(
-                "輸入欄",
-                nearby_objects=_nine_nearby_hints(),
-            )
+    assert found is not None
+    assert (found[0], found[1]) == (detections[0].cx, detections[0].cy)
 
 
 @pytest.mark.asyncio
@@ -4607,9 +4601,10 @@ async def test_find_mouse_point_replay_continues_with_three_landmarks(
 
 
 @pytest.mark.asyncio
-async def test_find_mouse_point_replay_short_hints_require_all(
+async def test_find_mouse_point_replay_continues_with_unmatched_short_hints(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Unmatched nearby hints no longer fail replay by themselves."""
     from cua_mcp import select_mouse_target as smt
 
     async def fake_pick(*_a, **_k):
@@ -4630,7 +4625,8 @@ async def test_find_mouse_point_replay_short_hints_require_all(
             "「文件」文字",
             nearby_objects=["圖片文字", "目未知"],
         )
-    assert found is None
+    assert found is not None
+    assert (found[0], found[1]) == (detections[0].cx, detections[0].cy)
 
 
 @pytest.mark.asyncio

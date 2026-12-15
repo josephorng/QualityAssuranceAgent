@@ -764,6 +764,7 @@ def _apply_exclude_from_capture(win: Any) -> None:
 # HWNDs hidden for an in-flight mss grab. Pin/show paths must not reveal them.
 _capture_hidden_hwnds: set[int] = set()
 _live_recording_huds: list[Any] = []
+_live_replay_overlays: list[Any] = []
 _hud_registry_lock = threading.Lock()
 _hud_capture_lock = threading.RLock()
 _hud_capture_depth = 0
@@ -815,11 +816,37 @@ def _unregister_recording_hud(hud: Any) -> None:
         _live_recording_huds[:] = [item for item in _live_recording_huds if item is not hud]
 
 
+def _register_replay_overlay(overlay: Any) -> None:
+    with _hud_registry_lock:
+        if overlay not in _live_replay_overlays:
+            _live_replay_overlays.append(overlay)
+    if os.name == "nt":
+        try:
+            _install_mss_grab_guard()
+        except Exception:
+            pass
+
+
+def _unregister_replay_overlay(overlay: Any) -> None:
+    with _hud_registry_lock:
+        _live_replay_overlays[:] = [
+            item for item in _live_replay_overlays if item is not overlay
+        ]
+
+
 @contextmanager
 def _suspend_recording_hud_for_capture():
-    """Drop the LED and cursor ring out of one BitBlt when affinity cannot."""
+    """Drop recording HUD / replay overlays out of one BitBlt when needed.
+
+    Recording HUD hides only when display-affinity exclusion is missing.
+    Replay overlays always hide for the grab: affinity alone has left the
+    amber/pink badge inside ``yolo_ocr`` captures on this machine.
+    """
     with _hud_registry_lock:
         huds = [hud for hud in _live_recording_huds if not getattr(hud, "_destroyed", False)]
+        replays = [
+            o for o in _live_replay_overlays if not getattr(o, "_destroyed", False)
+        ]
     needs_hide: list[Any] = []
     for hud in huds:
         try:
@@ -828,6 +855,8 @@ def _suspend_recording_hud_for_capture():
             excluded = False
         if not excluded:
             needs_hide.append(hud)
+    # Always suspend replay frames/badge for the BitBlt itself.
+    needs_hide.extend(replays)
     if not needs_hide:
         yield
         return
@@ -1612,15 +1641,21 @@ class ReplayMonitorFrameOverlay:
         self._poll_after_id: str | None = None
         self._avoid_point: tuple[int, int] | None = None
         self._avoid_until = 0.0
+        self._hwnds_cache: list[int] = []
+        self._hidden_hwnds: list[int] = []
+        self._capture_hidden = False
         mons = resolve_replay_frame_monitors(monitor_indices)
         if not mons:
             mons = [_fallback_monitor(master)]
         for mon in mons:
             self._build_monitor(master, mon)
+        _register_replay_overlay(self)
+        self._harden_all()
         try:
+            # Re-assert after map/layout settles (affinity + click-through).
             master.after(_REPLAY_FRAME_HARDEN_MS, self._harden_all)
         except Exception:
-            self._harden_all()
+            pass
         self._schedule_badge_poll()
 
     def _build_monitor(self, master: Any, mon: dict[str, int]) -> None:
@@ -1687,6 +1722,11 @@ class ReplayMonitorFrameOverlay:
             win.lift()
         except Exception:
             pass
+        # Exclude/click-through before the first YOLO mss grab can race the
+        # deferred harden timer.
+        _apply_exclude_from_capture(win)
+        _apply_click_through(win)
+        self._remember_hwnds()
         return win
 
     def _spawn_badge(self, master: Any, mon: dict[str, int]) -> None:
@@ -1833,6 +1873,9 @@ class ReplayMonitorFrameOverlay:
         mon = badge.get("mon")
         if win is None or not isinstance(mon, dict):
             return
+        if self._capture_hidden:
+            self._force_hidden()
+            return
         try:
             win.update_idletasks()
             width = max(int(win.winfo_reqwidth()), _REPLAY_FRAME_BADGE_MIN_WIDTH)
@@ -1854,6 +1897,8 @@ class ReplayMonitorFrameOverlay:
             win.geometry(f"{width}x{height}+{ox}+{oy}")
         except Exception:
             pass
+        if self._capture_hidden:
+            self._force_hidden()
 
     def avoid_pointer(self, x: int, y: int) -> None:
         """Move badges to the top-middle when a click would land on the default corner."""
@@ -2024,8 +2069,77 @@ class ReplayMonitorFrameOverlay:
             elapsed_text="",
         )
 
+    def _remember_hwnds(self) -> None:
+        """Cache outer HWNDs on the Tk thread for capture-time hide/show."""
+        if self._destroyed:
+            return
+        hwnds: list[int] = []
+        for win in list(self._windows):
+            try:
+                if not win.winfo_exists():
+                    continue
+            except Exception:
+                continue
+            hwnd = _toplevel_hwnd(win)
+            if hwnd > 0:
+                hwnds.append(int(hwnd))
+        self._hwnds_cache = hwnds
+
+    def _excluded_by_display_affinity(self) -> bool:
+        hwnds = [int(hwnd) for hwnd in self._hwnds_cache if int(hwnd) > 0]
+        if not hwnds:
+            return False
+        return all(_display_affinity_excludes(hwnd) for hwnd in hwnds)
+
+    def _hide_now(self) -> None:
+        """Hide frame strips + badge for one mss BitBlt (capture thread safe)."""
+        if self._destroyed or self._capture_hidden:
+            return
+        hwnds = [int(hwnd) for hwnd in self._hwnds_cache if int(hwnd) > 0]
+        if not hwnds:
+            return
+        for hwnd in hwnds:
+            _capture_hidden_hwnds.add(hwnd)
+        self._hidden_hwnds = hwnds
+        self._capture_hidden = True
+        user32 = ctypes.windll.user32
+        for hwnd in hwnds:
+            try:
+                user32.ShowWindow(hwnd, _SW_HIDE)
+            except Exception:
+                pass
+
+    def _show_now(self) -> None:
+        """Restore frame strips + badge after a grab."""
+        hwnds = [int(hwnd) for hwnd in self._hidden_hwnds if int(hwnd) > 0]
+        self._hidden_hwnds = []
+        self._capture_hidden = False
+        for hwnd in hwnds:
+            _capture_hidden_hwnds.discard(hwnd)
+        if self._destroyed:
+            return
+        user32 = ctypes.windll.user32
+        for hwnd in hwnds:
+            try:
+                user32.ShowWindow(hwnd, _SW_SHOWNA)
+            except Exception:
+                pass
+
+    def _force_hidden(self) -> None:
+        if not self._capture_hidden:
+            return
+        user32 = ctypes.windll.user32
+        for hwnd in list(self._hidden_hwnds):
+            try:
+                user32.ShowWindow(int(hwnd), _SW_HIDE)
+            except Exception:
+                pass
+
     def _harden_all(self) -> None:
         if self._destroyed:
+            return
+        if self._capture_hidden:
+            self._force_hidden()
             return
         for win in list(self._windows):
             try:
@@ -2045,11 +2159,18 @@ class ReplayMonitorFrameOverlay:
                 win.lift()
             except Exception:
                 pass
+        self._remember_hwnds()
 
     def destroy(self) -> None:
         if self._destroyed:
             return
         self._destroyed = True
+        _unregister_replay_overlay(self)
+        for hwnd in list(self._hidden_hwnds):
+            _capture_hidden_hwnds.discard(int(hwnd))
+        self._hidden_hwnds = []
+        self._capture_hidden = False
+        self._hwnds_cache = []
         self._cancel_badge_poll()
         self._avoid_point = None
         self._badges = []

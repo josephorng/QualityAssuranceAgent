@@ -674,6 +674,52 @@ def test_suspend_recording_hud_hides_only_when_affinity_misses() -> None:
         so._unregister_recording_hud(excluded)
 
 
+def test_suspend_hides_replay_overlay_even_when_affinity_excludes() -> None:
+    """Replay badge/frame must leave BitBlt captures even if WDA affinity is set."""
+    from src.recorder import stop_overlay as so
+
+    class _Replay:
+        def __init__(self) -> None:
+            self._destroyed = False
+            self.hides = 0
+            self.shows = 0
+
+        def _hide_now(self) -> None:
+            self.hides += 1
+
+        def _show_now(self) -> None:
+            self.shows += 1
+
+    class _Hud:
+        def __init__(self) -> None:
+            self._destroyed = False
+            self.hides = 0
+            self.shows = 0
+
+        def _excluded_by_display_affinity(self) -> bool:
+            return True
+
+        def _hide_now(self) -> None:
+            self.hides += 1
+
+        def _show_now(self) -> None:
+            self.shows += 1
+
+    replay = _Replay()
+    hud = _Hud()
+    so._register_replay_overlay(replay)
+    so._register_recording_hud(hud)
+    try:
+        with so._suspend_recording_hud_for_capture():
+            assert replay.hides == 1
+            assert hud.hides == 0
+        assert replay.shows == 1
+        assert hud.shows == 0
+    finally:
+        so._unregister_replay_overlay(replay)
+        so._unregister_recording_hud(hud)
+
+
 def test_mss_grab_guard_suspends_hud(monkeypatch) -> None:
     from mss.base import MSSBase
 

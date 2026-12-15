@@ -6429,6 +6429,12 @@ def _find_uia_leaf_by_efp_path_impl(
                 pass
 
 
+# Slow WinForms providers (esp. in VMs) often need well above the shared 2.5s
+# UIA worker default; timing out early false-misses a unique FindAll hit and
+# forces full-screen constellation YOLO. Observed VM impl times were ~5–26s.
+DEFAULT_EFP_PATH_TIMEOUT_S = 45.0
+
+
 def find_uia_leaf_by_efp_path(
     hwnd: int,
     name: str,
@@ -6436,7 +6442,7 @@ def find_uia_leaf_by_efp_path(
     value: str = "",
     control_type_id: int | None = None,
     parents: list[dict[str, str]] | None = None,
-    timeout_s: float = 2.5,
+    timeout_s: float = DEFAULT_EFP_PATH_TIMEOUT_S,
 ) -> tuple[RectXywh, str, str, str] | None:
     """Resolve a leaf under ``hwnd`` via ancestor-scoped Name FindAll + chain gate.
 

@@ -3170,6 +3170,7 @@ def _collect_monitor_detections(
     click_window: dict[str, Any] | None = None,
     ocr_roi_pad: int = DEFAULT_OCR_ROI_PAD,
     caption_roi_screen: tuple[int, int, int, int] | None = None,
+    yolo_roi_screen: tuple[int, int, int, int] | None = None,
     landmark_centers_image: list[tuple[float, float]] | None = None,
     defer_ocr: bool = False,
 ) -> list[UiDetection]:
@@ -3199,6 +3200,8 @@ def _collect_monitor_detections(
     ``caption_roi_screen`` replaces that window rect with one caption-button cell
     (screen ``left, top, right, bottom``). Monitors that miss the cell are skipped.
     If the cell misses every image, detection falls back to the window ROI.
+    ``yolo_roi_screen`` is the same tight crop for UIA-hub subtarget twins
+    (expand icon, etc.); it wins over ``caption_roi_screen`` when both are set.
     If any monitor has an ROI, monitors that do not intersect it are skipped.
     Full-frame detection runs when ``click_window`` is missing, or when a live
     window exists but no monitor ROI intersects the captures.
@@ -3302,25 +3305,31 @@ def _collect_monitor_detections(
             tuple[int, int, int, int] | None,
         ]
     ] = []
-    if caption_roi_screen is not None:
+    tight_roi_screen = yolo_roi_screen or caption_roi_screen
+    tight_roi_kind = (
+        "subtarget_hub"
+        if yolo_roi_screen is not None
+        else ("caption_button" if caption_roi_screen is not None else None)
+    )
+    if tight_roi_screen is not None:
         for monitor_index, bgr in captured:
             img_h, img_w = bgr.shape[:2]
             roi = _screen_xyxy_to_image_roi(
-                caption_roi_screen,
+                tight_roi_screen,
                 image_w=img_w,
                 image_h=img_h,
                 monitor_offset=active_monitor_offset(monitor_index),
             )
-            # Caption cell is a live screen ROI — crop YOLO to it.
+            # Tight screen ROI — crop Stage-1 YOLO and gate OCR to it.
             planned.append((monitor_index, bgr, roi, roi))
         if any(gate is not None for _idx, _bgr, gate, _crop in planned):
             _log_info(
-                "move_mouse caption button roi "
-                f"screen={tuple(int(v) for v in caption_roi_screen)}"
+                f"move_mouse {tight_roi_kind} roi "
+                f"screen={tuple(int(v) for v in tight_roi_screen)}"
             )
         else:
             _log_info(
-                "move_mouse caption button roi missed every monitor; "
+                f"move_mouse {tight_roi_kind} roi missed every monitor; "
                 "using window roi"
             )
             planned = []
@@ -5693,6 +5702,10 @@ def _adopt_twin_glyph_offsets(
 
 
 _EFP_SUBTARGET_GATE_PAD_PX = 12
+# YOLO crop around the UIA hub for in-pane twins (expand icon, etc.). Larger
+# than the select gate so left/right chrome glyphs still land in-frame without
+# running Stage-1 on the whole maximized client area.
+_EFP_SUBTARGET_YOLO_CROP_PAD_PX = 48
 
 
 def _pad_bbox_xywh(
@@ -5703,6 +5716,22 @@ def _pad_bbox_xywh(
     x, y, w, h = (int(v) for v in bbox)
     p = max(0, int(pad))
     return (x - p, y - p, w + 2 * p, h + 2 * p)
+
+
+def _subtarget_yolo_roi_screen_xyxy(
+    hub: UiDetection,
+    *,
+    pad: int = _EFP_SUBTARGET_YOLO_CROP_PAD_PX,
+) -> tuple[int, int, int, int] | None:
+    """Screen ``(left, top, right, bottom)`` crop for subtarget YOLO+OCR."""
+    try:
+        hx, hy, hw, hh = (int(v) for v in hub.bbox)
+    except (TypeError, ValueError):
+        return None
+    if hw <= 0 or hh <= 0:
+        return None
+    x, y, w, h = _pad_bbox_xywh((hx, hy, hw, hh), pad)
+    return (x, y, x + w, y + h)
 
 
 def _intersect_bbox_xywh(
@@ -7354,6 +7383,7 @@ async def _recapture_deferred_subtarget_yolo(
     yolo_conf_threshold: float,
     ocr_class_ids: frozenset[int] | set[int] | list[int] | None,
     note_capture: Any | None = None,
+    yolo_roi_screen: tuple[int, int, int, int] | None = None,
 ) -> tuple[
     list[int],
     list[str],
@@ -7381,6 +7411,7 @@ async def _recapture_deferred_subtarget_yolo(
         refine_with_uia=False,
         click_window=click_window,
         caption_roi_screen=caption_roi_screen,
+        yolo_roi_screen=yolo_roi_screen,
         landmark_geometry=landmark_geometry,
         defer_ocr=True,
     )
@@ -7770,6 +7801,7 @@ def _finish_captured_mouse_candidates(
     refine_with_uia: bool = True,
     click_window: dict[str, Any] | None = None,
     caption_roi_screen: tuple[int, int, int, int] | None = None,
+    yolo_roi_screen: tuple[int, int, int, int] | None = None,
     landmark_geometry: dict[str, Any] | None = None,
     defer_ocr: bool = False,
 ) -> tuple[
@@ -7784,6 +7816,7 @@ def _finish_captured_mouse_candidates(
     When ``click_window`` resolves to a live hwnd, UIA inputs/scrollbars
     prefer-replace overlapping YOLO boxes inside ``_detect_mouse_targets_from_bgr``.
     UIA labeled text is not mixed into OCR candidates.
+    ``yolo_roi_screen`` (screen xyxy) tight-crops Stage-1 YOLO for hub twins.
     """
     from src.recorder.landmark_geometry import landmark_geometry_centers
 
@@ -7796,6 +7829,7 @@ def _finish_captured_mouse_candidates(
         refine_with_uia=refine_with_uia,
         click_window=click_window,
         caption_roi_screen=caption_roi_screen,
+        yolo_roi_screen=yolo_roi_screen,
         landmark_centers_image=landmark_geometry_centers(landmark_geometry),
         defer_ocr=defer_ocr,
     )
@@ -8904,7 +8938,8 @@ async def _find_mouse_point_attempt(
         ):
             skip_yolo_subtarget = True
         # EFP-verified constellation synth / neighbor / data_item is the click
-        # target. efp_path_hit may still refine via uia_yolo_subtarget.
+        # target. efp_path_hit still refines via uia_yolo_subtarget for TEXT and
+        # icon OCR twins (button caption glyphs, 展開節點, etc.).
         commit_efp_synth = uia_first_reason in (
             "landmark_efp_synth_hit",
             "landmark_efp_neighbor_hit",
@@ -9018,6 +9053,7 @@ async def _find_mouse_point_attempt(
                 _fb_track,
             ) = parse_mouse_target_instruction(ocr_fallback.instruction)
             _notify_replay_phase("選取 · 子目標", vision_path="uia_yolo_subtarget")
+            subtarget_yolo_roi = _subtarget_yolo_roi_screen_xyxy(uia_first_chosen)
             vision = await asyncio.to_thread(
                 _finish_captured_mouse_candidates,
                 monitor_indices,
@@ -9029,6 +9065,7 @@ async def _find_mouse_point_attempt(
                 refine_with_uia=False,
                 click_window=click_window,
                 caption_roi_screen=caption_roi_screen,
+                yolo_roi_screen=subtarget_yolo_roi,
                 landmark_geometry=ocr_fallback.landmark_geometry,
                 defer_ocr=True,
             )
@@ -9092,6 +9129,7 @@ async def _find_mouse_point_attempt(
                         yolo_conf_threshold=yolo_conf_threshold,
                         ocr_class_ids=fb_plan.ocr_class_ids,
                         note_capture=_note_capture,
+                        yolo_roi_screen=subtarget_yolo_roi,
                     )
                     if (
                         vision_timing.get("uia_first_pending")
@@ -9433,6 +9471,7 @@ async def _find_mouse_point_attempt(
                             refine_with_uia=False,
                             click_window=click_window,
                             caption_roi_screen=caption_roi_screen,
+                            yolo_roi_screen=subtarget_yolo_roi,
                             landmark_geometry=ocr_fallback.landmark_geometry,
                             defer_ocr=False,
                         )

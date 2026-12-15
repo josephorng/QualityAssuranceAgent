@@ -5805,6 +5805,80 @@ def test_uia_recovers_missed_typing_between_clicks(tmp_path) -> None:
     assert "uia_focus_value_miss" in restarts
 
 
+def test_recovered_missed_typing_keeps_settle_ready_focused(tmp_path) -> None:
+    """UIA miss recovery must not adopt the following click's live focused button."""
+    session = RecordingSession(runs_root=tmp_path)
+    field = {
+        "focused": {
+            "name": "保管人|ComboBox|txt_PC_Custodian",
+            "value": "RE貝卡",
+            "control_type": "input",
+        },
+        "caret": {
+            "hwnd": 100,
+            "rect": [260, 208, 261, 220],
+            "class_name": "WindowsForms10.EDIT.app.0.141b42a_r6_ad1",
+            "process_name": "WM7Ldr.exe",
+        },
+        "foreground": {
+            "class_name": "WindowsForms10.Window.8.app.0.141b42a_r6_ad1",
+            "title": "編輯電腦資產",
+            "process_name": "WM7Ldr.exe",
+        },
+    }
+    cancel_live = {
+        "focused": {"name": "取消", "value": "", "control_type": "button"},
+        "foreground": dict(field["foreground"]),
+        "caret": dict(field["caret"]),
+    }
+
+    def _live_cancel(*_args, **_kwargs) -> dict:
+        return dict(cancel_live)
+
+    with _default_capture_window_patches(), patch(
+        "src.recorder.capture._capture_screenshot_at_point",
+        side_effect=_mock_screenshot,
+    ), patch(
+        "src.recorder.capture.capture_step_signals",
+        side_effect=_live_cancel,
+    ), patch.object(
+        RecordingSession,
+        "_restart_keyboard_listener",
+        return_value=None,
+    ):
+        run_dir = session.start()
+        try:
+            from pynput.mouse import Button
+
+            session._last_settle_signals = _focused_signals(
+                "保管人|ComboBox|txt_PC_Custodian", "Lannie"
+            )
+            session._last_settle_signals["caret"] = dict(field["caret"])
+            session._last_settle_signals["foreground"] = dict(field["foreground"])
+            session._on_mouse_click(243, 295, Button.left, True)
+            session._on_mouse_click(243, 295, Button.left, False)
+            time.sleep(_DOUBLE_CLICK_INTERVAL_S + 0.05)
+            session.wait_for_deferred_work()
+
+            session._last_settle_signals = dict(field)
+            session._on_mouse_click(1718, 186, Button.left, True)
+            session._on_mouse_click(1718, 186, Button.left, False)
+            time.sleep(_DOUBLE_CLICK_INTERVAL_S + 0.05)
+            session.wait_for_deferred_work()
+        finally:
+            session.stop()
+
+    text_raw, text_debug = _hydrated_event_debug(run_dir, 2)
+    assert text_raw["kind"] == "text_input"
+    assert text_raw["text"] == "RE貝卡"
+    assert text_debug["signals_before"]["focused"]["name"] == (
+        "保管人|ComboBox|txt_PC_Custodian"
+    )
+    ready = window_verify_from_debug(text_debug, typed_text="RE貝卡").get("ready")
+    assert isinstance(ready, dict)
+    assert ready.get("focused") == {"name": "保管人|ComboBox|txt_PC_Custodian"}
+
+
 def test_uia_miss_password_skips_text_but_restarts_keyboard(tmp_path) -> None:
     """Masked password UIA values are unrecoverable; still restart the hook."""
     session = RecordingSession(runs_root=tmp_path)

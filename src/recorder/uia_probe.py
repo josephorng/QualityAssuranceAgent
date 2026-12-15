@@ -2434,7 +2434,16 @@ def parent_signatures_agree(recorded: Any, live: Any) -> bool:
 
 
 _PARENTS_NO_MISMATCH_CONTROL_TYPES: frozenset[str] = frozenset(
-    {"tree_item", "list_item", "data_item", "tab_item", "menu_item"}
+    {
+        "tree_item",
+        "list_item",
+        "data_item",
+        "tab_item",
+        "menu_item",
+        # Sibling combos share the same form panes. A name mismatch here is a
+        # different field (保管人 vs 放置部門), not a localized wrapper.
+        "combo_box",
+    }
 )
 
 

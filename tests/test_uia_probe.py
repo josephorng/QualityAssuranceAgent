@@ -3171,6 +3171,30 @@ def test_parents_chains_agree_single_mismatch_with_strong_deeper_anchor() -> Non
             {"control_type": "window", "name": "Main Window"},
         ],
     )
+    # Sibling combo identity is not a volatile wrapper. 保管人 Open must not
+    # agree with 放置部門 Open just because the later form panes match.
+    assert not parents_chains_agree(
+        [
+            {"control_type": "combo_box"},
+            {
+                "control_type": "combo_box",
+                "name": "保管人|ComboBox|txt_PC_Custodian",
+                "automation_id": "txt_PC_Custodian",
+            },
+            {"control_type": "pane", "automation_id": "EditPanel"},
+            {"name": "編輯電腦資產"},
+        ],
+        [
+            {"control_type": "combo_box"},
+            {
+                "control_type": "combo_box",
+                "name": "放置部門|ComboBox|txt_PC_OU",
+                "automation_id": "txt_PC_OU",
+            },
+            {"control_type": "pane", "automation_id": "EditPanel"},
+            {"name": "編輯電腦資產"},
+        ],
+    )
 
     # Single-node chain or Desktop-root-only tail has no strong deeper anchor.
     assert not parents_chains_agree(

@@ -22,6 +22,7 @@ from src.common.run_state import unique_run_folder_name
 from src.common.settings import load_settings
 from src.eye.capture import capture_all_screens_to_file, resolve_monitor_index
 from src.recorder.focus_point import (
+    TypingFocus,
     resolve_typing_focus,
     sample_debug_focus_rect,
     sample_focused_element,
@@ -935,6 +936,28 @@ def _focused_is_browser_page_document(signals: dict[str, Any] | None) -> bool:
     if isinstance(focused, dict):
         control_type = str(focused.get("control_type") or "").strip()
     return control_type in ("", "document")
+
+
+def _typing_focus_from_settle_caret(before: Any) -> TypingFocus | None:
+    """Caret focus from the pre-recovery settle sample, if the rect is usable."""
+    if not isinstance(before, dict):
+        return None
+    caret = before.get("caret")
+    if not isinstance(caret, dict):
+        return None
+    raw = caret.get("rect")
+    if not isinstance(raw, (list, tuple)) or len(raw) != 4:
+        return None
+    try:
+        left, top, right, bottom = (int(raw[0]), int(raw[1]), int(raw[2]), int(raw[3]))
+    except (TypeError, ValueError):
+        return None
+    if right <= left or bottom <= top:
+        return None
+    return TypingFocus(
+        point=((left + right) // 2, (top + bottom) // 2),
+        rect=(left, top, right, bottom),
+    )
 
 
 def _missed_typing_from_uia_delta(
@@ -4698,6 +4721,9 @@ class RecordingSession:
                 "signals_before": (
                     dict(self._last_settle_signals) if self._last_settle_signals else None
                 ),
+                # Missed-hook recovery runs on the following click, after live
+                # UIA focus has already moved to that click target.
+                "recovered_missed_text": bool(before_pending_left_click),
             }
             # Remember which prior event this burst seals so the worker can
             # re-patch focused/caret after a live type-start refresh.
@@ -6674,6 +6700,10 @@ class RecordingSession:
         """
         live_ready = self._sample_typing_ready_signals(focus_xy)
         before = meta.get("signals_before")
+        if meta.get("recovered_missed_text"):
+            # Keep the field whose UIA value grew. Live focus now belongs to the
+            # click that triggered recovery (取消 / 修改), not the typed field.
+            return
         if not live_ready:
             # No live read: the settle cache usually still names the previous
             # field (or the desktop), so it must not become ``ready.focused``.
@@ -6729,6 +6759,10 @@ class RecordingSession:
                 last_click_xy=job.last_click_xy,
                 mouse_xy=job.mouse_xy,
             )
+            if meta.get("recovered_missed_text"):
+                settle_focus = _typing_focus_from_settle_caret(meta.get("signals_before"))
+                if settle_focus is not None:
+                    typing_focus = settle_focus
             focus_xy = typing_focus.point
             index = int(meta["index"])
             if meta.get("capture_closed"):

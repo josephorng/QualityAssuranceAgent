@@ -28,7 +28,16 @@ set /p LAST_VERSION=<VERSION
 set "LAST_VERSION=!LAST_VERSION: =!"
 if "!LAST_VERSION!"=="" set "LAST_VERSION=1.0.0.0"
 for /f "usebackq delims=" %%I in (`powershell -NoProfile -Command "$v='!LAST_VERSION!'.Trim(); $p=$v.Split('.'); if($p.Length -lt 4){ $p=@('1','0','0','0') }; $p[3]=[string]([int]$p[3]+1); $p -join '.'"`) do set "APP_VERSION=%%I"
+set "LATEST_EXE_VERSION="
+if exist "%OUTPUT_DIR%\%APPNAME%.exe" (
+    for /f "usebackq delims=" %%I in (`powershell -NoProfile -Command "$p = (Resolve-Path -LiteralPath '%OUTPUT_DIR%\%APPNAME%.exe').Path; $v = [Diagnostics.FileVersionInfo]::GetVersionInfo($p).FileVersion; if ([string]::IsNullOrWhiteSpace($v)) { '' } else { $v.Trim() }"`) do set "LATEST_EXE_VERSION=%%I"
+)
 echo Last released version: !LAST_VERSION!
+if "!LATEST_EXE_VERSION!"=="" (
+    echo Latest build exe version: ^(none^)
+) else (
+    echo Latest build exe version: !LATEST_EXE_VERSION!
+)
 echo Building as version: !APP_VERSION!
 
 if not exist %OUTPUT_DIR% mkdir %OUTPUT_DIR%
@@ -73,7 +82,9 @@ timeout /t 1 /nobreak <nul >nul 2>&1
 :: Archive previous exe as old version instead of deleting it.
 if exist %OUTPUT_DIR%\%APPNAME%.exe (
     for /f %%I in ('powershell -NoProfile -Command "(Get-Date).ToString('yyyyMMdd_HHmmss')"') do set "EXE_BACKUP_STAMP=%%I"
-    set "EXE_BACKUP=%OUTPUT_DIR%\%APPNAME%_v!LAST_VERSION!_!EXE_BACKUP_STAMP!.exe"
+    set "EXE_BACKUP_VERSION=!LAST_VERSION!"
+    if not "!LATEST_EXE_VERSION!"=="" set "EXE_BACKUP_VERSION=!LATEST_EXE_VERSION!"
+    set "EXE_BACKUP=%OUTPUT_DIR%\%APPNAME%_v!EXE_BACKUP_VERSION!_!EXE_BACKUP_STAMP!.exe"
     echo Keeping previous build as !EXE_BACKUP!
     move /Y "%OUTPUT_DIR%\%APPNAME%.exe" "!EXE_BACKUP!" >nul
 )
@@ -146,20 +157,26 @@ echo Elapsed: !BUILD_ELAPSED_FMT!  (appended to %BUILD_LOG%)
 
 :: --- CHECK RESULT ---
 if !BUILD_EXIT! EQU 0 (
+    set "BUILT_EXE_VERSION="
+    if exist "%OUTPUT_DIR%\%APPNAME%.exe" (
+        for /f "usebackq delims=" %%I in (`powershell -NoProfile -Command "$p = (Resolve-Path -LiteralPath '%OUTPUT_DIR%\%APPNAME%.exe').Path; $v = [Diagnostics.FileVersionInfo]::GetVersionInfo($p).FileVersion; if ([string]::IsNullOrWhiteSpace($v)) { '' } else { $v.Trim() }"`) do set "BUILT_EXE_VERSION=%%I"
+    )
+    if "!BUILT_EXE_VERSION!"=="" set "BUILT_EXE_VERSION=!APP_VERSION!"
     echo.
     echo ========================================
     echo Build Successful!
     echo Your executable is in: %OUTPUT_DIR%\%APPNAME%.exe
+    echo Latest build exe version: !BUILT_EXE_VERSION!
     echo Writing version log for !APP_VERSION!...
     python scripts/release_version_log.py --version !APP_VERSION!
     if errorlevel 1 (
         echo Warning: release_version_log.py failed; VERSION was not advanced.
-        set "NOTIFY_MSG=Build succeeded but VERSION was not advanced.`nElapsed: !BUILD_ELAPSED_FMT!`nOutput: %OUTPUT_DIR%\%APPNAME%.exe"
+        set "NOTIFY_MSG=Build succeeded but VERSION was not advanced.`nLatest build exe version: !BUILT_EXE_VERSION!`nElapsed: !BUILD_ELAPSED_FMT!`nOutput: %OUTPUT_DIR%\%APPNAME%.exe"
         set "NOTIFY_ICON=Warning"
         set "NOTIFY_TITLE=%APPNAME% build - warning"
     ) else (
         echo Released version: !APP_VERSION!
-        set "NOTIFY_MSG=Build Successful!`nVersion: !APP_VERSION!`nElapsed: !BUILD_ELAPSED_FMT!`nOutput: %OUTPUT_DIR%\%APPNAME%.exe"
+        set "NOTIFY_MSG=Build Successful!`nVersion: !APP_VERSION!`nLatest build exe version: !BUILT_EXE_VERSION!`nElapsed: !BUILD_ELAPSED_FMT!`nOutput: %OUTPUT_DIR%\%APPNAME%.exe"
         set "NOTIFY_ICON=Information"
         set "NOTIFY_TITLE=%APPNAME% build - done"
     )
@@ -169,8 +186,11 @@ if !BUILD_EXIT! EQU 0 (
     echo !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
     echo Build Failed with error code !BUILD_EXIT!
     echo VERSION left at !LAST_VERSION! ^(not advanced^)
+    if not "!LATEST_EXE_VERSION!"=="" echo Latest build exe version: !LATEST_EXE_VERSION!
     echo !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-    set "NOTIFY_MSG=Build Failed with error code !BUILD_EXIT!`nVERSION left at !LAST_VERSION!`nElapsed: !BUILD_ELAPSED_FMT!"
+    set "NOTIFY_MSG=Build Failed with error code !BUILD_EXIT!`nVERSION left at !LAST_VERSION!"
+    if not "!LATEST_EXE_VERSION!"=="" set "NOTIFY_MSG=!NOTIFY_MSG!`nLatest build exe version: !LATEST_EXE_VERSION!"
+    set "NOTIFY_MSG=!NOTIFY_MSG!`nElapsed: !BUILD_ELAPSED_FMT!"
     set "NOTIFY_ICON=Error"
     set "NOTIFY_TITLE=%APPNAME% build - failed"
 )

@@ -9,8 +9,8 @@ SET ENTRYSCRIPT=main.py
 SET APPNAME=ComputerAgent
 SET OUTPUT_DIR=dist
 
-echo Stopping any running %APPNAME%.exe...
-taskkill /F /IM %APPNAME%.exe >nul 2>&1
+echo Stopping any running %APPNAME% processes...
+powershell -NoProfile -Command "Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq '%APPNAME%' -or $_.ProcessName -like '%APPNAME%_v*' } | Stop-Process -Force -ErrorAction SilentlyContinue"
 timeout /t 1 /nobreak <nul >nul 2>&1
 
 :: %OUTPUT_DIR% holds both packaged output and %ENTRYSCRIPT:.py=.build% cache.

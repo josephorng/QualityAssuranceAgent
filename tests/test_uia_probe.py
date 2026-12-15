@@ -1703,6 +1703,26 @@ def test_canonicalize_uia_shell_status_label_strips_taskbar_tails() -> None:
     assert is_weak_efp_hub_label("下載 (已釘選)") is False
 
 
+def test_canonicalize_keeps_dash_only_placeholder_labels() -> None:
+    """Combo placeholder ``---`` is a real Name, not a shell-status tail."""
+    from src.recorder.uia_probe import is_weak_efp_hub_label
+
+    assert canonicalize_uia_shell_status_label("---") == "---"
+    assert canonicalize_uia_shell_status_label("--") == "--"
+    assert canonicalize_uia_shell_status_label("Excel -") == "Excel"
+    assert canonicalize_uia_shell_status_label("--- - 已釘選") == "---"
+    assert is_usable_uia_landmark_label("---") is True
+    assert is_weak_efp_hub_label("---") is False
+    payload = {
+        "name": "---",
+        "value": "",
+        "bbox": [291, 95, 266, 12],
+        "control_type": "list_item",
+    }
+    assert efp_payload_is_usable_labeled_leaf(payload) is True
+    assert efp_payload_opens_uia_hub(payload) is True
+
+
 def test_uia_snapshot_image_local_strips_shell_status_from_old_texts() -> None:
     from src.recorder.uia_probe import uia_snapshot_image_local
 

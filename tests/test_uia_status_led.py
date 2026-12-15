@@ -87,6 +87,15 @@ def test_led_and_press_efp_hub_gate_agree() -> None:
             },
             False,
         ),
+        (
+            {
+                "name": "---",
+                "value": "",
+                "control_type": "list_item",
+                "bbox": [291, 95, 266, 12],
+            },
+            True,
+        ),
         (None, False),
     ]
     session = RecordingSession(runs_root=None)  # type: ignore[arg-type]

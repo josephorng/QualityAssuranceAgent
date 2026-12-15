@@ -2217,6 +2217,45 @@ def test_detect_recording_mouse_targets_efp_hub_keeps_yolo_nearby(
     assert isinstance(twin, list) and [d.text for d in twin] == ["附近OCR"]
 
 
+def test_detect_recording_mouse_targets_dash_placeholder_list_item_opens_uia(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Combo placeholder Name ``---`` is a usable EFP hub, not an empty miss."""
+    bgr = np.zeros((200, 400, 3), dtype=np.uint8)
+    ocr = _detection_from_bbox(
+        (10, 60, 80, 14), YOLO_CLASS_TEXT, text="附近OCR", source="ocr"
+    )
+
+    def fake_detect(*_a, **_k):
+        return [ocr]
+
+    monkeypatch.setattr(
+        "src.recorder.vision_context._detect_mouse_targets_from_bgr",
+        fake_detect,
+    )
+    efp = {
+        "name": "---",
+        "value": "",
+        "control_type": "list_item",
+        "bbox": [291, 95, 266, 12],
+    }
+    timing: dict = {}
+    detections, timing = _detect_recording_mouse_targets(
+        bgr,
+        timing_out=timing,
+        local_x=421,
+        local_y=101,
+        element_from_point=efp,
+        efp_monitor_offset=(0, 0),
+    )
+    assert timing.get("vision_path") == "uia"
+    assert "vision_path_reason" not in timing
+    assert timing.get("recording_uia_sufficient") is True
+    assert timing.get("efp_peer_injected") is True
+    assert detections[0].text == "---"
+    assert detections[0].source == "uia_efp"
+
+
 def test_detect_recording_mouse_targets_off_track_scrollbar_release_stays_uia(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

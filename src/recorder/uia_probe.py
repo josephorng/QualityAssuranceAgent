@@ -595,6 +595,11 @@ def canonicalize_uia_shell_status_label(text: str | None) -> str:
     ``Chrome - 2 個執行中視窗``, and ``Chrome - 1 個執行中視窗 - 已釘選``.
     Explorer pinned items use ``文件 (已釘選)``. Those tails are not stable
     across sessions, so recording and replay both reduce to the app/item name.
+
+    Trailing dashes left after a suffix strip are dropped (``Excel -`` →
+    ``Excel``). A Name that is only dashes, such as the combo placeholder
+    ``---``, is kept: wiping it would make a labeled list item look empty
+    and close the UIA hub / LED green gate.
     """
     visible = str(text or "").strip()
     if not visible:
@@ -603,7 +608,9 @@ def canonicalize_uia_shell_status_label(text: str | None) -> str:
     while previous != visible:
         previous = visible
         visible = _UIA_SHELL_STATUS_SUFFIX_RE.sub("", visible).strip()
-        visible = visible.rstrip(" \t-–—－").strip()
+        stripped_dashes = visible.rstrip(" \t-–—－").strip()
+        # Dash-only placeholders must survive; rstrip would otherwise empty them.
+        visible = stripped_dashes if stripped_dashes else visible
     return visible
 
 

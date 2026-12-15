@@ -1784,6 +1784,105 @@ def test_ensure_recorded_click_window_maximized_from_dict_restored_window(
     assert calls == [(99, _SW_MAXIMIZE)]
 
 
+def test_find_matching_click_window_foreground_when_enum_misses_search() -> None:
+    """SearchHost CoreWindow can be foreground yet absent from EnumWindows."""
+    recorded = ClickWindowInfo(
+        hwnd=66030,
+        title="搜尋",
+        process_name="SearchHost.exe",
+        left=509,
+        top=142,
+        width=858,
+        height=938,
+        is_maximized=False,
+        is_flyout=True,
+        class_name="Windows.UI.Core.CoreWindow",
+    )
+    stale = _win(
+        66030,
+        "搜尋",
+        width=0,
+        height=0,
+        class_name="Windows.UI.Core.CoreWindow",
+        process_name="SearchHost.exe",
+    )
+    foreground = ClickWindowInfo(
+        hwnd=66076,
+        title="搜尋",
+        process_name="SearchHost.exe",
+        left=509,
+        top=142,
+        width=858,
+        height=938,
+        is_maximized=False,
+        is_flyout=True,
+        class_name="Windows.UI.Core.CoreWindow",
+    )
+    other = _win(
+        5,
+        "Notepad",
+        width=800,
+        height=600,
+        class_name="Notepad",
+        process_name="notepad.exe",
+    )
+    with patch(
+        "src.recorder.window_snapshot._hwnd_still_valid",
+        return_value=True,
+    ), patch(
+        "src.recorder.window_snapshot._window_info_from_hwnd",
+        return_value=stale,
+    ), patch(
+        "src.recorder.window_snapshot.snapshot_top_level_windows",
+        return_value=[other],
+    ), patch(
+        "src.recorder.window_snapshot.sample_foreground_click_window",
+        return_value=foreground,
+    ):
+        matched = find_matching_click_window(recorded)
+    assert matched is not None
+    assert matched.hwnd == 66076
+    assert matched.is_flyout is True
+    assert matched.process_name == "SearchHost.exe"
+
+
+def test_find_matching_click_window_foreground_rejects_wrong_identity() -> None:
+    recorded = ClickWindowInfo(
+        hwnd=1,
+        title="搜尋",
+        process_name="SearchHost.exe",
+        left=0,
+        top=0,
+        width=100,
+        height=100,
+        is_maximized=False,
+        is_flyout=True,
+        class_name="Windows.UI.Core.CoreWindow",
+    )
+    foreground = ClickWindowInfo(
+        hwnd=99,
+        title="Chrome",
+        process_name="chrome.exe",
+        left=0,
+        top=0,
+        width=800,
+        height=600,
+        is_maximized=False,
+        class_name="Chrome_WidgetWin_1",
+    )
+    with patch(
+        "src.recorder.window_snapshot._hwnd_still_valid",
+        return_value=False,
+    ), patch(
+        "src.recorder.window_snapshot.snapshot_top_level_windows",
+        return_value=[],
+    ), patch(
+        "src.recorder.window_snapshot.sample_foreground_click_window",
+        return_value=foreground,
+    ):
+        assert find_matching_click_window(recorded) is None
+
+
 def test_find_matching_click_window_untitled_uses_class_and_process() -> None:
     """Stale ComboLBox hwnd must not fall back to the titled owner by area alone."""
     recorded = ClickWindowInfo(

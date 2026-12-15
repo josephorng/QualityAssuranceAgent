@@ -2974,7 +2974,59 @@ def find_matching_click_window(
                 best = live
                 best_fuzzy_rank = rank
 
+    # Search/Start CoreWindows often skip EnumWindows while still being the
+    # foreground window (same identity). Accept that foreground when titled
+    # identity matches — never process-only, to avoid grabbing a sibling.
+    if best is None and not use_desktop_shell and title_key:
+        fg = sample_foreground_click_window()
+        if fg is not None and _foreground_matches_recorded_click_window(info, fg):
+            if info.is_taskbar or info.is_flyout:
+                best = ClickWindowInfo(
+                    hwnd=fg.hwnd,
+                    title=fg.title or info.title,
+                    process_name=fg.process_name or info.process_name,
+                    left=fg.left,
+                    top=fg.top,
+                    width=fg.width,
+                    height=fg.height,
+                    is_maximized=fg.is_maximized,
+                    is_taskbar=info.is_taskbar or fg.is_taskbar,
+                    is_flyout=info.is_flyout or fg.is_flyout,
+                    class_name=fg.class_name or info.class_name,
+                )
+            else:
+                best = fg
+
     return best
+
+
+def _foreground_matches_recorded_click_window(
+    recorded: ClickWindowInfo,
+    foreground: ClickWindowInfo,
+) -> bool:
+    """True when foreground shares recorded titled identity (EnumWindows gap).
+
+    Requires a non-empty recorded title. Process and class must match when the
+    recorded payload has them and the live foreground reports them.
+    """
+    title_key = _normalize_title(recorded.title)
+    if not title_key:
+        return False
+    if _normalize_title(foreground.title) != title_key:
+        return False
+    process_name = (recorded.process_name or "").lower()
+    if process_name:
+        live_proc = (foreground.process_name or "").lower()
+        if not live_proc or live_proc != process_name:
+            return False
+    class_name = (recorded.class_name or "").strip()
+    if class_name:
+        live_class = (foreground.class_name or "").strip()
+        if live_class and live_class != class_name:
+            return False
+    if int(foreground.width) <= 0 or int(foreground.height) <= 0:
+        return False
+    return True
 
 
 def _bring_hwnd_foreground_best_effort(hwnd: int) -> bool:

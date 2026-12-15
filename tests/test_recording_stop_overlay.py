@@ -323,11 +323,9 @@ def test_replay_frame_strip_geometries_four_edges() -> None:
         (4, 92, 296, 54),
     ]
     assert replay_frame_badge_origin(mon) == (112, 62)
-    assert replay_frame_badge_origin(
-        mon, slot="bottom-left", height=28
-    ) == (
-        112,
-        50 + max(_REPLAY_FRAME_BADGE_MARGIN, 100 - 28 - _REPLAY_FRAME_BADGE_MARGIN),
+    assert replay_frame_badge_origin(mon, slot="center", width=40) == (
+        100 + max(_REPLAY_FRAME_BADGE_MARGIN, (200 - 40) // 2),
+        62,
     )
 
 
@@ -522,22 +520,22 @@ def test_fill_verify_checks_does_not_stack_scroll_shells() -> None:
         root.destroy()
 
 
-def test_replay_control_slot_moves_bottom_left_when_click_hits_center() -> None:
+def test_replay_control_slot_stays_on_top_when_click_hits_center() -> None:
     mon = {"left": 0, "top": 0, "width": 1920, "height": 1080}
     width, height = 620, 196
-    assert replay_control_slot_for_point(mon, width, height, 960, 40) == "bottom-left"
+    assert replay_control_slot_for_point(mon, width, height, 960, 40) == "right"
     assert replay_control_slot_for_point(mon, width, height, 80, 40) == "center"
     assert replay_control_slot_for_point(mon, width, height, 960, 400) == "center"
 
 
-def test_replay_badge_slot_moves_bottom_left_when_click_hits_left_badge() -> None:
+def test_replay_badge_slot_moves_top_middle_when_click_hits_left_badge() -> None:
     mon = {"left": 0, "top": 0, "width": 1920, "height": 1080}
     width, height = _REPLAY_FRAME_BADGE_MIN_WIDTH, 40
-    assert replay_badge_slot_for_point(mon, width, height, 20, 20) == "bottom-left"
+    assert replay_badge_slot_for_point(mon, width, height, 20, 20) == "center"
     assert replay_badge_slot_for_point(mon, width, height, 400, 20) == "left"
 
 
-def test_replay_control_avoid_pointer_places_visible_overlay_on_the_bottom_left(
+def test_replay_control_avoid_pointer_keeps_visible_overlay_on_the_top_edge(
     monkeypatch,
 ) -> None:
     monitors = [{"left": 0, "top": 0, "width": 1920, "height": 1080}]
@@ -564,16 +562,23 @@ def test_replay_control_avoid_pointer_places_visible_overlay_on_the_bottom_left(
     overlay._height = 196
     overlay._slot = "center"
     overlay.avoid_pointer(960, 40)
-    assert overlay._slot == "bottom-left"
+    assert overlay._slot == "right"
     assert overlay._window.geometry_calls
     geom = overlay._window.geometry_calls[-1]
     assert geom.startswith("620x196+")
     _size, ox, oy = geom.split("+")
-    assert int(ox) == _OVERLAY_MARGIN
-    assert int(oy) == 1080 - 196 - _OVERLAY_MARGIN
+    assert int(ox) == 1920 - 620 - _OVERLAY_MARGIN
+    assert int(oy) == _OVERLAY_MARGIN
+
+    overlay.avoid_pointer(80, 400)
+    assert overlay._slot == "center"
+    geom = overlay._window.geometry_calls[-1]
+    _size, ox, oy = geom.split("+")
+    assert int(ox) == max(_OVERLAY_MARGIN, (1920 - 620) // 2)
+    assert int(oy) == _OVERLAY_MARGIN
 
 
-def test_replay_badge_avoid_pointer_moves_to_bottom_left() -> None:
+def test_replay_badge_avoid_pointer_moves_to_top_middle() -> None:
     class _Win:
         def __init__(self) -> None:
             self.geometry_calls: list[str] = []
@@ -605,9 +610,10 @@ def test_replay_badge_avoid_pointer_moves_to_bottom_left() -> None:
         }
     ]
     overlay.avoid_pointer(24, 24)
-    assert overlay._badges[0]["slot"] == "bottom-left"
+    assert overlay._badges[0]["slot"] == "center"
+    expected_x = max(_REPLAY_FRAME_BADGE_MARGIN, (1920 - 140) // 2)
     assert win.geometry_calls[-1].endswith(
-        f"+{_REPLAY_FRAME_BADGE_MARGIN}+{1080 - 40 - _REPLAY_FRAME_BADGE_MARGIN}"
+        f"+{expected_x}+{_REPLAY_FRAME_BADGE_MARGIN}"
     )
 
 

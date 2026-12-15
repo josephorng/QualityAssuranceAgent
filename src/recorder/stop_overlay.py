@@ -86,8 +86,8 @@ _UIA_STATUS_CURSOR_PAD_PX = 20
 _UIA_STATUS_SLOTS = ("center", "left", "right")
 # Inflate overlay rects so a click target is treated as overlapping before it is fully covered.
 _REPLAY_OVERLAY_POINTER_PAD_PX = 20
-_REPLAY_CONTROL_SLOTS = ("center", "bottom-left")
-_REPLAY_BADGE_SLOTS = ("left", "bottom-left")
+_REPLAY_CONTROL_SLOTS = ("center", "left", "right")
+_REPLAY_BADGE_SLOTS = ("left", "center")
 _REPLAY_BADGE_AVOID_REACH_PX = 8
 _REPLAY_BADGE_AVOID_HOLD_S = 2.0
 _REPLAY_BADGE_POLL_MS = 80
@@ -239,18 +239,11 @@ def replay_control_geometry(
     *,
     margin: int = _OVERLAY_MARGIN,
 ) -> tuple[int, int, int, int]:
-    """Return (width, height, x, y) for the replay control strip."""
+    """Return (width, height, x, y) for a top-edge replay control strip slot."""
     key = str(slot or "center").strip().lower()
     if key not in _REPLAY_CONTROL_SLOTS:
         key = "center"
-    if key == "bottom-left":
-        left = int(mon["left"])
-        top = int(mon["top"])
-        mon_h = int(mon["height"])
-        ox = left + margin
-        oy = top + max(margin, mon_h - int(height) - margin)
-        return width, height, ox, oy
-    return _top_edge_geometry(mon, width, height, "center", margin=margin)
+    return _top_edge_geometry(mon, width, height, key, margin=margin)
 
 
 def replay_control_slot_for_point(
@@ -263,13 +256,23 @@ def replay_control_slot_for_point(
     pad: int = _REPLAY_OVERLAY_POINTER_PAD_PX,
     margin: int = _OVERLAY_MARGIN,
 ) -> str:
-    """Keep the replay control strip on top-center unless a click would land on it."""
+    """Keep the replay control strip on the top edge, preferring top-middle.
+
+    When a click would land on the centered strip, shift along the top so the
+    overlay stays above the bottom border.
+    """
     _w, _h, ox, oy = replay_control_geometry(
         mon, width, height, "center", margin=margin
     )
     if not _rect_contains(x, y, ox, oy, width, height, pad=pad):
         return "center"
-    return "bottom-left"
+    for slot in ("right", "left"):
+        _sw, _sh, sox, soy = replay_control_geometry(
+            mon, width, height, slot, margin=margin
+        )
+        if not _rect_contains(x, y, sox, soy, width, height, pad=pad):
+            return slot
+    return "center"
 
 
 def replay_frame_badge_origin(
@@ -280,20 +283,20 @@ def replay_frame_badge_origin(
     width: int | None = None,
     height: int | None = None,
 ) -> tuple[int, int]:
-    """Screen origin for the replay badge on ``mon``."""
-    del width
+    """Top-edge screen origin for the replay badge on ``mon``."""
+    del height
     key = str(slot or "left").strip().lower()
     if key not in _REPLAY_BADGE_SLOTS:
         key = "left"
     left = int(mon["left"])
     top = int(mon["top"])
     pad = max(0, int(margin))
-    ox = left + pad
-    if key == "bottom-left":
-        badge_h = max(0, int(height or _REPLAY_FRAME_BADGE_MIN_HEIGHT))
-        oy = top + max(pad, int(mon["height"]) - badge_h - pad)
+    oy = top + pad
+    if key == "center":
+        badge_w = max(0, int(width or _REPLAY_FRAME_BADGE_MIN_WIDTH))
+        ox = left + max(pad, (int(mon["width"]) - badge_w) // 2)
     else:
-        oy = top + pad
+        ox = left + pad
     return ox, oy
 
 
@@ -311,7 +314,7 @@ def replay_badge_slot_for_point(
     ox, oy = replay_frame_badge_origin(mon, margin=margin, slot="left")
     if not _rect_contains(x, y, ox, oy, width, height, pad=pad):
         return "left"
-    return "bottom-left"
+    return "center"
 
 
 def _uia_status_slot_for_cursor(
@@ -1853,7 +1856,7 @@ class ReplayMonitorFrameOverlay:
             pass
 
     def avoid_pointer(self, x: int, y: int) -> None:
-        """Move badges to the bottom-left when a click would land on the default corner."""
+        """Move badges to the top-middle when a click would land on the default corner."""
         if self._destroyed:
             return
         self._avoid_point = (int(x), int(y))
@@ -2395,7 +2398,7 @@ class ReplayControlOverlay(_EdgeRevealOverlay):
             pass
 
     def avoid_pointer(self, x: int, y: int) -> None:
-        """Shift to the bottom-left when a click would land on the centered strip."""
+        """Keep the strip on the top edge and off the click point."""
         if self._destroyed:
             return
         win = self._window

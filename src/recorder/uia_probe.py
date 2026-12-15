@@ -5845,18 +5845,28 @@ def _build_ancestor_scope_condition(
             _com_release(ptr)
 
 
-def _resolve_ancestor_scope_element(
+def _parent_signature_is_specific(signature: dict[str, str]) -> bool:
+    """True when Name or AutomationId can identify one ancestor among siblings."""
+    return bool(
+        str(signature.get("name") or "").strip()
+        or str(signature.get("automation_id") or "").strip()
+    )
+
+
+def _find_first_matching_ancestor_scope(
     automation: ctypes.c_void_p,
     window_root: ctypes.c_void_p,
-    parents: list[dict[str, str]],
-) -> tuple[ctypes.c_void_p, bool]:
-    """Return ``(scope_element, owned)`` — deepest usable ancestor, else window.
-
-    ``owned`` is True when the caller must ``_com_release`` the scope (a found
-    ancestor). Window root is never owned by this helper.
-    """
-    chain = _normalize_parents_chain(parents)
+    chain: list[dict[str, str]],
+    *,
+    specific_only: bool,
+) -> ctypes.c_void_p | None:
+    """FindFirst the first chain node in the requested specificity class."""
     for sig in chain:
+        is_specific = _parent_signature_is_specific(sig)
+        if specific_only and not is_specific:
+            continue
+        if not specific_only and is_specific:
+            continue
         # Prefer named ancestors; AutomationId+type also scopes (e.g. tree_Control).
         if not parent_signature_usable(sig) and not str(
             sig.get("automation_id") or ""
@@ -5870,8 +5880,62 @@ def _resolve_ancestor_scope_element(
         finally:
             _com_release(cond)
         if found is not None:
-            return found, True
+            return found
+    return None
+
+
+def _resolve_ancestor_scope_element(
+    automation: ctypes.c_void_p,
+    window_root: ctypes.c_void_p,
+    parents: list[dict[str, str]],
+) -> tuple[ctypes.c_void_p, bool]:
+    """Return ``(scope_element, owned)`` — nearest specific ancestor, else window.
+
+    Named / AutomationId ancestors run first so a nameless inner ComboBox cannot
+    FindFirst a sibling field (保管人 vs 放置部門). Type-only scopes stay available
+    only when the recorded chain has no specific ancestor. ``owned`` is True
+    when the caller must ``_com_release`` the scope. Window root is never owned.
+    """
+    chain = _normalize_parents_chain(parents)
+    found = _find_first_matching_ancestor_scope(
+        automation, window_root, chain, specific_only=True
+    )
+    if found is not None:
+        return found, True
+    # A recorded field identity was not found live. Falling back to the first
+    # type-only ComboBox would scope the wrong sibling, so search the window
+    # and let the parent-chain gate keep the unique leaf.
+    if any(_parent_signature_is_specific(sig) for sig in chain):
+        return window_root, False
+    found = _find_first_matching_ancestor_scope(
+        automation, window_root, chain, specific_only=False
+    )
+    if found is not None:
+        return found, True
     return window_root, False
+
+
+def _efp_path_hits_matching(
+    hits: list[tuple[RectXywh, str, str, str, list[dict[str, str]]]],
+    *,
+    target: str,
+    target_value: str,
+    parents: list[dict[str, str]],
+) -> list[tuple[RectXywh, str, str, str]]:
+    """Keep Name/Value hits whose live ancestor chain agrees with ``parents``."""
+    matched: list[tuple[RectXywh, str, str, str]] = []
+    for bbox, live_name, live_value, live_ct, live_parents in hits:
+        if not uia_shell_status_names_agree(live_name, target):
+            continue
+        if target_value and str(live_value or "").strip():
+            if not uia_value_matches(target_value, live_value) and not (
+                uia_shell_status_names_agree(live_value, target_value)
+            ):
+                continue
+        if not parents_chains_agree(parents, live_parents):
+            continue
+        matched.append((bbox, live_name, live_value, live_ct))
+    return matched
 
 
 def _collect_name_hits_under_root(
@@ -6197,18 +6261,12 @@ def _find_uia_leaf_by_efp_path_impl(
                 window_xywh=window_xywh,
             )
         target_value = str(value or "").strip()
-        matched: list[tuple[RectXywh, str, str, str]] = []
-        for bbox, live_name, live_value, live_ct, live_parents in hits:
-            if not uia_shell_status_names_agree(live_name, target):
-                continue
-            if target_value and str(live_value or "").strip():
-                if not uia_value_matches(target_value, live_value) and not (
-                    uia_shell_status_names_agree(live_value, target_value)
-                ):
-                    continue
-            if not parents_chains_agree(parents, live_parents):
-                continue
-            matched.append((bbox, live_name, live_value, live_ct))
+        matched = _efp_path_hits_matching(
+            hits,
+            target=target,
+            target_value=target_value,
+            parents=parents,
+        )
         if (
             len(matched) == 0
             and scope_owned
@@ -6305,6 +6363,48 @@ def _find_uia_leaf_by_efp_path_impl(
                             matched.append((bbox, live_name, live_value, live_ct))
                     finally:
                         _com_release(virt_item)
+        if len(matched) != 1 and scope_owned and window_root is not None:
+            # Scoped FindAll landed on a sibling field, or the named ancestor
+            # search missed. Re-run under the window and keep the unique leaf
+            # whose parent chain still agrees (保管人 Open vs 放置部門 Open).
+            retry_hits = _collect_name_hits_under_root(
+                window_root,
+                automation,
+                target,
+                control_type_id,
+                window_xywh=window_xywh,
+            )
+            if (
+                not retry_hits
+                and control_type_id is not None
+                and int(control_type_id) > 0
+            ):
+                retry_hits = [
+                    hit
+                    for hit in _collect_typed_hits_under_root(
+                        window_root,
+                        automation,
+                        int(control_type_id),
+                        window_xywh=window_xywh,
+                    )
+                    if uia_shell_status_names_agree(hit[1], target)
+                ]
+            if not retry_hits:
+                retry_hits = _collect_name_hits_via_raw_walker(
+                    window_root,
+                    automation,
+                    target,
+                    control_type_id,
+                    window_xywh=window_xywh,
+                )
+            retry_matched = _efp_path_hits_matching(
+                retry_hits,
+                target=target,
+                target_value=target_value,
+                parents=parents,
+            )
+            if len(retry_matched) == 1:
+                matched = retry_matched
         if len(matched) != 1:
             return None
         return matched[0]

@@ -53,6 +53,7 @@ from src.recorder.uia_probe import (
     _bring_uia_named_element_into_view_impl,
     _unique_data_item_hit_by_value,
     _find_uia_leaf_by_efp_path_impl,
+    _resolve_ancestor_scope_element,
     uia_value_matches,
     find_uia_data_item_by_name,
     find_uia_elements_by_name,
@@ -256,6 +257,153 @@ def test_uia_value_matches_plain_text_stays_strict() -> None:
     assert uia_value_matches("Red-Hat10", "") is False
     assert uia_value_matches("https://example.com/a", "") is False
     assert uia_value_matches("https://example.com/a", "Red-Hat10") is False
+
+
+_OPEN_CUSTODIAN_PARENTS = [
+    {"control_type": "combo_box"},
+    {
+        "control_type": "combo_box",
+        "name": "保管人|ComboBox|txt_PC_Custodian",
+        "automation_id": "txt_PC_Custodian",
+    },
+    {"control_type": "pane", "automation_id": "EditPanel"},
+]
+_OPEN_OU_PARENTS = [
+    {"name": None, "control_type": "combo_box", "automation_id": None},
+    {
+        "name": "放置部門|ComboBox|txt_PC_OU",
+        "control_type": "combo_box",
+        "automation_id": "txt_PC_OU",
+    },
+    {"name": None, "control_type": "pane", "automation_id": "EditPanel"},
+]
+
+
+def test_resolve_ancestor_scope_prefers_named_combo_over_inner_wrapper(
+    monkeypatch,
+) -> None:
+    """Nameless inner ComboBox must not FindFirst the first sibling field."""
+    import src.recorder.uia_probe as uia_mod
+
+    window_root = object()
+    named_combo = object()
+    seen: list[str] = []
+
+    def fake_build(_automation, signature):
+        name = str(signature.get("name") or "").strip()
+        if name:
+            return f"name:{name}"
+        type_token = str(signature.get("control_type") or "").strip()
+        return f"type:{type_token}" if type_token else None
+
+    def fake_find_first(_root, cond):
+        seen.append(str(cond))
+        if str(cond).startswith("name:保管人"):
+            return named_combo
+        if str(cond) == "type:combo_box":
+            raise AssertionError("type-only ComboBox FindFirst must not run")
+        return None
+
+    monkeypatch.setattr(uia_mod, "_build_ancestor_scope_condition", fake_build)
+    monkeypatch.setattr(uia_mod, "_find_first_under", fake_find_first)
+    monkeypatch.setattr(uia_mod, "_com_release", lambda _x: None)
+
+    found, owned = _resolve_ancestor_scope_element(
+        object(), window_root, _OPEN_CUSTODIAN_PARENTS
+    )
+    assert found is named_combo
+    assert owned is True
+    assert seen == ["name:保管人|ComboBox|txt_PC_Custodian"]
+
+
+def test_resolve_ancestor_scope_skips_type_only_when_named_combo_missing(
+    monkeypatch,
+) -> None:
+    """Missing named ComboBox falls back to the window, not the first sibling."""
+    import src.recorder.uia_probe as uia_mod
+
+    window_root = object()
+
+    def fake_build(_automation, signature):
+        name = str(signature.get("name") or "").strip()
+        if name:
+            return f"name:{name}"
+        type_token = str(signature.get("control_type") or "").strip()
+        return f"type:{type_token}" if type_token else None
+
+    def fake_find_first(_root, cond):
+        if str(cond) == "type:combo_box":
+            raise AssertionError("type-only ComboBox FindFirst must not run")
+        return None
+
+    monkeypatch.setattr(uia_mod, "_build_ancestor_scope_condition", fake_build)
+    monkeypatch.setattr(uia_mod, "_find_first_under", fake_find_first)
+    monkeypatch.setattr(uia_mod, "_com_release", lambda _x: None)
+
+    found, owned = _resolve_ancestor_scope_element(
+        object(), window_root, _OPEN_CUSTODIAN_PARENTS
+    )
+    assert found is window_root
+    assert owned is False
+
+
+def test_efp_path_impl_retries_window_for_sibling_combo_open(monkeypatch) -> None:
+    """Wrong ComboBox scope still unique-hits 保管人 Open via parent chain."""
+    import src.recorder.uia_probe as uia_mod
+
+    window_root = object()
+    wrong_scope = object()
+    monkeypatch.setattr(uia_mod, "_coinitialize_uia", lambda: (object(), False))
+    monkeypatch.setattr(uia_mod, "_create_uia_automation", lambda: window_root)
+    monkeypatch.setattr(uia_mod, "_element_from_handle", lambda _a, _h: window_root)
+    monkeypatch.setattr(
+        uia_mod,
+        "_resolve_ancestor_scope_element",
+        lambda _a, _root, _parents: (wrong_scope, True),
+    )
+    monkeypatch.setattr(uia_mod, "_element_bounding_xyxy", lambda _e: None)
+    monkeypatch.setattr(uia_mod, "_com_release", lambda _x: None)
+
+    ou_open = (
+        (1529, 171, 17, 17),
+        "Open",
+        "",
+        "split_button",
+        _OPEN_OU_PARENTS,
+    )
+    custodian_open = (
+        (1545, 204, 17, 17),
+        "Open",
+        "",
+        "split_button",
+        [
+            {"name": None, "control_type": "combo_box", "automation_id": None},
+            {
+                "name": "保管人|ComboBox|txt_PC_Custodian",
+                "control_type": "combo_box",
+                "automation_id": "txt_PC_Custodian",
+            },
+            {"name": None, "control_type": "pane", "automation_id": "EditPanel"},
+        ],
+    )
+
+    def fake_name_hits(root, *_a, **_k):
+        if root is wrong_scope:
+            return [ou_open]
+        if root is window_root:
+            return [ou_open, custodian_open]
+        return []
+
+    monkeypatch.setattr(uia_mod, "_collect_name_hits_under_root", fake_name_hits)
+
+    hit = _find_uia_leaf_by_efp_path_impl(
+        42,
+        "Open",
+        "",
+        control_type_id=_UIA_SPLITBUTTON_CONTROL_TYPE_ID,
+        parents=_OPEN_CUSTODIAN_PARENTS,
+    )
+    assert hit == ((1545, 204, 17, 17), "Open", "", "split_button")
 
 
 def test_efp_path_impl_accepts_url_value_with_new_session_params(

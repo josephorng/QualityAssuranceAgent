@@ -2035,23 +2035,35 @@ class MainHub(ctk.CTk):
                     command=lambda root=run_root: self._open_report_html(root / "session_steps.html"),
                 )
                 report_btn.pack(side="left", padx=(6, 0))
+            action_icon_font = ctk.CTkFont(family="Segoe MDL2 Assets", size=14)
             start_btn = ctk.CTkButton(
                 row,
-                text="開始執行",
-                width=88,
+                text="\ue768",
+                width=36,
+                font=action_icon_font,
                 command=lambda idx=i: self._queue_start_from(idx),
                 state=item_state,
             )
             start_btn.pack(side="left", padx=(6, 0))
             edit_btn = ctk.CTkButton(
                 row,
-                text="編輯",
-                width=56,
+                text="\ue70f",
+                width=36,
+                font=action_icon_font,
                 command=lambda idx=i: self._queue_edit_file(idx),
                 state=item_state,
             )
             edit_btn.pack(side="left", padx=(6, 0))
-            self._queue_item_controls.extend([start_btn, edit_btn])
+            copy_btn = ctk.CTkButton(
+                row,
+                text="\ue8c8",
+                width=36,
+                font=action_icon_font,
+                command=lambda idx=i: self._queue_duplicate_at(idx),
+                state=item_state,
+            )
+            copy_btn.pack(side="left", padx=(6, 0))
+            self._queue_item_controls.extend([start_btn, edit_btn, copy_btn])
 
     @staticmethod
     def _queue_status_icon(status: str | None) -> tuple[str, tuple[str, str]]:
@@ -2230,6 +2242,25 @@ class MainHub(ctk.CTk):
         self._queue_run_root_by_index = {}
         self._refresh_queue_list()
         self._persist_hub_ui_state()
+
+    def _queue_duplicate_at(self, index: int) -> None:
+        """Insert another copy of the queue item right after the original."""
+        if self._queue_controls_busy():
+            return
+        if index < 0 or index >= len(self._queue_paths):
+            return
+        self._sync_queue_enabled_length()
+        path = self._queue_paths[index]
+        enabled = self._queue_is_enabled(index)
+        insert_at = index + 1
+        self._queue_paths.insert(insert_at, path)
+        self._queue_enabled.insert(insert_at, enabled)
+        self._queue_selected = insert_at
+        self._queue_status_by_index = {}
+        self._queue_run_root_by_index = {}
+        self._refresh_queue_list()
+        self._persist_hub_ui_state()
+        self._status.configure(text=f"已複製 {script_display_name(path)}")
 
     def _queue_remove_at(self, index: int) -> None:
         if index < 0 or index >= len(self._queue_paths):

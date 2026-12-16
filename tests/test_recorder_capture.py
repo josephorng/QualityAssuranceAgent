@@ -4679,6 +4679,92 @@ def test_left_hold_records_hold_event(tmp_path) -> None:
     assert raw["duration_seconds"] >= _HOLD_THRESHOLD_S
 
 
+def test_left_hold_with_small_move_keeps_release_point(tmp_path) -> None:
+    """A move under the drag threshold stays a hold but keeps where it ended."""
+    session = RecordingSession(runs_root=tmp_path)
+
+    with _default_capture_window_patches(), patch(
+        "src.recorder.capture._capture_screenshot_at_point",
+        side_effect=_mock_screenshot,
+    ):
+        run_dir = session.start()
+        try:
+            from pynput.mouse import Button
+
+            session._on_mouse_click(120, 240, Button.left, True)
+            session._on_mouse_move(120, 235)
+            time.sleep(_HOLD_THRESHOLD_S + 0.05)
+            session._on_mouse_click(120, 235, Button.left, False)
+        finally:
+            session.stop()
+
+    assert session.event_count() == 1
+    raw = json.loads((run_dir / "events" / "event_001.json").read_text(encoding="utf-8"))
+    assert raw["kind"] == "hold"
+    assert raw["cursor_xy"] == [120, 240]
+    assert raw["end_xy"] == [120, 235]
+
+
+def test_stationary_left_hold_has_no_release_point(tmp_path) -> None:
+    session = RecordingSession(runs_root=tmp_path)
+
+    with _default_capture_window_patches(), patch(
+        "src.recorder.capture._capture_screenshot_at_point",
+        side_effect=_mock_screenshot,
+    ):
+        run_dir = session.start()
+        try:
+            from pynput.mouse import Button
+
+            session._on_mouse_click(120, 240, Button.left, True)
+            time.sleep(_HOLD_THRESHOLD_S + 0.05)
+            session._on_mouse_click(120, 240, Button.left, False)
+        finally:
+            session.stop()
+
+    raw = json.loads((run_dir / "events" / "event_001.json").read_text(encoding="utf-8"))
+    assert raw["kind"] == "hold"
+    assert raw.get("end_xy") is None
+
+
+def test_reread_prefers_observation_matching_before_source(monkeypatch) -> None:
+    """The after value must use the same metric as the before value."""
+    import time as _time
+    from datetime import datetime, timezone
+
+    from src.recorder import verify_signals
+    from src.recorder.capture import _reread_event_scroll
+    from src.recorder.models import RecordedEvent
+
+    verify_signals._scroll_obs.clear()
+    press = _time.time() - 5.0
+    event = RecordedEvent(
+        index=2,
+        timestamp_utc=datetime.fromtimestamp(press, timezone.utc).isoformat(),
+        kind="hold",
+        cursor_xy=(220, 179),
+        end_xy=(220, 172),
+        element_from_point={
+            "control_type": "thumb",
+            "parents": [{"control_type": "scrollbar", "name": "垂直"}],
+        },
+        window_snapshot_debug={
+            "signals_before": {"scroll": {"vertical": 5.0}, "scroll_source": "range_value"}
+        },
+    )
+    # Older read with the before source, then a newer read with another one.
+    verify_signals._scroll_obs.append(
+        (press + 1.0, (220, 172), {"vertical": 0.0}, "range_value", None)
+    )
+    verify_signals._scroll_obs.append(
+        (press + 2.0, (220, 175), {"vertical": 0.0}, "scroll_pattern", None)
+    )
+    monkeypatch.setattr("src.recorder.capture.read_scroll_sample", lambda **_k: {})
+    sample, _point = _reread_event_scroll(event, allow_uia=False)
+    assert sample["scroll_source"] == "range_value"
+    verify_signals._scroll_obs.clear()
+
+
 def test_type_during_left_press_keeps_gesture_index_before_text(tmp_path) -> None:
     """Index reserved at mouse-down so typing during the press sorts after it."""
     session = RecordingSession(runs_root=tmp_path)

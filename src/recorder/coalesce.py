@@ -516,6 +516,11 @@ def _drag_start_end_too_close(event: RecordedEvent) -> bool:
     """True when a drag's release is within the negligible-distance threshold of press."""
     if event.kind != "drag":
         return False
+    # A scrollbar thumb drag promoted from a hold is short by nature; the scroll
+    # value change is what makes it a drag.
+    debug = event.window_snapshot_debug
+    if isinstance(debug, dict) and debug.get("scroll_drag_promoted"):
+        return False
     if event.cursor_xy is None or event.end_xy is None:
         return False
     sx, sy = event.cursor_xy

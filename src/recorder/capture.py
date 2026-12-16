@@ -1272,11 +1272,11 @@ def _event_targets_scrollbar(event: Any) -> bool:
 
 
 def _needs_scroll_reread(event: Any) -> bool:
-    """Drag/wheel, or a click whose press hit the bar (track jump)."""
+    """Drag/wheel, or a click/hold whose press hit the bar (track jump, short thumb drag)."""
     kind = getattr(event, "kind", None)
     if kind in SCROLL_POSITION_KINDS:
         return True
-    return kind in CLICK_KINDS and _event_targets_scrollbar(event)
+    return (kind in CLICK_KINDS or kind == "hold") and _event_targets_scrollbar(event)
 
 
 def _scroll_reread_points(event: Any) -> list[tuple[int, int]]:
@@ -1350,6 +1350,21 @@ def _efp_known_scroll_axes(event: Any) -> set[str]:
 _SCROLL_REREAD_MAX_UIA_POINTS = 2
 
 
+def _event_before_scroll_source(event: Any) -> str | None:
+    """``scroll_source`` of this gesture's before sample, when it carries scroll."""
+    candidates: list[Any] = [getattr(event, "signals_before", None)]
+    debug = getattr(event, "window_snapshot_debug", None)
+    if isinstance(debug, dict):
+        candidates.append(debug.get("signals_before"))
+    for signals in candidates:
+        if not isinstance(signals, dict) or "scroll" not in signals:
+            continue
+        source = signals.get("scroll_source")
+        if isinstance(source, str) and source.strip():
+            return source.strip()
+    return None
+
+
 def _reread_event_scroll(
     event: Any,
     *,
@@ -1377,11 +1392,14 @@ def _reread_event_scroll(
         not_after = next_press if not_after is None else min(not_after, next_press)
     if not_after is not None:
         allow_uia = False
+    before_source = _event_before_scroll_source(event)
     observed = latest_scroll_observation(
         points,
         not_before=_event_press_epoch(event),
         not_after=not_after,
         axes=_efp_known_scroll_axes(event) or None,
+        # Same metric as the before value, so the pair is comparable.
+        prefer_source=before_source if isinstance(before_source, str) else None,
     )
     if observed is None and not_after is not None:
         next_efp = getattr(next_event, "element_from_point", None)
@@ -2045,7 +2063,9 @@ class RecordingSession:
                     time.monotonic() - pending_down_at if pending_down_at is not None else 0.0
                 )
                 if hold_duration >= _HOLD_THRESHOLD_S:
-                    self._flush_pending_hold(sx, sy, button, hold_duration)
+                    self._flush_pending_hold(
+                        sx, sy, button, hold_duration, release_xy=(ex, ey)
+                    )
                 else:
                     self._flush_pending_click(sx, sy, button)
         elif pending_coords is not None:
@@ -3318,7 +3338,7 @@ class RecordingSession:
             if (
                 _needs_scroll_reread(event)
                 and after_axes
-                and prev_kind in {"drag", "click"}
+                and prev_kind in {"drag", "click", "hold"}
                 and not any(axis in before_axes for axis in after_axes)
             ):
                 chained = {
@@ -5242,7 +5262,16 @@ class RecordingSession:
         y: int,
         button: str,
         duration_seconds: float,
+        release_xy: tuple[int, int] | None = None,
     ) -> None:
+        # Keep the release point when the pointer moved a little during the
+        # hold: a short scrollbar-thumb drag stays under the drag threshold, and
+        # analysis promotes it to a drag only when the scroll value changed.
+        end_xy: tuple[int, int] | None = None
+        if release_xy is not None:
+            rx, ry = int(release_xy[0]), int(release_xy[1])
+            if (rx, ry) != (int(x), int(y)):
+                end_xy = (rx, ry)
         with self._lock:
             run_dir = self._run_dir
             if run_dir is None:
@@ -5290,6 +5319,7 @@ class RecordingSession:
                 action="emit_left_gesture",
                 kind="hold",
                 cursor_xy=(x, y),
+                end_xy=end_xy,
                 event_index=hold_index,
                 timestamp_utc=timestamp_utc,
                 button=button,
@@ -7617,7 +7647,9 @@ class RecordingSession:
             return
         hold_duration = time.monotonic() - down_at if down_at is not None else 0.0
         if hold_duration >= _HOLD_THRESHOLD_S:
-            self._flush_pending_hold(sx, sy, button, hold_duration)
+            self._flush_pending_hold(
+                sx, sy, button, hold_duration, release_xy=(ix, iy)
+            )
             return
         if down_at is None:
             self._flush_pending_click(sx, sy, button)

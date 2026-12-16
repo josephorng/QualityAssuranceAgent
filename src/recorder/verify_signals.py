@@ -175,26 +175,37 @@ def latest_scroll_observation(
     not_after: float | None = None,
     axes: set[str] | None = None,
     radius_px: int = SCROLL_OBS_RADIUS_PX,
+    prefer_source: str | None = None,
 ) -> tuple[dict[str, float], str | None, tuple[int, int], dict[str, Any] | None] | None:
     """Newest completed scroll read near any of ``points``.
 
     ``not_before`` / ``not_after`` bound the read time (epoch seconds).
     ``axes`` keeps only reads that share an axis.
+    ``prefer_source`` first looks for a read taken with that ``scroll_source``
+    (so an after value is comparable with the before value), then falls back to
+    the newest read of any source.
     Returns ``(axes, source, read_xy, scrollbar_target)``.
     """
     if not points:
         return None
     with _scroll_obs_lock:
         entries = list(_scroll_obs)
-    for stamp, xy, got, source, target in reversed(entries):
-        if not_after is not None and stamp > not_after:
-            continue
-        if not_before is not None and stamp < not_before:
-            break
-        if axes and not (axes & set(got)):
-            continue
-        if any(_scroll_obs_near(xy, p, got, radius_px) for p in points):
-            return dict(got), source, xy, (dict(target) if target else None)
+    wanted_source = (
+        prefer_source.strip() if isinstance(prefer_source, str) and prefer_source.strip() else None
+    )
+    passes: list[str | None] = [wanted_source, None] if wanted_source else [None]
+    for source_filter in passes:
+        for stamp, xy, got, source, target in reversed(entries):
+            if not_after is not None and stamp > not_after:
+                continue
+            if not_before is not None and stamp < not_before:
+                break
+            if axes and not (axes & set(got)):
+                continue
+            if source_filter is not None and source != source_filter:
+                continue
+            if any(_scroll_obs_near(xy, p, got, radius_px) for p in points):
+                return dict(got), source, xy, (dict(target) if target else None)
     return None
 
 

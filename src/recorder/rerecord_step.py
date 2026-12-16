@@ -410,6 +410,7 @@ def _coalesce_temp_events(temp_dir: Path, log_info: Callable[[str], None] | None
         retarget_ime_candidate_end_screenshots,
     )
     from src.recorder.orchestrator import _load_events, _persist_coalesced_events
+    from src.recorder.scrollbar_drag import promote_scrollbar_holds_to_drags
 
     def _log(text: str) -> None:
         if log_info is not None:
@@ -421,8 +422,11 @@ def _coalesce_temp_events(temp_dir: Path, log_info: Callable[[str], None] | None
                 coalesce_consecutive_text_inputs(
                     coalesce_text_inputs_bridged_by_edit_keys(
                         reclassify_flyout_pick_drags_as_clicks(
-                            reclassify_negligible_drags_as_clicks(
-                                _load_events(temp_dir)
+                            promote_scrollbar_holds_to_drags(
+                                reclassify_negligible_drags_as_clicks(
+                                    _load_events(temp_dir)
+                                ),
+                                temp_dir,
                             )
                         )
                     )

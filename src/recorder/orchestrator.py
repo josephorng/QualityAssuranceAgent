@@ -37,6 +37,7 @@ from src.recorder.coalesce import (
     retarget_ime_candidate_end_screenshots,
     text_contains_cjk,
 )
+from src.recorder.scrollbar_drag import promote_scrollbar_holds_to_drags
 from src.recorder.text_choose import (
     apply_text_choice_hard_rules,
     choose_text_input_with_llm,
@@ -1379,8 +1380,11 @@ async def analyze_recording_session(
                         coalesce_consecutive_text_inputs(
                             coalesce_text_inputs_bridged_by_edit_keys(
                                 reclassify_flyout_pick_drags_as_clicks(
-                                    reclassify_negligible_drags_as_clicks(
-                                        _load_events(run_dir)
+                                    promote_scrollbar_holds_to_drags(
+                                        reclassify_negligible_drags_as_clicks(
+                                            _load_events(run_dir)
+                                        ),
+                                        run_dir,
                                     )
                                 )
                             )

@@ -203,6 +203,50 @@ def _mouse_vision_plan(
     return _MouseVisionPlan(ocr_class_ids=ocr_ids, refine_with_uia=True)
 
 
+# Control types whose UIA box replaces / refines YOLO ``input`` / ``scrollbar`` boxes.
+_LIVE_UIA_SCAN_CONTROL_TYPES: frozenset[str] = frozenset(
+    {"input", "combo_box", "scrollbar", "edit", "document", "spinner", "slider"}
+)
+
+
+def _live_uia_scan_needed(
+    instruction: str,
+    nearby_objects: list[str] | None,
+    control_type_token: str | None,
+    *,
+    track_percent: Any | None = None,
+) -> tuple[bool, str]:
+    """Whether the live UIA input/scrollbar FindAll can change this move's result.
+
+    The scan (``list_uia_input_and_scrollbar_boxes_image_local``) only prefer-replaces
+    YOLO ``input`` / ``scrollbar`` boxes. Text / icon / button targets never read it,
+    yet it costs seconds on large WinForms trees. Returns ``(needed, reason)``.
+    """
+    token = str(control_type_token or "").strip().lower()
+    if track_percent is not None:
+        return True, "track_percent"
+    if token in _LIVE_UIA_SCAN_CONTROL_TYPES:
+        return True, f"control_type={token}"
+    _mode, raw = split_vision_mode((instruction or "").strip())
+    phrases = [raw.strip()] + [
+        p.strip() for p in (nearby_objects or []) if isinstance(p, str) and p.strip()
+    ]
+    for phrase in phrases:
+        if "輸入欄" in phrase or "輸入框" in phrase or "滾動條" in phrase:
+            return True, "input_or_scrollbar_phrase"
+    if token:
+        return False, f"control_type={token}"
+    # No control type: only skip when the target phrase names a text / icon class.
+    if any(cue in raw for cue in ("文字", "圖示", "元素")):
+        return False, "text_or_icon_target"
+    return True, "ambiguous_target"
+
+
+def _live_uia_scan_kwargs(needed: bool) -> dict[str, Any]:
+    """Only pass ``live_uia_scan`` when skipping (default stays armed)."""
+    return {} if needed else {"live_uia_scan": False}
+
+
 def _xyxy_row_to_bbox(row: np.ndarray, img_w: int, img_h: int) -> tuple[int, int, int, int]:
     x1, y1, x2, y2 = float(row[0]), float(row[1]), float(row[2]), float(row[3])
     x1i, y1i = max(0, int(x1)), max(0, int(y1))
@@ -876,6 +920,52 @@ def _add_vision_phase_timing(dst: dict[str, Any], src: dict[str, Any]) -> None:
             dst["ocr_roi_pad"] = int(pad)
 
 
+_FOLDED_PASS_KEYS: tuple[str, ...] = (
+    "yolo_s",
+    "line_s",
+    "uia_input_s",
+    "uia_scrollbar_s",
+    "uia_text_s",
+    "ocr_s",
+    "icon_ocr_retry_s",
+)
+
+
+def _vision_pass_wall_s(vision: dict[str, Any]) -> float:
+    """Wall seconds of one vision pass: YOLO overlaps the live UIA FindAll."""
+    def _f(key: str) -> float:
+        raw = vision.get(key, 0.0)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            return 0.0
+        return float(raw)
+
+    return (
+        max(_f("yolo_s"), _f("uia_input_s"), _f("uia_scrollbar_s"))
+        + _f("line_s")
+        + _f("uia_text_s")
+        + _f("ocr_s")
+        + _f("icon_ocr_retry_s")
+    )
+
+
+def _fold_prior_vision_pass(
+    acc: dict[str, Any],
+    vision: dict[str, Any],
+    capture_s: float,
+    *,
+    label: str,
+) -> None:
+    """Bank a vision pass that is about to be replaced into ``acc``."""
+    for key in _FOLDED_PASS_KEYS:
+        raw = vision.get(key)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            acc[key] = float(acc.get(key, 0.0)) + float(raw)
+    wall = _vision_pass_wall_s(vision)
+    acc["capture_s"] = float(acc.get("capture_s", 0.0)) + float(capture_s)
+    acc["wall_s"] = float(acc.get("wall_s", 0.0)) + wall
+    acc["passes"] = int(acc.get("passes", 0)) + 1
+
+
 def _build_move_mouse_timing(
     *,
     total_s: float,
@@ -884,20 +974,53 @@ def _build_move_mouse_timing(
     parse_s: float,
     select_s: float,
     select_phase: str = "select",
+    prior_passes: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Structured timing for move_mouse / check_object_exists tool results."""
-    yolo_s = _round_timing_s(float(vision.get("yolo_s", 0.0)))
-    line_s = _round_timing_s(float(vision.get("line_s", 0.0)))
+    """Structured timing for move_mouse / check_object_exists tool results.
+
+    ``prior_passes`` holds phase seconds from vision passes that were superseded
+    (see :func:`_fold_prior_vision_pass`); they are added to the phase totals so
+    the reported phases cover the whole wall-clock. ``other_s`` is the leftover
+    (sleeps, window match, JSON/OCR-cache work, etc.) after overlap-aware
+    accounting (YOLO runs in parallel with the live UIA FindAll).
+    """
+    prior = prior_passes or {}
+
+    def _pv(key: str) -> float:
+        raw = prior.get(key, 0.0)
+        extra = (
+            float(raw)
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool)
+            else 0.0
+        )
+        return float(vision.get(key, 0.0)) + extra
+
+    yolo_s = _round_timing_s(_pv("yolo_s"))
+    line_s = _round_timing_s(_pv("line_s"))
     uia_first_s = _round_timing_s(float(vision.get("uia_first_s", 0.0)))
-    uia_input_s = _round_timing_s(float(vision.get("uia_input_s", 0.0)))
-    uia_scrollbar_s = _round_timing_s(float(vision.get("uia_scrollbar_s", 0.0)))
-    uia_text_s = _round_timing_s(float(vision.get("uia_text_s", 0.0)))
+    uia_input_s = _round_timing_s(_pv("uia_input_s"))
+    uia_scrollbar_s = _round_timing_s(_pv("uia_scrollbar_s"))
+    uia_text_s = _round_timing_s(_pv("uia_text_s"))
     element_from_point_s = _round_timing_s(
         float(vision.get("element_from_point_s", 0.0))
     )
-    ocr_s = _round_timing_s(float(vision.get("ocr_s", 0.0)))
-    icon_ocr_retry_s = _round_timing_s(float(vision.get("icon_ocr_retry_s", 0.0)))
-    capture_s = _round_timing_s(capture_s)
+    ocr_s = _round_timing_s(_pv("ocr_s"))
+    icon_ocr_retry_s = _round_timing_s(_pv("icon_ocr_retry_s"))
+    vision_passes = 1 + int(prior.get("passes", 0) or 0)
+    accounted_s = (
+        float(capture_s)
+        + float(prior.get("capture_s", 0.0) or 0.0)
+        + float(vision.get("uia_first_s", 0.0))
+        + _vision_pass_wall_s(vision)
+        + float(prior.get("wall_s", 0.0) or 0.0)
+        + float(element_from_point_s)
+        + float(parse_s)
+        + float(select_s)
+    )
+    capture_s = _round_timing_s(
+        float(capture_s) + float(prior.get("capture_s", 0.0) or 0.0)
+    )
+    other_s = _round_timing_s(max(0.0, float(total_s) - accounted_s))
     parse_s = _round_timing_s(parse_s)
     select_s = _round_timing_s(select_s)
     total_s = _round_timing_s(total_s)
@@ -923,10 +1046,13 @@ def _build_move_mouse_timing(
         ocr_phase,
         {"name": "icon_ocr_retry", "seconds": icon_ocr_retry_s},
         efp_phase,
+        {"name": "other_unmeasured", "seconds": other_s},
         {"name": "parse_instruction", "seconds": parse_s, "overlapped": False},
         {"name": select_phase, "seconds": select_s},
     ]
     result: dict[str, Any] = {
+        "other_s": other_s,
+        "vision_passes": vision_passes,
         "total_s": total_s,
         "capture_s": capture_s,
         "uia_first_s": uia_first_s,
@@ -1307,6 +1433,18 @@ def _ui_detection_candidate_dict(det: UiDetection) -> dict[str, Any]:
     return payload
 
 
+class _OcrPendingList(list):
+    """Out-list that collects deferred ``_MouseOcrPending`` objects.
+
+    Use this instead of a bare ``[]``: in the Nuitka-compiled exe a plain empty
+    list passed as ``pending_out`` looked empty again to the caller
+    (``if defer_ocr and pending_acc`` was False) even though the callee had
+    appended to it, which silently dropped the deferred OCR and forced a second
+    full YOLO pass. A list subclass is not constant-folded, so the append
+    stays visible.
+    """
+
+
 @dataclass
 class _MouseOcrPending:
     """Leftover OCR work after UIA associate, for soft UIA-first select."""
@@ -1575,8 +1713,13 @@ def _detect_mouse_targets_from_bgr(
         list[tuple[tuple[int, int, int, int], str]],
     ]
     | None = None,
+    live_uia_scan: bool = True,
 ) -> list[UiDetection]:
     """Detect mouse-target UI elements on ``bgr`` via YOLO + OCR.
+
+    ``live_uia_scan=False`` skips the live UIA FindAll (inputs / scrollbars) even
+    when ``live_input_hwnd`` is set; use it when the target is not an input or
+    scrollbar (the scan costs seconds and only refines those two classes).
 
     Returns local-coordinate ``UiDetection`` candidates (text, icons, inputs,
     scrollbars) for move_mouse / recording vision. Overlapping ``text`` boxes are
@@ -1691,6 +1834,14 @@ def _detect_mouse_targets_from_bgr(
         ]
         uia_inputs = [box for box in uia_inputs if box[2] > 0 and box[3] > 0]
         uia_scrollbars = list(pref_scrollbars or [])
+    elif (
+        live_input_hwnd is not None
+        and live_input_monitor_offset is not None
+        and live_input_window_screen_xywh is not None
+        and not live_uia_scan
+    ):
+        # Target is not an input/scrollbar: skip the multi-second live FindAll.
+        pass
     elif (
         live_input_hwnd is not None
         and live_input_monitor_offset is not None
@@ -1896,7 +2047,9 @@ def _detect_mouse_targets_from_bgr(
             f"total_scrollbars={len(merged_scrollbars)} "
             f"used_uia_scrollbar={used_uia_scrollbar}"
         )
-    elif uia_prefetched is not None or live_input_hwnd is not None:
+    elif uia_prefetched is not None or (
+        live_input_hwnd is not None and live_uia_scan
+    ):
         _log_info(
             "move_mouse uia textless controls "
             f"uia_inputs={len(uia_inputs)} uia_scrollbars=0 "
@@ -3000,6 +3153,7 @@ def _detections_for_captured_monitor(
     live_input_window_screen_xywh: tuple[int, int, int, int] | None = None,
     defer_ocr: bool = False,
     pending_out: list[_MouseOcrPending] | None = None,
+    live_uia_scan: bool = True,
 ) -> list[UiDetection]:
     """YOLO+OCR on one monitor image, then map boxes into virtual-desktop coords."""
     left, top = active_monitor_offset(monitor_index)
@@ -3019,6 +3173,7 @@ def _detections_for_captured_monitor(
         live_input_window_screen_xywh=live_input_window_screen_xywh,
         defer_ocr=defer_ocr,
         pending_out=pending_out,
+        live_uia_scan=live_uia_scan,
     )
     return [_offset_detection(d, left, top) for d in local_candidates]
 
@@ -3173,9 +3328,12 @@ def _collect_monitor_detections(
     yolo_roi_screen: tuple[int, int, int, int] | None = None,
     landmark_centers_image: list[tuple[float, float]] | None = None,
     defer_ocr: bool = False,
+    live_uia_scan: bool = True,
 ) -> list[UiDetection]:
     """
     Run YOLO+OCR on captured monitors.
+
+    ``live_uia_scan=False`` skips the live UIA input/scrollbar FindAll.
 
     Capture stays sequential (caller); inference runs in parallel when there is more
     than one monitor so Triton/ORT work can overlap.
@@ -3200,9 +3358,14 @@ def _collect_monitor_detections(
     ``caption_roi_screen`` replaces that window rect with one caption-button cell
     (screen ``left, top, right, bottom``). Monitors that miss the cell are skipped.
     If the cell misses every image, detection falls back to the window ROI.
-    ``yolo_roi_screen`` is the same tight crop for UIA-hub subtarget twins
+    Both Stage-1 YOLO and OCR use that tight cell.
+
+    ``yolo_roi_screen`` is the UIA-hub OCR/admission gate for subtarget twins
     (expand icon, etc.); it wins over ``caption_roi_screen`` when both are set.
-    If any monitor has an ROI, monitors that do not intersect it are skipped.
+    Stage-1 YOLO does **not** tight-crop to this hub — it uses the live window
+    crop (same as the default ``click_window`` path) or full-frame when no live
+    window crop exists. OCR and candidate admission stay hub-gated.
+    If any monitor has an OCR ROI, monitors that do not intersect it are skipped.
     Full-frame detection runs when ``click_window`` is missing, or when a live
     window exists but no monitor ROI intersects the captures.
     """
@@ -3305,31 +3468,54 @@ def _collect_monitor_detections(
             tuple[int, int, int, int] | None,
         ]
     ] = []
-    tight_roi_screen = yolo_roi_screen or caption_roi_screen
-    tight_roi_kind = (
-        "subtarget_hub"
-        if yolo_roi_screen is not None
-        else ("caption_button" if caption_roi_screen is not None else None)
-    )
-    if tight_roi_screen is not None:
+    if yolo_roi_screen is not None:
+        # Hub OCR gate for UIA-hub twins; Stage-1 YOLO stays on window/full-frame.
+        # Tight hub crops were unstable for ~10px tree chevrons (展開/收合節點).
         for monitor_index, bgr in captured:
             img_h, img_w = bgr.shape[:2]
-            roi = _screen_xyxy_to_image_roi(
-                tight_roi_screen,
+            gate = _screen_xyxy_to_image_roi(
+                yolo_roi_screen,
                 image_w=img_w,
                 image_h=img_h,
                 monitor_offset=active_monitor_offset(monitor_index),
             )
-            # Tight screen ROI — crop Stage-1 YOLO and gate OCR to it.
-            planned.append((monitor_index, bgr, roi, roi))
+            crop = (
+                _yolo_crop_for_window(monitor_index, bgr)
+                if gate is not None and click_window is not None
+                else None
+            )
+            planned.append((monitor_index, bgr, gate, crop))
         if any(gate is not None for _idx, _bgr, gate, _crop in planned):
             _log_info(
-                f"move_mouse {tight_roi_kind} roi "
-                f"screen={tuple(int(v) for v in tight_roi_screen)}"
+                "move_mouse subtarget_hub ocr_roi "
+                f"screen={tuple(int(v) for v in yolo_roi_screen)}; "
+                "yolo=window_or_full"
             )
         else:
             _log_info(
-                f"move_mouse {tight_roi_kind} roi missed every monitor; "
+                "move_mouse subtarget_hub ocr_roi missed every monitor; "
+                "using window roi"
+            )
+            planned = []
+    elif caption_roi_screen is not None:
+        for monitor_index, bgr in captured:
+            img_h, img_w = bgr.shape[:2]
+            roi = _screen_xyxy_to_image_roi(
+                caption_roi_screen,
+                image_w=img_w,
+                image_h=img_h,
+                monitor_offset=active_monitor_offset(monitor_index),
+            )
+            # Caption cell — crop Stage-1 YOLO and gate OCR to it.
+            planned.append((monitor_index, bgr, roi, roi))
+        if any(gate is not None for _idx, _bgr, gate, _crop in planned):
+            _log_info(
+                "move_mouse caption_button roi "
+                f"screen={tuple(int(v) for v in caption_roi_screen)}"
+            )
+        else:
+            _log_info(
+                "move_mouse caption_button roi missed every monitor; "
                 "using window roi"
             )
             planned = []
@@ -3405,7 +3591,7 @@ def _collect_monitor_detections(
                 f"skipped={skipped} kept={[idx for idx, _bgr, _gate, _crop in planned]}"
             )
 
-    pending_acc: list[_MouseOcrPending] = []
+    pending_acc: list[_MouseOcrPending] = _OcrPendingList()
 
     if len(planned) == 1:
         monitor_index, bgr, gate, crop = planned[0]
@@ -3424,6 +3610,7 @@ def _collect_monitor_detections(
             live_input_window_screen_xywh=live_win,
             defer_ocr=defer_ocr,
             pending_out=pending_acc if defer_ocr else None,
+            live_uia_scan=live_uia_scan,
         )
         if timing_out is not None:
             layers = timing_out.get("debug_layers")
@@ -3445,7 +3632,7 @@ def _collect_monitor_detections(
         yolo_crop_roi: tuple[int, int, int, int] | None,
     ) -> tuple[int, list[UiDetection], dict[str, Any], list[_MouseOcrPending]]:
         local_timing: dict[str, Any] = {}
-        local_pending: list[_MouseOcrPending] = []
+        local_pending: list[_MouseOcrPending] = _OcrPendingList()
         live_hwnd, live_win = _live_hwnd_for_monitor(monitor_index, bgr)
         dets = _detections_for_captured_monitor(
             monitor_index,
@@ -3461,6 +3648,7 @@ def _collect_monitor_detections(
             live_input_window_screen_xywh=live_win,
             defer_ocr=defer_ocr,
             pending_out=local_pending if defer_ocr else None,
+            live_uia_scan=live_uia_scan,
         )
         return int(monitor_index), dets, local_timing, local_pending
 
@@ -5723,7 +5911,11 @@ def _subtarget_yolo_roi_screen_xyxy(
     *,
     pad: int = _EFP_SUBTARGET_YOLO_CROP_PAD_PX,
 ) -> tuple[int, int, int, int] | None:
-    """Screen ``(left, top, right, bottom)`` crop for subtarget YOLO+OCR."""
+    """Screen ``(left, top, right, bottom)`` hub OCR gate for subtarget twins.
+
+    Passed as ``yolo_roi_screen`` so OCR/admission stay hub-scoped. Stage-1 YOLO
+    uses the live window crop (or full-frame), not this tight rectangle.
+    """
     try:
         hx, hy, hw, hh = (int(v) for v in hub.bbox)
     except (TypeError, ValueError):
@@ -7384,6 +7576,7 @@ async def _recapture_deferred_subtarget_yolo(
     ocr_class_ids: frozenset[int] | set[int] | list[int] | None,
     note_capture: Any | None = None,
     yolo_roi_screen: tuple[int, int, int, int] | None = None,
+    live_uia_scan: bool = True,
 ) -> tuple[
     list[int],
     list[str],
@@ -7414,6 +7607,7 @@ async def _recapture_deferred_subtarget_yolo(
         yolo_roi_screen=yolo_roi_screen,
         landmark_geometry=landmark_geometry,
         defer_ocr=True,
+        **_live_uia_scan_kwargs(live_uia_scan),
     )
     (
         monitor_indices,
@@ -7804,6 +7998,7 @@ def _finish_captured_mouse_candidates(
     yolo_roi_screen: tuple[int, int, int, int] | None = None,
     landmark_geometry: dict[str, Any] | None = None,
     defer_ocr: bool = False,
+    live_uia_scan: bool = True,
 ) -> tuple[
     list[int],
     list[str],
@@ -7813,10 +8008,13 @@ def _finish_captured_mouse_candidates(
 ]:
     """YOLO+OCR on frames already grabbed.
 
+    ``live_uia_scan=False`` skips the live UIA input/scrollbar FindAll.
+
     When ``click_window`` resolves to a live hwnd, UIA inputs/scrollbars
     prefer-replace overlapping YOLO boxes inside ``_detect_mouse_targets_from_bgr``.
     UIA labeled text is not mixed into OCR candidates.
-    ``yolo_roi_screen`` (screen xyxy) tight-crops Stage-1 YOLO for hub twins.
+    ``yolo_roi_screen`` (screen xyxy) is the hub OCR/admission gate for twins;
+    Stage-1 YOLO uses the live window crop (or full-frame), not that hub rect.
     """
     from src.recorder.landmark_geometry import landmark_geometry_centers
 
@@ -7832,6 +8030,7 @@ def _finish_captured_mouse_candidates(
         yolo_roi_screen=yolo_roi_screen,
         landmark_centers_image=landmark_geometry_centers(landmark_geometry),
         defer_ocr=defer_ocr,
+        live_uia_scan=live_uia_scan,
     )
     detections = _sort_detections_reading_order(all_detections)
     _log_info(
@@ -7880,6 +8079,7 @@ def _capture_and_detect_mouse_candidates(
     caption_roi_screen: tuple[int, int, int, int] | None = None,
     landmark_geometry: dict[str, Any] | None = None,
     defer_ocr: bool = False,
+    live_uia_scan: bool = True,
 ) -> tuple[
     list[int],
     list[str],
@@ -7917,6 +8117,7 @@ def _capture_and_detect_mouse_candidates(
         caption_roi_screen=caption_roi_screen,
         landmark_geometry=landmark_geometry,
         defer_ocr=defer_ocr,
+        live_uia_scan=live_uia_scan,
     )
 
 
@@ -8542,6 +8743,9 @@ async def _find_mouse_point_attempt(
     # EFP hub used for twin containment clamp (set when a twin glyph is committed).
     twin_containment_hub: UiDetection | None = None
     uia_first_s = 0.0
+    # Phase seconds from vision passes later superseded (empty-pool recapture,
+    # force-OCR re-run) so ``timing`` keeps matching wall-clock.
+    prior_vision_passes: dict[str, Any] = {}
     uia_first_measured = False
     uia_snapshot_was_empty = False
     grabbed_frames = False
@@ -8719,6 +8923,12 @@ async def _find_mouse_point_attempt(
                 )
         if constellation_joint and not path_first_hit:
             _notify_replay_phase("選取 · OCR", vision_path="uia")
+            scan_needed, _scan_reason = _live_uia_scan_needed(
+                instruction_text,
+                nearby_objects,
+                control_type_token,
+                track_percent=track_percent,
+            )
             vision = await asyncio.to_thread(
                 _finish_captured_mouse_candidates,
                 monitor_indices,
@@ -8733,6 +8943,7 @@ async def _find_mouse_point_attempt(
                 click_window=click_window,
                 caption_roi_screen=caption_roi_screen,
                 landmark_geometry=landmark_geometry,
+                **_live_uia_scan_kwargs(scan_needed),
                 defer_ocr=False,
             )
             (
@@ -9054,6 +9265,13 @@ async def _find_mouse_point_attempt(
             ) = parse_mouse_target_instruction(ocr_fallback.instruction)
             _notify_replay_phase("選取 · 子目標", vision_path="uia_yolo_subtarget")
             subtarget_yolo_roi = _subtarget_yolo_roi_screen_xyxy(uia_first_chosen)
+            # Subtarget twins are text / icon glyphs inside the hub; the live UIA
+            # input/scrollbar FindAll never feeds them (and found 0 boxes in 5s+).
+            sub_scan_needed, _sub_scan_reason = _live_uia_scan_needed(
+                ocr_fallback.instruction,
+                list(ocr_fallback.nearby_objects) or None,
+                None,
+            )
             vision = await asyncio.to_thread(
                 _finish_captured_mouse_candidates,
                 monitor_indices,
@@ -9068,6 +9286,7 @@ async def _find_mouse_point_attempt(
                 yolo_roi_screen=subtarget_yolo_roi,
                 landmark_geometry=ocr_fallback.landmark_geometry,
                 defer_ocr=True,
+                **_live_uia_scan_kwargs(sub_scan_needed),
             )
             (
                 monitor_indices,
@@ -9114,6 +9333,14 @@ async def _find_mouse_point_attempt(
                 for empty_attempt in range(1, int(EMPTY_IN_HUB_YOLO_MAX_EXTRA) + 1):
                     if in_hub_probe:
                         break
+                    # The recapture replaces ``vision_timing`` / ``capture_s``;
+                    # bank the pass being discarded so timing stays whole.
+                    _fold_prior_vision_pass(
+                        prior_vision_passes,
+                        vision_timing,
+                        capture_s,
+                        label=f"empty_pool_retry_{empty_attempt}",
+                    )
                     (
                         monitor_indices,
                         image_paths,
@@ -9130,6 +9357,7 @@ async def _find_mouse_point_attempt(
                         ocr_class_ids=fb_plan.ocr_class_ids,
                         note_capture=_note_capture,
                         yolo_roi_screen=subtarget_yolo_roi,
+                        **_live_uia_scan_kwargs(sub_scan_needed),
                     )
                     if (
                         vision_timing.get("uia_first_pending")
@@ -9460,6 +9688,14 @@ async def _find_mouse_point_attempt(
                             f"class_id={int(preferred_cls)} "
                             f"efp_fallback={efp_fallback_det is not None}"
                         )
+                        # This re-run overwrites the phase keys below; bank the
+                        # superseded pass (no new capture: frames are reused).
+                        _fold_prior_vision_pass(
+                            prior_vision_passes,
+                            vision_timing,
+                            0.0,
+                            label="force_ocr",
+                        )
                         force_vision = await asyncio.to_thread(
                             _finish_captured_mouse_candidates,
                             monitor_indices,
@@ -9474,6 +9710,7 @@ async def _find_mouse_point_attempt(
                             yolo_roi_screen=subtarget_yolo_roi,
                             landmark_geometry=ocr_fallback.landmark_geometry,
                             defer_ocr=False,
+                            **_live_uia_scan_kwargs(sub_scan_needed),
                         )
                         (
                             monitor_indices,
@@ -9669,6 +9906,12 @@ async def _find_mouse_point_attempt(
             "選取 · YOLO" if defer_ocr else "選取 · OCR",
             vision_path=live_vision_path,
         )
+        main_scan_needed, _main_scan_reason = _live_uia_scan_needed(
+            instruction_text,
+            nearby_objects,
+            control_type_token,
+            track_percent=track_percent,
+        )
         if grabbed_frames:
             vision = await asyncio.to_thread(
                 _finish_captured_mouse_candidates,
@@ -9683,6 +9926,7 @@ async def _find_mouse_point_attempt(
                 caption_roi_screen=caption_roi_screen,
                 landmark_geometry=landmark_geometry,
                 defer_ocr=False,
+                **_live_uia_scan_kwargs(main_scan_needed),
             )
         else:
             vision = await asyncio.to_thread(
@@ -9694,6 +9938,7 @@ async def _find_mouse_point_attempt(
                 caption_roi_screen=caption_roi_screen,
                 landmark_geometry=landmark_geometry,
                 defer_ocr=defer_ocr,
+                **_live_uia_scan_kwargs(main_scan_needed),
             )
         monitor_indices, image_paths, captured, detections, vision_timing = vision
         _note_capture(captured)
@@ -9731,6 +9976,7 @@ async def _find_mouse_point_attempt(
             parse_s=parse_s,
             select_s=select_s,
             select_phase=select_phase,
+            prior_passes=prior_vision_passes or None,
         )
 
     # No-window callers still finish a deferred OCR pass. A click-window UIA hit

@@ -51,8 +51,10 @@ YOLO_LETTERBOX_PAD_BGR: tuple[int, int, int] = (114, 114, 114)
 
 # End-to-end decode (NMS in ONNX graph)
 DEFAULT_CONF_YOLOV26_END2END: float = 0.05
-# Ultralytics end2end export default ``max_det`` / output slot count ``(1, N, 6+)``.
-YOLO_END2END_MAX_DET: int = 300
+# Fallback end2end ``max_det`` / output slot count ``(1, N, 6+)`` when the raw tensor
+# shape is unavailable. The real value is read from ``raw.shape[1]`` (baked into the ONNX
+# TopK; see ``triton/scripts/patch_yolo_max_det.py``, default patched to 1000).
+YOLO_END2END_MAX_DET: int = 1000
 
 # When valid conf detections fill :data:`YOLO_END2END_MAX_DET`, split into two overlapping
 # halves along the longer axis and re-run. Only tiles that still hit the cap recurse.

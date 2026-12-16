@@ -5477,6 +5477,66 @@ def test_collect_crops_yolo_only_with_live_roi(
     assert seen == [((10, 20, 100, 80), (12, 24, 90, 70))]
 
 
+def test_collect_subtarget_hub_gates_ocr_but_yolo_uses_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hub yolo_roi_screen must not tight-crop Stage-1 YOLO."""
+    import numpy as np
+    from cua_mcp.select_mouse_target import _collect_monitor_detections
+    from cua_mcp.select_ui_element import UiDetection
+
+    seen: list[tuple[tuple[int, int, int, int] | None, tuple[int, int, int, int] | None]] = []
+
+    def fake_build(
+        bgr,
+        *,
+        yolo_conf_threshold: float = 0.05,
+        ocr_roi=None,
+        yolo_crop_roi=None,
+        **_kwargs,
+    ):
+        seen.append((ocr_roi, yolo_crop_roi))
+        return [
+            UiDetection(
+                bbox=(0, 0, 1, 1),
+                cx=0,
+                cy=0,
+                class_id=YOLO_CLASS_TEXT,
+                class_name="text",
+                text="t",
+                icons=None,
+            )
+        ]
+
+    monkeypatch.setattr(
+        "cua_mcp.select_mouse_target._detect_mouse_targets_from_bgr",
+        fake_build,
+    )
+    monkeypatch.setattr(
+        "cua_mcp.select_mouse_target.active_monitor_offset",
+        lambda _idx: (0, 0),
+    )
+    monkeypatch.setattr(
+        "src.recorder.window_snapshot.resolve_live_ocr_roi_local",
+        lambda *_a, **_k: (10, 20, 120, 90),
+    )
+
+    img = np.full((200, 200, 3), 1, dtype=np.uint8)
+    # Hub screen xyxy → image-local OCR gate (50,40)-(90,70) => xywh (50,40,40,30).
+    _collect_monitor_detections(
+        [(1, img)],
+        yolo_conf_threshold=0.05,
+        click_window={"hwnd": 7, "rect": [10, 20, 130, 110]},
+        yolo_roi_screen=(50, 40, 90, 70),
+    )
+    assert len(seen) == 1
+    ocr_roi, yolo_crop_roi = seen[0]
+    assert ocr_roi == (50, 40, 40, 30)
+    # Window live crop — not the tight hub rect.
+    assert yolo_crop_roi == (10, 20, 120, 90)
+    assert yolo_crop_roi != ocr_roi
+
+
 def test_collect_full_frame_when_landmarks_outside_recorded_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

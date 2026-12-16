@@ -14,7 +14,7 @@ output [
   {
     name: "output0"
     data_type: TYPE_FP32
-    dims: [ 300, 6 ]
+    dims: [ 1000, 6 ]
   }
 ]
 

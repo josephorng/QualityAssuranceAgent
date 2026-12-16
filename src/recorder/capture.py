@@ -1279,6 +1279,24 @@ def _needs_scroll_reread(event: Any) -> bool:
     return (kind in CLICK_KINDS or kind == "hold") and _event_targets_scrollbar(event)
 
 
+def _scroll_gesture_debug(event: Any) -> dict[str, Any]:
+    """Debug keys marking a click/hold whose press hit a scrollbar part.
+
+    The verify builder only sees signals and ``kind``, so it cannot tell a
+    scrollbar press from any other click. Wheel ``scroll`` and ``drag`` already
+    assert scroll position and are not flagged.
+    """
+    kind = getattr(event, "kind", None)
+    if not (kind in CLICK_KINDS or kind == "hold"):
+        return {}
+    if not _event_targets_scrollbar(event):
+        return {}
+    return {
+        "scroll_gesture": True,
+        "scroll_gesture_axes": sorted(_known_scroll_axes_for_event(event)),
+    }
+
+
 def _scroll_reread_points(event: Any) -> list[tuple[int, int]]:
     """Points that can still hit the dragged bar after the thumb moves.
 
@@ -7217,6 +7235,7 @@ class RecordingSession:
         debug["signals_before"] = signals_before
         debug["signals_after"] = signals_after
         debug["signal_kind"] = item.kind
+        debug.update(_scroll_gesture_debug(item))
         if uia_after_timed_out:
             debug["uia_timed_out"] = True
         return change, title, debug

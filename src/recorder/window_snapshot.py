@@ -1764,6 +1764,12 @@ def window_verify_from_debug(
             before_signals if isinstance(before_signals, dict) else None,
             after_signals if isinstance(after_signals, dict) else None,
             kind=kind,
+            scroll_gesture=bool(debug.get("scroll_gesture")),
+            scroll_gesture_axes=(
+                debug.get("scroll_gesture_axes")
+                if isinstance(debug.get("scroll_gesture_axes"), list)
+                else None
+            ),
         )
     )
     if kind == "text_input":

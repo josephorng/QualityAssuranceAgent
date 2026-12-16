@@ -20,6 +20,7 @@ import os
 import threading
 import time
 from ctypes import wintypes
+from collections.abc import Sequence
 from typing import Any, Callable
 
 from src.recorder.focus_point import (
@@ -256,6 +257,8 @@ TYPE_KINDS = frozenset({"text_input"})
 SCROLL_KINDS = frozenset({"scroll"})
 # Wheel scroll and scrollbar thumb/track drag both need V/H scroll percents.
 SCROLL_POSITION_KINDS = frozenset({"scroll", "drag"})
+# Press-and-hold on a bar track/arrow auto-repeats and scrolls like a click.
+_SCROLL_GESTURE_KINDS = CLICK_KINDS | {"hold"}
 
 _TH32CS_SNAPPROCESS = 0x00000002
 
@@ -1345,11 +1348,70 @@ def _scroll_axis_percents(sample: dict[str, Any] | None) -> dict[str, float]:
     return {}
 
 
+def _scroll_gesture_field(
+    before: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+    gesture_axes: Sequence[str] | None,
+) -> Any | None:
+    """After value(s) for a scrollbar click/hold whatever the size of the move.
+
+    Used only when the press hit a scrollbar part. The after value is a direct
+    read of that bar, so it is asserted even when it equals the before value.
+    No after reading means no assertion: a failed read is not "unchanged".
+    """
+    after_axes = _scroll_axis_percents(after)
+    if not after_axes:
+        return None
+    known = [axis for axis in (gesture_axes or ()) if axis in ("vertical", "horizontal")]
+    if known:
+        chosen = [axis for axis in known if axis in after_axes]
+    else:
+        before_axes = _scroll_axis_percents(before)
+        moved = [
+            axis
+            for axis in ("vertical", "horizontal")
+            if axis in before_axes
+            and axis in after_axes
+            and before_axes[axis] != after_axes[axis]
+        ]
+        if moved:
+            chosen = moved
+        elif len(after_axes) == 1:
+            chosen = list(after_axes)
+        else:
+            chosen = []
+    if not chosen:
+        return None
+    out = {axis: round(after_axes[axis], 1) for axis in chosen}
+    after_raw = after.get("scroll") if isinstance(after, dict) else None
+    if list(out) == ["vertical"] and _is_scroll_percent_number(after_raw):
+        return out["vertical"]
+    return out
+
+
 def _scroll_verify_field(
     before: dict[str, Any] | None,
     after: dict[str, Any] | None,
+    *,
+    scroll_gesture: bool = False,
+    gesture_axes: Sequence[str] | None = None,
 ) -> Any | None:
-    """After scroll value(s) that changed enough to assert on replay."""
+    """After scroll value(s) that changed enough to assert on replay.
+
+    ``scroll_gesture`` marks a click/hold whose press hit a scrollbar part. It
+    asserts the after value even for a sub-threshold or zero change.
+    """
+    field = _scroll_changed_field(before, after)
+    if field is None and scroll_gesture:
+        return _scroll_gesture_field(before, after, gesture_axes)
+    return field
+
+
+def _scroll_changed_field(
+    before: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+) -> Any | None:
+    """After scroll value(s) that moved more than ``_SCROLL_CHANGE_PERCENT``."""
     before_axes = _scroll_axis_percents(before)
     after_axes = _scroll_axis_percents(after)
     if before_axes and after_axes:
@@ -1387,8 +1449,14 @@ def signal_verify_fields(
     after: dict[str, Any] | None,
     *,
     kind: str | None,
+    scroll_gesture: bool = False,
+    scroll_gesture_axes: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Predicate fields for signals that changed. Omitted fields assert nothing."""
+    """Predicate fields for signals that changed. Omitted fields assert nothing.
+
+    ``scroll_gesture`` (set at capture for a click/hold on a scrollbar part)
+    makes the scroll block assert the after value even when it did not change.
+    """
     if not isinstance(before, dict) or not isinstance(after, dict):
         return {}
     fields: dict[str, Any] = {}
@@ -1440,8 +1508,13 @@ def signal_verify_fields(
         if combo_value is not None:
             fields["combo_value"] = combo_value
 
-    if kind in SCROLL_POSITION_KINDS or kind in CLICK_KINDS:
-        scroll_field = _scroll_verify_field(before, after)
+    if kind in SCROLL_POSITION_KINDS or kind in CLICK_KINDS or kind == "hold":
+        scroll_field = _scroll_verify_field(
+            before,
+            after,
+            scroll_gesture=bool(scroll_gesture) and kind in _SCROLL_GESTURE_KINDS,
+            gesture_axes=scroll_gesture_axes,
+        )
         if scroll_field is not None:
             fields["scroll"] = scroll_field
             source = _scroll_signal_source(after, before)

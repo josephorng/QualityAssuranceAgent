@@ -6247,3 +6247,45 @@ def test_chain_fills_missing_scroll_before_from_previous_after(tmp_path) -> None
     out3 = read_json(event_json_path(run_dir, 3), None)
     debug3 = hydrate_window_snapshot_debug(run_dir, 3, out3["window_snapshot_debug"])
     assert debug3["signals_before"]["scroll"] == {"vertical": 5.0}
+
+
+def test_scroll_gesture_debug_flags_only_scrollbar_click_and_hold() -> None:
+    from types import SimpleNamespace
+
+    from src.recorder.capture import _scroll_gesture_debug
+
+    track_efp = {
+        "name": "Page down",
+        "control_type": "button",
+        "parents": [
+            {"name": "Vertical", "control_type": "scrollbar", "bbox": [0, 0, 17, 400]}
+        ],
+    }
+    for kind in ("click", "hold"):
+        event = SimpleNamespace(
+            kind=kind,
+            element_from_point=track_efp,
+            cursor_xy=(5, 5),
+            end_xy=None,
+            signals_before=None,
+        )
+        flags = _scroll_gesture_debug(event)
+        assert flags["scroll_gesture"] is True
+        assert flags["scroll_gesture_axes"] == ["vertical"]
+
+    button = SimpleNamespace(
+        kind="click",
+        element_from_point={"name": "OK", "control_type": "button", "parents": []},
+        cursor_xy=(5, 5),
+        end_xy=None,
+        signals_before=None,
+    )
+    assert _scroll_gesture_debug(button) == {}
+    drag = SimpleNamespace(
+        kind="drag",
+        element_from_point=track_efp,
+        cursor_xy=(5, 5),
+        end_xy=(5, 50),
+        signals_before=None,
+    )
+    assert _scroll_gesture_debug(drag) == {}

@@ -4140,7 +4140,9 @@ def test_window_verify_uia_signals_only_when_the_step_changed_them(monkeypatch) 
     scrolled = signal_verify_fields({"scroll": 10.0}, {"scroll": 40.0}, kind="scroll")
     assert scrolled == {"scroll": 40.0}
     assert "scroll" not in signal_verify_fields({"scroll": 10.0}, {"scroll": 10.2}, kind="scroll")
-    assert "scroll" not in signal_verify_fields({"scroll": 10.0}, {"scroll": 40.0}, kind="click")
+    # A click that moved the bar asserts its after value; unchanged does not.
+    assert signal_verify_fields({"scroll": 10.0}, {"scroll": 40.0}, kind="click")["scroll"] == 40.0
+    assert "scroll" not in signal_verify_fields({"scroll": 10.0}, {"scroll": 10.0}, kind="click")
     ok, _reason = window_verify_satisfied(scrolled, {}, live_after={"scroll": 40.0})
     assert ok is True
     ok, reason = window_verify_satisfied(scrolled, {}, live_after={"scroll": 40.1})

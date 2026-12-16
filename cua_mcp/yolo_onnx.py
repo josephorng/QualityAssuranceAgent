@@ -143,7 +143,7 @@ def _run_yolo_raw_output(img_data: np.ndarray) -> np.ndarray:
     elapsed = time.perf_counter() - started
     _log_yolo_profile(
         f"infer backend=triton shape={list(img_data.shape)} "
-        f"elapsed_s={elapsed:.3f}"
+        f"dtype={img_data.dtype} elapsed_s={elapsed:.3f}"
     )
     return out
 
@@ -369,7 +369,12 @@ def _run_yolo_onnx_end2end_recursive(
     merge_touching_same_class: bool,
     merge_same_class_iou_threshold: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    img_data, h0, w0 = bgr_to_nchw_normalized(bgr)
+    from cua_mcp.vision_triton import yolo_input_is_uint8
+
+    if yolo_input_is_uint8():
+        img_data, h0, w0 = bgr_to_nchw_uint8(bgr)
+    else:
+        img_data, h0, w0 = bgr_to_nchw_normalized(bgr)
     raw = _run_yolo_raw_output(img_data)
 
     max_det = YOLO_END2END_MAX_DET
@@ -495,6 +500,20 @@ def bgr_to_nchw_normalized(
     batch = np.expand_dims(chw, axis=0)
     h0, w0 = bgr.shape[:2]
     return batch, h0, w0
+
+
+def bgr_to_nchw_uint8(
+    bgr: np.ndarray, size: int = YOLO_ONNX_INPUT_SIZE
+) -> tuple[np.ndarray, int, int]:
+    """Same letterbox + RGB CHW as :func:`bgr_to_nchw_normalized`, but raw ``uint8``.
+
+    The ``/255`` happens inside the (patched) Triton model, so the request is 4x smaller.
+    """
+    letter_bgr = letterbox_bgr_ultralytics(bgr, size=size)
+    rgb = cv2.cvtColor(letter_bgr, cv2.COLOR_BGR2RGB)
+    chw = np.ascontiguousarray(rgb.transpose(2, 0, 1))
+    h0, w0 = bgr.shape[:2]
+    return chw[np.newaxis], h0, w0
 
 
 def letterbox_bgr_ultralytics(bgr: np.ndarray, size: int = YOLO_ONNX_INPUT_SIZE) -> np.ndarray:

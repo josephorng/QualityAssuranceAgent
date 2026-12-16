@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 import urllib.error
@@ -31,6 +32,7 @@ __all__ = [
     "reset_triton_inflight_limit",
     "triton_configured",
     "triton_ready",
+    "yolo_input_is_uint8",
 ]
 
 YOLO_INPUT_NAME = "images"
@@ -197,11 +199,13 @@ def _infer_body(
     timeout = triton_timeout_seconds()
     try:
         client = _get_client()
-        infer_input = httpclient.InferInput(
-            input_name,
-            shape,
-            "FP32" if input_array.dtype != np.int64 else "INT64",
-        )
+        if input_array.dtype == np.int64:
+            wire_dtype = "INT64"
+        elif input_array.dtype == np.uint8:
+            wire_dtype = "UINT8"
+        else:
+            wire_dtype = "FP32"
+        infer_input = httpclient.InferInput(input_name, shape, wire_dtype)
         if input_array.dtype == np.float64:
             input_array = input_array.astype(np.float32)
         infer_input.set_data_from_numpy(input_array)
@@ -270,17 +274,60 @@ def _is_thread_affinity_error(exc: BaseException) -> bool:
     return "cannot switch to a different thread" in message
 
 
+_YOLO_FP32_ONLY_MODELS: set[str] = set()
+_YOLO_WIRE_LOCK = threading.Lock()
+
+
+def yolo_input_is_uint8() -> bool:
+    """True when YOLO requests should be sent as ``uint8`` RGB (4x smaller than fp32).
+
+    ``CUA_YOLO_INPUT_DTYPE`` = ``auto`` (default), ``uint8`` or ``fp32``.  In ``auto``
+    mode uint8 is used until the server rejects it for the current model (an old
+    ``TYPE_FP32`` export), after which that model stays on fp32 for this process.
+    """
+    mode = os.environ.get("CUA_YOLO_INPUT_DTYPE", "auto").strip().lower()
+    if mode in {"fp32", "float32", "float"}:
+        return False
+    if mode == "uint8":
+        return True
+    return triton_yolo_model_name() not in _YOLO_FP32_ONLY_MODELS
+
+
+def _is_input_dtype_rejection(exc: BaseException) -> bool:
+    """Match Triton's wrong-input-dtype 400 (wording differs across server versions)."""
+    message = str(exc).lower()
+    if "unexpected datatype" in message:
+        return True
+    return "data-type is" in message and "expects" in message
+
+
 def infer_yolo(nchw_batch: np.ndarray) -> np.ndarray:
-    """Run YOLO end2end ONNX on Triton; return raw ``output0`` array."""
-    batch = np.asarray(nchw_batch, dtype=np.float32)
-    if batch.ndim != 4:
-        raise ValueError(f"YOLO input must be NCHW batch, got shape {batch.shape}")
-    return _infer(
-        triton_yolo_model_name(),
-        YOLO_INPUT_NAME,
-        batch,
-        YOLO_OUTPUT_NAME,
-    )
+    """Run YOLO end2end ONNX on Triton; return raw ``output0`` array.
+
+    Accepts either a ``float32`` batch already divided by 255, or a ``uint8`` RGB batch
+    (``0..255``).  A ``uint8`` batch is sent as such when the served model takes
+    ``uint8``; otherwise it is converted to fp32 locally and the model is remembered
+    as fp32-only.
+    """
+    arr = np.asarray(nchw_batch)
+    if arr.ndim != 4:
+        raise ValueError(f"YOLO input must be NCHW batch, got shape {arr.shape}")
+    model = triton_yolo_model_name()
+    if arr.dtype == np.uint8:
+        if yolo_input_is_uint8():
+            try:
+                return _infer(model, YOLO_INPUT_NAME, arr, YOLO_OUTPUT_NAME)
+            except TritonUnavailableError as exc:
+                if not _is_input_dtype_rejection(exc):
+                    raise
+                with _YOLO_WIRE_LOCK:
+                    _YOLO_FP32_ONLY_MODELS.add(model)
+                _log_triton_profile(
+                    f"yolo model={model} rejected uint8 input; falling back to fp32: {exc}"
+                )
+        arr = arr.astype(np.float32) / 255.0
+    batch = np.asarray(arr, dtype=np.float32)
+    return _infer(model, YOLO_INPUT_NAME, batch, YOLO_OUTPUT_NAME)
 
 
 def infer_crnn(batch: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

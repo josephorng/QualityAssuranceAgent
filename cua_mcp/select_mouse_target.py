@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
 import math
+import os
 import re
 import threading
 import time
@@ -1123,6 +1124,213 @@ def _offset_xyxy_rows(xyxy: np.ndarray, ox: int, oy: int) -> np.ndarray:
     return out
 
 
+def _yolo_prefetch_enabled() -> bool:
+    """``CUA_YOLO_PREFETCH=0`` disables the background YOLO prefetch."""
+    raw = os.environ.get("CUA_YOLO_PREFETCH", "1")
+    return str(raw).strip().lower() not in {"0", "false", "off", "no"}
+
+
+def _live_window_yolo_crop(
+    click_window: dict[str, Any] | None,
+    monitor_index: int,
+    bgr: np.ndarray,
+    *,
+    log_miss: bool = True,
+) -> tuple[int, int, int, int] | None:
+    """Live-window crop (image-local xywh) for Stage-1 YOLO, or None for full-frame."""
+    if click_window is None:
+        return None
+    from src.recorder.window_snapshot import resolve_live_ocr_roi_local
+
+    img_h, img_w = bgr.shape[:2]
+    live_roi = resolve_live_ocr_roi_local(
+        click_window,
+        image_w=img_w,
+        image_h=img_h,
+        monitor_offset=active_monitor_offset(monitor_index),
+    )
+    if live_roi is None:
+        if log_miss:
+            _log_click_window_live_miss(
+                click_window,
+                reason=f"no live click_window match monitor={monitor_index}",
+            )
+        return None
+    return live_roi
+
+
+def _crop_bgr_for_yolo(
+    bgr: np.ndarray,
+    crop_roi: tuple[int, int, int, int],
+) -> tuple[np.ndarray, tuple[int, int]] | None:
+    """Clamp ``crop_roi`` (xywh) to ``bgr``; ``(view, (x0, y0))`` or None if empty."""
+    h, w = bgr.shape[:2]
+    rx, ry, rw, rh = (int(v) for v in crop_roi)
+    rx2 = max(rx, min(w, rx + max(0, rw)))
+    ry2 = max(ry, min(h, ry + max(0, rh)))
+    rx = max(0, min(rx, w))
+    ry = max(0, min(ry, h))
+    if rx2 > rx and ry2 > ry:
+        return bgr[ry:ry2, rx:rx2], (rx, ry)
+    return None
+
+
+def _normalize_crop_key(
+    crop_roi: tuple[int, int, int, int] | None,
+) -> tuple[int, int, int, int] | None:
+    if crop_roi is None:
+        return None
+    x, y, cw, ch = (int(v) for v in crop_roi)
+    return (x, y, cw, ch)
+
+
+class _YoloPrefetch:
+    """Stage-1 YOLO for one frame, started in a background thread.
+
+    The first YOLO pass depends only on the frame, the live-window crop and the
+    confidence threshold, not on the UIA result, so it can overlap the UIA
+    lookup. Consumers must call :meth:`matches` first; a mismatching frame or
+    crop just runs YOLO inline as before, so a wrong prediction is harmless.
+    """
+
+    def __init__(
+        self,
+        bgr: np.ndarray,
+        crop_roi: tuple[int, int, int, int],
+        conf_threshold: float,
+    ) -> None:
+        cropped = _crop_bgr_for_yolo(bgr, crop_roi)
+        if cropped is None:
+            raise ValueError("empty yolo crop")
+        self._bgr = bgr
+        self._crop_key = _normalize_crop_key(crop_roi)
+        self._conf = float(conf_threshold)
+        self._input, self._origin = cropped
+        self.prefetch_s = 0.0
+        self.wait_s = 0.0
+        self.hits = 0
+        self.submitted_at = time.perf_counter()
+        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="yolo-prefetch")
+        self._future = executor.submit(self._run)
+        # Queued work still runs; the worker thread exits afterwards.
+        executor.shutdown(wait=False)
+
+    def _run(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        started = time.perf_counter()
+        try:
+            xyxy, scores, class_ids = run_yolo_onnx_end2end(
+                self._input,
+                class_ids=set(MOUSE_TARGET_CLASS_IDS),
+                conf_threshold=self._conf,
+                enhance_roi=None,
+                enhance_roi_pad=0,
+            )
+            return (
+                np.array(xyxy, copy=True),
+                np.array(scores, copy=True),
+                np.array(class_ids, copy=True),
+            )
+        finally:
+            self.prefetch_s = time.perf_counter() - started
+
+    def matches(
+        self,
+        bgr: np.ndarray,
+        crop_roi: tuple[int, int, int, int] | None,
+        conf_threshold: float,
+    ) -> bool:
+        return (
+            bgr is self._bgr
+            and _normalize_crop_key(crop_roi) == self._crop_key
+            and float(conf_threshold) == self._conf
+        )
+
+    def take(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Block for the result in crop coordinates (raises if the run failed)."""
+        started = time.perf_counter()
+        try:
+            xyxy, scores, class_ids = self._future.result()
+        finally:
+            self.wait_s += time.perf_counter() - started
+        self.hits += 1
+        return np.array(xyxy, copy=True), np.array(scores, copy=True), np.array(
+            class_ids, copy=True
+        )
+
+    def timing_fields(self) -> dict[str, Any]:
+        fields: dict[str, Any] = {
+            "yolo_prefetch_used": bool(self.hits),
+            "yolo_prefetch_s": _round_timing_s(self.prefetch_s),
+        }
+        if self.hits:
+            fields["yolo_prefetch_wait_s"] = _round_timing_s(self.wait_s)
+            fields["yolo_overlap_saved_s"] = _round_timing_s(
+                max(0.0, self.prefetch_s - self.wait_s)
+            )
+        return fields
+
+
+def _subtarget_skip_flags(
+    *,
+    offset_dx: int,
+    offset_dy: int,
+    instruction_text: str,
+    recorded_efp_name: str | None,
+    recorded_efp_value: str | None,
+    hub_source: str | None,
+    control_type_token: str | None,
+) -> tuple[bool, bool, bool, bool]:
+    """``(is_offset_click, skip_empty_offset, skip_efp_input, skip_scrollbar)``.
+
+    Leaf/input/scrollbar hubs may still have an in-hub twin. The subtarget YOLO
+    pass is skipped for: an empty-EFP relative-offset click (empty-space click
+    committed as anchor+(dx,dy)); a non-offset click on an EFP-named input (its
+    Name is not on-screen text); and a non-offset click on a scrollbar hub (the
+    track itself). Depends only on instruction/recording fields, so it can be
+    evaluated before UIA runs.
+    """
+    is_offset_click = bool(offset_dx or offset_dy) or _is_relative_offset_position(
+        instruction_text
+    )
+    hub = str(hub_source or "").strip().lower()
+    ctype = str(control_type_token or "").strip().lower()
+    skip_empty_offset = bool(
+        is_offset_click
+        and not _recorded_efp_present(recorded_efp_name, recorded_efp_value)
+    )
+    skip_efp_input = bool(
+        not is_offset_click and hub == "uia_efp" and ctype in {"input", "combo_box"}
+    )
+    skip_scrollbar = bool(
+        not is_offset_click and hub == "uia_efp" and ctype == "scrollbar"
+    )
+    return is_offset_click, skip_empty_offset, skip_efp_input, skip_scrollbar
+
+
+def _yolo_prefetch_kwargs(prefetch: "_YoloPrefetch | None") -> dict[str, Any]:
+    """Kwargs for ``_finish_captured_mouse_candidates`` (empty when unused)."""
+    return {} if prefetch is None else {"yolo_prefetch": prefetch}
+
+
+def _should_prefetch_yolo(
+    *,
+    enabled: bool,
+    has_crop: bool,
+    ocr_fallback_present: bool,
+    skip_subtarget: bool,
+    constellation_joint: bool,
+) -> bool:
+    """Predict whether this step will run the first YOLO pass after UIA.
+
+    Needs the live-window crop (no crop means ``enhance_roi`` is the hub, which
+    is only known after UIA). YOLO is expected for the constellation pass and
+    for the in-hub subtarget pass.
+    """
+    if not enabled or not has_crop:
+        return False
+    return bool(constellation_joint or (ocr_fallback_present and not skip_subtarget))
+
+
 @dataclass(frozen=True)
 class _OcrFrameEntry:
     """One OCR box kept until its pixels change or a new read replaces it."""
@@ -1714,8 +1922,12 @@ def _detect_mouse_targets_from_bgr(
     ]
     | None = None,
     live_uia_scan: bool = True,
+    yolo_prefetch: "_YoloPrefetch | None" = None,
 ) -> list[UiDetection]:
     """Detect mouse-target UI elements on ``bgr`` via YOLO + OCR.
+
+    ``yolo_prefetch`` is a Stage-1 YOLO result started earlier in a background
+    thread; it is used only when its frame and crop match, else YOLO runs inline.
 
     ``live_uia_scan=False`` skips the live UIA FindAll (inputs / scrollbars) even
     when ``live_input_hwnd`` is set; use it when the target is not an input or
@@ -1890,14 +2102,39 @@ def _detect_mouse_targets_from_bgr(
         live_findall_future = live_findall_executor.submit(_live_findall)
 
     yolo_started = time.perf_counter()
+    prefetched_yolo: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+    if yolo_prefetch is not None:
+        if (
+            yolo_crop_roi is not None
+            and enhance_roi is None
+            and yolo_input is not bgr
+            and yolo_prefetch.matches(bgr, yolo_crop_roi, yolo_conf_threshold)
+        ):
+            try:
+                prefetched_yolo = yolo_prefetch.take()
+                _log_info(
+                    "move_mouse yolo prefetch hit "
+                    f"wait_s={time.perf_counter() - yolo_started:.3f} "
+                    f"prefetch_s={yolo_prefetch.prefetch_s:.3f}"
+                )
+            except Exception as exc:
+                _log_info(
+                    "move_mouse yolo prefetch failed; running inline "
+                    f"{type(exc).__name__}: {exc}"
+                )
+        else:
+            _log_info("move_mouse yolo prefetch miss (frame/crop mismatch)")
     try:
-        xyxy, _scores, class_ids = run_yolo_onnx_end2end(
-            yolo_input,
-            class_ids=set(MOUSE_TARGET_CLASS_IDS),
-            conf_threshold=yolo_conf_threshold,
-            enhance_roi=enhance_roi,
-            enhance_roi_pad=enhance_pad,
-        )
+        if prefetched_yolo is not None:
+            xyxy, _scores, class_ids = prefetched_yolo
+        else:
+            xyxy, _scores, class_ids = run_yolo_onnx_end2end(
+                yolo_input,
+                class_ids=set(MOUSE_TARGET_CLASS_IDS),
+                conf_threshold=yolo_conf_threshold,
+                enhance_roi=enhance_roi,
+                enhance_roi_pad=enhance_pad,
+            )
     except Exception as exc:
         if live_findall_future is not None:
             try:
@@ -3154,6 +3391,7 @@ def _detections_for_captured_monitor(
     defer_ocr: bool = False,
     pending_out: list[_MouseOcrPending] | None = None,
     live_uia_scan: bool = True,
+    yolo_prefetch: "_YoloPrefetch | None" = None,
 ) -> list[UiDetection]:
     """YOLO+OCR on one monitor image, then map boxes into virtual-desktop coords."""
     left, top = active_monitor_offset(monitor_index)
@@ -3174,6 +3412,7 @@ def _detections_for_captured_monitor(
         defer_ocr=defer_ocr,
         pending_out=pending_out,
         live_uia_scan=live_uia_scan,
+        **_yolo_prefetch_kwargs(yolo_prefetch),
     )
     return [_offset_detection(d, left, top) for d in local_candidates]
 
@@ -3329,9 +3568,13 @@ def _collect_monitor_detections(
     landmark_centers_image: list[tuple[float, float]] | None = None,
     defer_ocr: bool = False,
     live_uia_scan: bool = True,
+    yolo_prefetch: "_YoloPrefetch | None" = None,
 ) -> list[UiDetection]:
     """
     Run YOLO+OCR on captured monitors.
+
+    ``yolo_prefetch`` forwards a background Stage-1 YOLO result for the same
+    frame/crop (see :class:`_YoloPrefetch`).
 
     ``live_uia_scan=False`` skips the live UIA input/scrollbar FindAll.
 
@@ -3424,22 +3667,7 @@ def _collect_monitor_detections(
         bgr: np.ndarray,
     ) -> tuple[int, int, int, int] | None:
         """Live-window crop for Stage 1 YOLO, or None for full-frame."""
-        if click_window is None:
-            return None
-        img_h, img_w = bgr.shape[:2]
-        live_roi = resolve_live_ocr_roi_local(
-            click_window,
-            image_w=img_w,
-            image_h=img_h,
-            monitor_offset=active_monitor_offset(monitor_index),
-        )
-        if live_roi is None:
-            _log_click_window_live_miss(
-                click_window,
-                reason=f"no live click_window match monitor={monitor_index}",
-            )
-            return None
-        return live_roi
+        return _live_window_yolo_crop(click_window, monitor_index, bgr)
 
     def _live_hwnd_for_monitor(
         monitor_index: int,
@@ -3611,6 +3839,7 @@ def _collect_monitor_detections(
             defer_ocr=defer_ocr,
             pending_out=pending_acc if defer_ocr else None,
             live_uia_scan=live_uia_scan,
+            **_yolo_prefetch_kwargs(yolo_prefetch),
         )
         if timing_out is not None:
             layers = timing_out.get("debug_layers")
@@ -3649,6 +3878,7 @@ def _collect_monitor_detections(
             defer_ocr=defer_ocr,
             pending_out=local_pending if defer_ocr else None,
             live_uia_scan=live_uia_scan,
+            **_yolo_prefetch_kwargs(yolo_prefetch),
         )
         return int(monitor_index), dets, local_timing, local_pending
 
@@ -7999,6 +8229,7 @@ def _finish_captured_mouse_candidates(
     landmark_geometry: dict[str, Any] | None = None,
     defer_ocr: bool = False,
     live_uia_scan: bool = True,
+    yolo_prefetch: "_YoloPrefetch | None" = None,
 ) -> tuple[
     list[int],
     list[str],
@@ -8007,6 +8238,9 @@ def _finish_captured_mouse_candidates(
     dict[str, Any],
 ]:
     """YOLO+OCR on frames already grabbed.
+
+    ``yolo_prefetch`` is a background Stage-1 YOLO result for ``captured``
+    (same frame object); ignored when the frame or crop does not match.
 
     ``live_uia_scan=False`` skips the live UIA input/scrollbar FindAll.
 
@@ -8031,6 +8265,7 @@ def _finish_captured_mouse_candidates(
         landmark_centers_image=landmark_geometry_centers(landmark_geometry),
         defer_ocr=defer_ocr,
         live_uia_scan=live_uia_scan,
+        **_yolo_prefetch_kwargs(yolo_prefetch),
     )
     detections = _sort_detections_reading_order(all_detections)
     _log_info(
@@ -8743,6 +8978,8 @@ async def _find_mouse_point_attempt(
     # EFP hub used for twin containment clamp (set when a twin glyph is committed).
     twin_containment_hub: UiDetection | None = None
     uia_first_s = 0.0
+    # Stage-1 YOLO started in the background while UIA runs (see _YoloPrefetch).
+    yolo_prefetch: _YoloPrefetch | None = None
     # Phase seconds from vision passes later superseded (empty-pool recapture,
     # force-OCR re-run) so ``timing`` keeps matching wall-clock.
     prior_vision_passes: dict[str, Any] = {}
@@ -8890,6 +9127,51 @@ async def _find_mouse_point_attempt(
             recorded_efp_value=recorded_efp_value,
             anchor=match_anchor,
         )
+        if _yolo_prefetch_enabled():
+            _pf_skip = _subtarget_skip_flags(
+                offset_dx=offset_dx,
+                offset_dy=offset_dy,
+                instruction_text=instruction_text,
+                recorded_efp_name=recorded_efp_name,
+                recorded_efp_value=recorded_efp_value,
+                hub_source=hub_source,
+                control_type_token=control_type_token,
+            )
+            _pf_crops: list[tuple[np.ndarray, tuple[int, int, int, int]]] = []
+            try:
+                for _pf_idx, _pf_bgr in captured:
+                    _pf_crop = _live_window_yolo_crop(
+                        click_window, _pf_idx, _pf_bgr, log_miss=False
+                    )
+                    if _pf_crop is not None:
+                        _pf_crops.append((_pf_bgr, _pf_crop))
+            except Exception as exc:
+                _log_info(
+                    f"move_mouse yolo prefetch crop failed: {type(exc).__name__}: {exc}"
+                )
+                _pf_crops = []
+            if _should_prefetch_yolo(
+                enabled=True,
+                has_crop=len(_pf_crops) == 1,
+                ocr_fallback_present=ocr_fallback is not None,
+                skip_subtarget=bool(_pf_skip[1] or _pf_skip[2] or _pf_skip[3]),
+                constellation_joint=bool(constellation_joint),
+            ):
+                try:
+                    yolo_prefetch = _YoloPrefetch(
+                        _pf_crops[0][0], _pf_crops[0][1], yolo_conf_threshold
+                    )
+                    _log_info(
+                        "move_mouse yolo prefetch started "
+                        f"crop={tuple(int(v) for v in _pf_crops[0][1])} "
+                        f"constellation={bool(constellation_joint)}"
+                    )
+                except Exception as exc:
+                    yolo_prefetch = None
+                    _log_info(
+                        "move_mouse yolo prefetch not started: "
+                        f"{type(exc).__name__}: {exc}"
+                    )
         uia_dets: list[UiDetection] = []
         uia_first_started = time.perf_counter()
         uia_first_measured = True
@@ -8944,6 +9226,7 @@ async def _find_mouse_point_attempt(
                 caption_roi_screen=caption_roi_screen,
                 landmark_geometry=landmark_geometry,
                 **_live_uia_scan_kwargs(scan_needed),
+                **_yolo_prefetch_kwargs(yolo_prefetch),
                 defer_ocr=False,
             )
             (
@@ -9113,41 +9396,25 @@ async def _find_mouse_point_attempt(
                 _log_info(
                     "move_mouse uia→yolo empty-fallback recapture before YOLO"
                 )
-        is_offset_click = bool(offset_dx or offset_dy) or _is_relative_offset_position(
-            instruction_text
+        (
+            is_offset_click,
+            skip_yolo_subtarget_empty_offset,
+            skip_yolo_subtarget_efp_input,
+            skip_yolo_subtarget_scrollbar,
+        ) = _subtarget_skip_flags(
+            offset_dx=offset_dx,
+            offset_dy=offset_dy,
+            instruction_text=instruction_text,
+            recorded_efp_name=recorded_efp_name,
+            recorded_efp_value=recorded_efp_value,
+            hub_source=hub_source,
+            control_type_token=control_type_token,
         )
-        # Leaf/input/scrollbar may still have an in-hub twin. Skip subtarget
-        # for an empty-EFP relative-offset click, and for a non-offset click
-        # on an EFP-named input (the Name is not on-screen text).
-        skip_yolo_subtarget = False
-        # Empty recorded EFP + relative-offset → empty-space click; commit
-        # anchor+(dx,dy) without in-hub YOLO subtarget / OCR twin fallthrough.
-        skip_yolo_subtarget_empty_offset = bool(
-            is_offset_click
-            and not _recorded_efp_present(recorded_efp_name, recorded_efp_value)
-        )
-        # An EFP-named input is the click target. Its Name is not on-screen
-        # text, so a click on the field itself commits the leaf center.
-        # Offset clicks still enter the twin path (nested glyph inside the field).
-        skip_yolo_subtarget_efp_input = bool(
-            not is_offset_click
-            and str(hub_source or "").strip().lower() == "uia_efp"
-            and str(control_type_token or "").strip().lower()
-            in {"input", "combo_box"}
-        )
-        # A scrollbar hub is the track itself. A non-offset click on it commits
-        # the UIA ScrollBar box; the thumb/page YOLO subtargets are not the hub.
-        skip_yolo_subtarget_scrollbar = bool(
-            not is_offset_click
-            and str(hub_source or "").strip().lower() == "uia_efp"
-            and str(control_type_token or "").strip().lower() == "scrollbar"
-        )
-        if (
+        skip_yolo_subtarget = bool(
             skip_yolo_subtarget_empty_offset
             or skip_yolo_subtarget_efp_input
             or skip_yolo_subtarget_scrollbar
-        ):
-            skip_yolo_subtarget = True
+        )
         # EFP-verified constellation synth / neighbor / data_item is the click
         # target. efp_path_hit still refines via uia_yolo_subtarget for TEXT and
         # icon OCR twins (button caption glyphs, 展開節點, etc.).
@@ -9287,6 +9554,7 @@ async def _find_mouse_point_attempt(
                 landmark_geometry=ocr_fallback.landmark_geometry,
                 defer_ocr=True,
                 **_live_uia_scan_kwargs(sub_scan_needed),
+                **_yolo_prefetch_kwargs(yolo_prefetch),
             )
             (
                 monitor_indices,
@@ -9969,7 +10237,7 @@ async def _find_mouse_point_attempt(
         timing_vision = dict(vision_timing)
         if uia_first_measured:
             timing_vision["uia_first_s"] = uia_first_s
-        return _build_move_mouse_timing(
+        built = _build_move_mouse_timing(
             total_s=time.perf_counter() - total_started,
             capture_s=capture_s,
             vision=timing_vision,
@@ -9978,6 +10246,16 @@ async def _find_mouse_point_attempt(
             select_phase=select_phase,
             prior_passes=prior_vision_passes or None,
         )
+        if yolo_prefetch is not None:
+            # ``yolo_s`` above is only the time blocked on the prefetch; the
+            # rest overlapped the UIA lookup.
+            prefetch_fields = yolo_prefetch.timing_fields()
+            built.update(prefetch_fields)
+            _log_info(
+                "move_mouse yolo prefetch summary "
+                + " ".join(f"{k}={v}" for k, v in prefetch_fields.items())
+            )
+        return built
 
     # No-window callers still finish a deferred OCR pass. A click-window UIA hit
     # already set ``uia_first_chosen`` and must not be replaced.

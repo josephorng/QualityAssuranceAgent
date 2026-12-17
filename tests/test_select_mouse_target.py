@@ -3237,6 +3237,24 @@ def test_drop_scrollbars_without_arrow_ends_keeps_v_arrow_pair() -> None:
     assert sum(1 for d in out if d.class_name == "scrollbar") == 1
 
 
+def test_drop_scrollbars_without_arrow_ends_keeps_double_v_up_arrow() -> None:
+    from cua_mcp.scrollbar_arrows import drop_scrollbars_without_arrow_ends
+
+    scrollbar = _detection_from_bbox((1426, 135, 22, 864), YOLO_CLASS_SCROLLBAR)
+    up = _detection_from_bbox(
+        (1425, 129, 16, 16),
+        YOLO_CLASS_ELEMENT,
+        icons=[{"chinese_id": "向上雙V箭頭"}],
+    )
+    down = _detection_from_bbox(
+        (1427, 988, 12, 11),
+        YOLO_CLASS_ELEMENT,
+        icons=[{"chinese_id": "向下三角"}],
+    )
+    out = drop_scrollbars_without_arrow_ends([scrollbar, up, down])
+    assert sum(1 for d in out if d.class_name == "scrollbar") == 1
+
+
 def test_drop_scrollbars_without_arrow_ends_rejects_unknown_only_ends() -> None:
     from cua_mcp.scrollbar_arrows import drop_scrollbars_without_arrow_ends
     from cua_mcp.yolo_onnx import PICKER_CLASS_UNKNOWN

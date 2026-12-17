@@ -24,6 +24,8 @@ from src.recorder.vision_context import (
     primary_candidate_char_target,
     primary_candidate_offset,
     scrollbar_track_percent_phrase,
+    _candidate_text_from_dicts,
+    _promote_scrollbar_track_candidate,
     _visible_text,
 )
 from cua_mcp.char_target import format_char_target_anchor, parse_char_target_instruction
@@ -963,18 +965,100 @@ def _finish_scrollbar_track_click_drag(
     include_nearby: bool,
 ) -> str | None:
     """Drag instruction for a track click, with the click's nearby comment and no click suffix."""
+    effective = vision
+    uia_leaf_outranked_bar = False
     phrase = scrollbar_track_click_drag_phrase(
         event,
         vision,
         signals_before=signals_before,
         signals_after=signals_after,
     )
+    if not phrase and _is_plain_single_left_click(event):
+        promoted = _vision_with_track_scrollbar_primary(
+            vision,
+            signals_before=signals_before,
+            signals_after=signals_after,
+        )
+        if promoted is not None:
+            phrase = scrollbar_track_click_drag_phrase(
+                event,
+                promoted,
+                signals_before=signals_before,
+                signals_after=signals_after,
+            )
+            if phrase:
+                effective = promoted
+                uia_leaf_outranked_bar = True
     if not phrase:
         return None
     base = phrase
     if include_nearby:
-        base = append_nearby_context_comment(base, vision)
-    return _prefix_instruction_vision_mode(base, vision, None)
+        base = append_nearby_context_comment(base, effective)
+    mode_vision = effective
+    if uia_leaf_outranked_bar:
+        # UIA hit a content leaf under the press, so it does not expose this
+        # bar (Explorer's overlay scrollbar). Replay must find it by YOLO+OCR.
+        mode_vision = {**effective, "vision_path": "yolo_ocr"}
+    return _prefix_instruction_vision_mode(base, mode_vision, None)
+
+
+def _vision_with_track_scrollbar_primary(
+    vision: dict[str, Any],
+    *,
+    signals_before: dict[str, Any] | None,
+    signals_after: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Copy of ``vision`` with the track scrollbar promoted over a UIA leaf primary.
+
+    ``ensure_click_primary_candidate`` ranks a UIA EFP leaf (for example a
+    list item) above a YOLO scrollbar even when the press was on the bar, so
+    ``scrollbar_track_percent_phrase`` never sees a scrollbar primary. The bar
+    wins only when ``scrollbar_track`` holds a bar containing the click and the
+    scroll moved without a click side effect (focus or window change). A real
+    item click that merely scrolls the item into view stays a click.
+    Returns ``None`` when the override does not apply.
+    """
+    track = vision.get("scrollbar_track")
+    candidates = vision.get("candidates")
+    local = vision.get("local_cursor")
+    if not isinstance(track, dict):
+        return None
+    if not isinstance(candidates, list) or not candidates:
+        return None
+    if not isinstance(local, (list, tuple)) or len(local) != 2:
+        return None
+    primary = candidates[0]
+    if not isinstance(primary, dict):
+        return None
+    if str(primary.get("class_name") or "").strip() == "scrollbar":
+        return None
+    promoted = _promote_scrollbar_track_candidate(candidates, track)
+    if promoted is candidates:
+        return None
+    bar = promoted[0]
+    if not isinstance(bar, dict) or str(bar.get("class_name") or "").strip() != "scrollbar":
+        return None
+    bbox = bar.get("bbox")
+    if not (isinstance(bbox, (list, tuple)) and len(bbox) >= 4):
+        return None
+    try:
+        bx, by, bw, bh = (int(v) for v in bbox[:4])
+        lx, ly = int(local[0]), int(local[1])
+    except (TypeError, ValueError):
+        return None
+    if not (bx <= lx < bx + bw and by <= ly < by + bh):
+        return None
+
+    from src.recorder.verify_signals import signal_verify_fields
+
+    asserted = signal_verify_fields(signals_before, signals_after, kind="click")
+    if "scroll" not in asserted:
+        return None
+
+    out = dict(vision)
+    out["candidates"] = promoted
+    out["candidate_text"] = _candidate_text_from_dicts(promoted)
+    return out
 
 
 def _finalize_instruction(

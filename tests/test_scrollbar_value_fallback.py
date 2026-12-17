@@ -344,3 +344,145 @@ def test_window_verify_from_debug_scroll_gesture_round_trip() -> None:
     assert "scroll" in reason
     plain = {k: v for k, v in debug.items() if not k.startswith("scroll_gesture")}
     assert "scroll" not in window_verify_from_debug(plain)
+
+
+_AGENT_FG = {
+    "class_name": "TkTopLevel",
+    "title": "電腦使用代理",
+    "process_name": "python.exe",
+}
+
+
+def _uia_leaf_over_bar_vision() -> dict[str, object]:
+    """Vision shaped like event_002: UIA list item outranks the YOLO bar."""
+    bar = {
+        "bbox": [1423, 125, 22, 879],
+        "center": [1434, 564],
+        "class_id": 3,
+        "class_name": "scrollbar",
+        "text": None,
+        "icons": None,
+    }
+    leaf = {
+        "bbox": [339, 470, 1101, 56],
+        "center": [889, 498],
+        "class_id": 0,
+        "class_name": "text",
+        "text": "Video Project.clipchamp",
+        "icons": None,
+        "source": "uia_efp",
+        "uia_control_type": "list_item",
+    }
+    return {
+        "local_cursor": [1431, 500],
+        "vision_path": "uia",
+        "candidates": [leaf, bar],
+        "candidate_text": "",
+        "scrollbar_track": {
+            "bbox": [1423, 125, 22, 879],
+            "axis": "vertical",
+            "percent": 43,
+            "anchor_class": "scrollbar",
+        },
+    }
+
+
+def _track_click_event():
+    from src.recorder.models import RecordedEvent
+
+    return RecordedEvent(
+        index=2,
+        timestamp_utc="t",
+        kind="click",
+        cursor_xy=(1431, 500),
+        button="left",
+        screenshot_path="",
+    )
+
+
+def test_track_click_becomes_drag_when_uia_leaf_outranks_scrollbar() -> None:
+    from src.recorder.analyze import _finish_scrollbar_track_click_drag
+
+    vision = _uia_leaf_over_bar_vision()
+    got = _finish_scrollbar_track_click_drag(
+        _track_click_event(),
+        vision,
+        signals_before=_explorer_signals(13.9),
+        signals_after=_explorer_signals(27.8),
+        include_nearby=False,
+    )
+    assert got == "（YOLO+OCR）從滾動條的13.9%處拖到27.8%處"
+    # The caller's vision is not mutated.
+    assert vision["candidates"][0]["class_name"] == "text"
+
+
+def test_track_click_with_focus_move_stays_a_click() -> None:
+    from src.recorder.analyze import _finish_scrollbar_track_click_drag
+
+    moved_focus = dict(_QUICK_ACCESS_FOCUS, name="ss.txt", control_type="list_item")
+    got = _finish_scrollbar_track_click_drag(
+        _track_click_event(),
+        _uia_leaf_over_bar_vision(),
+        signals_before=_explorer_signals(13.9),
+        signals_after=_explorer_signals(27.8, focused=moved_focus),
+        include_nearby=False,
+    )
+    assert got is None
+
+
+def test_track_click_without_scroll_change_stays_a_click() -> None:
+    from src.recorder.analyze import _finish_scrollbar_track_click_drag
+
+    got = _finish_scrollbar_track_click_drag(
+        _track_click_event(),
+        _uia_leaf_over_bar_vision(),
+        signals_before=_explorer_signals(13.9),
+        signals_after=_explorer_signals(13.9),
+        include_nearby=False,
+    )
+    assert got is None
+
+
+def test_track_click_click_outside_bar_stays_a_click() -> None:
+    from src.recorder.analyze import _finish_scrollbar_track_click_drag
+
+    vision = _uia_leaf_over_bar_vision()
+    vision["local_cursor"] = [900, 500]
+    got = _finish_scrollbar_track_click_drag(
+        _track_click_event(),
+        vision,
+        signals_before=_explorer_signals(13.9),
+        signals_after=_explorer_signals(27.8),
+        include_nearby=False,
+    )
+    assert got is None
+
+
+def test_scroll_assert_survives_recorder_window_before_sample() -> None:
+    from src.recorder.verify_signals import signal_verify_fields
+
+    before = _explorer_signals(
+        0.0,
+        foreground=dict(_AGENT_FG),
+        focused={"name": "桌面 1", "value": "", "control_type": "pane"},
+    )
+    after = _explorer_signals(13.9)
+    fields = signal_verify_fields(before, after, kind="click")
+    assert fields["scroll"] == {"vertical": 13.9}
+    assert fields["foreground"] == _EXPLORER_FG
+
+
+def test_scroll_not_asserted_when_real_foreground_changes() -> None:
+    from src.recorder.verify_signals import signal_verify_fields
+
+    other = {
+        "class_name": "Chrome_WidgetWin_1",
+        "title": "Before",
+        "process_name": "chrome.exe",
+    }
+    fields = signal_verify_fields(
+        _explorer_signals(0.0, foreground=other),
+        _explorer_signals(13.9),
+        kind="click",
+    )
+    assert "scroll" not in fields

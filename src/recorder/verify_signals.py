@@ -1542,13 +1542,17 @@ def signal_verify_fields(
     # click's own side effects (navigation, a focused item scrolled into view)
     # rather than a scrollbar. Without an EFP-confirmed scrollbar press, only
     # assert it when the click left the window and focus where they were.
+    # A before sample taken while the recorder's own window was foreground says
+    # nothing about the target app: its foreground and focus differ from the
+    # after sample only because the press activated the target window.
+    before_is_agent = _is_agent_identity(before_fg)
     scroll_side_effect = (
         kind in CLICK_KINDS
         and not scroll_gesture
         and (
-            "foreground" in fields
+            ("foreground" in fields and not before_is_agent)
             or "click_window" in fields
-            or _click_focus_moved(before, after)
+            or (not before_is_agent and _click_focus_moved(before, after))
         )
     )
     if not scroll_side_effect and (

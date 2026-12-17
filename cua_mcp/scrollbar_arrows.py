@@ -32,17 +32,18 @@ _SCROLL_ARROW_UP_ID = "向上滾動箭頭"
 _SCROLL_ARROW_DOWN_ID = "向下滾動箭頭"
 _SCROLL_ARROW_LEFT_ID = "向左滾動箭頭"
 _SCROLL_ARROW_RIGHT_ID = "向右滾動箭頭"
+# OCR sometimes reads a thin end-cap chevron as a double V (``向上雙V箭頭``).
 _SCROLL_ARROW_UP_IDS: frozenset[str] = frozenset(
-    {"向上三角", "向上V箭頭", _SCROLL_ARROW_UP_ID}
+    {"向上三角", "向上V箭頭", "向上雙V箭頭", _SCROLL_ARROW_UP_ID}
 )
 _SCROLL_ARROW_DOWN_IDS: frozenset[str] = frozenset(
-    {"向下三角", "向下V箭頭", _SCROLL_ARROW_DOWN_ID}
+    {"向下三角", "向下V箭頭", "向下雙V箭頭", _SCROLL_ARROW_DOWN_ID}
 )
 _SCROLL_ARROW_LEFT_IDS: frozenset[str] = frozenset(
-    {"向左三角", "向左V箭頭", _SCROLL_ARROW_LEFT_ID}
+    {"向左三角", "向左V箭頭", "向左雙V箭頭", _SCROLL_ARROW_LEFT_ID}
 )
 _SCROLL_ARROW_RIGHT_IDS: frozenset[str] = frozenset(
-    {"向右三角", "向右V箭頭", _SCROLL_ARROW_RIGHT_ID}
+    {"向右三角", "向右V箭頭", "向右雙V箭頭", _SCROLL_ARROW_RIGHT_ID}
 )
 _SCROLL_ARROW_VERTICAL_IDS: frozenset[str] = (
     _SCROLL_ARROW_UP_IDS | _SCROLL_ARROW_DOWN_IDS

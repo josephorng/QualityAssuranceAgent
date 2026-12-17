@@ -3968,3 +3968,151 @@ def test_stored_unlabeled_tree_item_same_bbox_textbox_takes_uia_path(
     assert move["hub_source"] == "uia_efp"
     assert move["name"] == field_name
     assert move["efp_control_type"] == "input"
+
+
+def test_vision_from_yolo_payload_restores_in_hub_twin() -> None:
+    from src.recorder.vision_context import (
+        _compact_vision_point,
+        _vision_from_yolo_payload,
+    )
+
+    block = {
+        "candidates": [
+            {
+                "bbox": [845, 621, 58, 16],
+                "center": [874, 629],
+                "class_name": "text",
+                "text": "檔案總管",
+            }
+        ],
+        "candidate_text": "檔案總管",
+        "local_cursor": [873, 616],
+        "hub_bbox": [816, 559, 114, 111],
+    }
+    payload = {
+        "candidates": [],
+        "local_cursor": [873, 616],
+        "in_hub_twin_checked": True,
+        "in_hub_twin": block,
+    }
+    vision = _vision_from_yolo_payload(payload)
+    assert vision["in_hub_twin_checked"] is True
+    assert vision["in_hub_twin_vision"]["hub_bbox"] == [816, 559, 114, 111]
+    assert vision["in_hub_twin_vision"]["candidates"] == block["candidates"]
+
+    compact = _compact_vision_point(vision)
+    assert compact["in_hub_twin_checked"] is True
+    assert compact["in_hub_twin_vision"]["hub_bbox"] == [816, 559, 114, 111]
+
+    # Legacy cache payload: no marker, no twin.
+    legacy = _vision_from_yolo_payload({"candidates": [], "local_cursor": [1, 2]})
+    assert "in_hub_twin_checked" not in legacy
+    assert "in_hub_twin_vision" not in legacy
+
+
+def test_build_vision_records_in_hub_twin_for_uia_primary(tmp_path: Path) -> None:
+    """UIA-primary click: far landmark stays in the whole-screen twin only."""
+    run_dir = tmp_path / "in_hub"
+    (run_dir / "screenshots").mkdir(parents=True)
+    (run_dir / "screenshots" / "event_010.jpeg").write_bytes(b"x")
+    stored_efp = {
+        "bbox": [816, 559, 114, 111],
+        "control_type": "hyperlink",
+        "name": "Launch 檔案總管",
+        "value": "",
+        "parents": [],
+    }
+    event = RecordedEvent(
+        index=10,
+        timestamp_utc="t",
+        kind="click",
+        cursor_xy=(873, 616),
+        click_count=1,
+        button="left",
+        screenshot_path=str(run_dir / "screenshots" / "event_010.jpeg"),
+        monitor_offset=(0, 0),
+        element_from_point=dict(stored_efp),
+    )
+    far_line = _detection_from_bbox(
+        (526, 604, 60, 16), YOLO_CLASS_TEXT, text="LINE", source="ocr"
+    )
+    label = _detection_from_bbox(
+        (845, 621, 58, 16), YOLO_CLASS_TEXT, text="檔案總管", source="ocr"
+    )
+    with patch(
+        "src.recorder.vision_context.imread_bgr",
+        return_value=np.zeros((800, 1000, 3), dtype=np.uint8),
+    ), patch(
+        "src.recorder.vision_context._detect_mouse_targets_from_bgr",
+        return_value=[far_line, label],
+    ), patch(
+        "src.recorder.window_snapshot.find_matching_click_window",
+        return_value=None,
+    ):
+        vision = build_vision_context_at_point(
+            event,
+            local_x=873,
+            local_y=616,
+            run_dir=run_dir,
+            persist_debug=True,
+        )
+    assert vision.get("vision_path") == "uia"
+    assert vision["in_hub_twin_checked"] is True
+    in_hub = vision["in_hub_twin_vision"]
+    assert in_hub["hub_bbox"] == [816, 559, 114, 111]
+    texts = {c.get("text") for c in in_hub["candidates"]}
+    assert "檔案總管" in texts and "LINE" not in texts
+    whole = {c.get("text") for c in vision["yolo_ocr_fallback_vision"]["candidates"]}
+    assert "LINE" in whole
+    payload = json.loads(
+        (run_dir / "yolo_ocr" / "event_010.json").read_text(encoding="utf-8")
+    )
+    assert payload["in_hub_twin_checked"] is True
+    assert payload["in_hub_twin"]["hub_bbox"] == [816, 559, 114, 111]
+
+
+def test_build_vision_marks_checked_without_in_hub_twin(tmp_path: Path) -> None:
+    """Hub holds no detection: record the marker only, never a far landmark."""
+    run_dir = tmp_path / "in_hub_none"
+    (run_dir / "screenshots").mkdir(parents=True)
+    (run_dir / "screenshots" / "event_011.jpeg").write_bytes(b"x")
+    event = RecordedEvent(
+        index=11,
+        timestamp_utc="t",
+        kind="click",
+        cursor_xy=(873, 616),
+        click_count=1,
+        button="left",
+        screenshot_path=str(run_dir / "screenshots" / "event_011.jpeg"),
+        monitor_offset=(0, 0),
+        element_from_point={
+            "bbox": [816, 559, 114, 111],
+            "control_type": "hyperlink",
+            "name": "Launch 檔案總管",
+            "value": "",
+            "parents": [],
+        },
+    )
+    far_line = _detection_from_bbox(
+        (526, 604, 60, 16), YOLO_CLASS_TEXT, text="LINE", source="ocr"
+    )
+    with patch(
+        "src.recorder.vision_context.imread_bgr",
+        return_value=np.zeros((800, 1000, 3), dtype=np.uint8),
+    ), patch(
+        "src.recorder.vision_context._detect_mouse_targets_from_bgr",
+        return_value=[far_line],
+    ), patch(
+        "src.recorder.window_snapshot.find_matching_click_window",
+        return_value=None,
+    ):
+        vision = build_vision_context_at_point(
+            event,
+            local_x=873,
+            local_y=616,
+            run_dir=run_dir,
+            persist_debug=False,
+        )
+    assert vision.get("vision_path") == "uia"
+    assert vision["in_hub_twin_checked"] is True
+    assert "in_hub_twin_vision" not in vision

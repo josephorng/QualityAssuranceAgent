@@ -1019,6 +1019,7 @@ def _write_event_analysis(
     """Write ``analysis/event_NNN.json``; return assemble timing profile entries."""
     from src.recorder.compile_tool_calls import compile_tool_calls
     from src.recorder.uia_replay_repair import (
+        apply_in_hub_twin_to_analysis,
         build_yolo_ocr_fallback_from_vision,
         yolo_ocr_fallback_payload,
     )
@@ -1085,6 +1086,13 @@ def _write_event_analysis(
             existing = None
         if isinstance(existing, dict):
             fallback = yolo_ocr_fallback_payload(existing.get("yolo_ocr_fallback"))
+    in_hub_meta: dict[str, Any] = {}
+    apply_in_hub_twin_to_analysis(
+        in_hub_meta,
+        event,
+        vision,
+        run_dir=run_dir or analysis_path.parent.parent,
+    )
     fallback_seconds = _round_seconds(time.perf_counter() - fallback_started)
     profile = list(time_profile or [])
     assemble_seconds = _round_seconds(time.perf_counter() - assemble_started)
@@ -1148,6 +1156,7 @@ def _write_event_analysis(
                 if fallback is not None
                 else {}
             ),
+            **(in_hub_meta if fallback is not None else {}),
             **(
                 {"time_profile": profile}
                 if profile
@@ -1244,6 +1253,7 @@ def _persist_retried_pointer_instruction(
         vision=vision,
     )
     from src.recorder.uia_replay_repair import (
+        apply_in_hub_twin_to_analysis,
         build_yolo_ocr_fallback_from_vision,
         yolo_ocr_fallback_payload,
     )
@@ -1253,6 +1263,7 @@ def _persist_retried_pointer_instruction(
     twin = build_yolo_ocr_fallback_from_vision(event, vision, run_dir=run_dir)
     if twin is not None:
         analysis["yolo_ocr_fallback"] = twin
+        apply_in_hub_twin_to_analysis(analysis, event, vision, run_dir=run_dir)
     elif preserved is not None:
         analysis["yolo_ocr_fallback"] = preserved
     write_json(analysis_path, analysis)

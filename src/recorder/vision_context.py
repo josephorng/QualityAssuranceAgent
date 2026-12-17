@@ -378,6 +378,16 @@ def _vision_from_yolo_payload(payload: dict[str, Any]) -> dict[str, Any]:
     )
     if twin is not None:
         vision["yolo_ocr_fallback_vision"] = twin
+    if payload.get("in_hub_twin_checked"):
+        vision["in_hub_twin_checked"] = True
+    in_hub_twin = _in_hub_twin_vision_from_payload(
+        payload.get("in_hub_twin")
+        if isinstance(payload.get("in_hub_twin"), dict)
+        else None,
+        local_cursor=local_cursor,
+    )
+    if in_hub_twin is not None:
+        vision["in_hub_twin_vision"] = in_hub_twin
     return vision
 
 
@@ -5894,6 +5904,8 @@ def build_vision_context_at_point(
 
     fallback_detections = vision_timing.get("yolo_ocr_fallback_detections")
     yolo_ocr_fallback_vision: dict[str, Any] | None = None
+    in_hub_twin_checked = False
+    in_hub_twin_vision: dict[str, Any] | None = None
     if isinstance(fallback_detections, list) and fallback_detections:
         content_leaves: list[UiDetection] | None = None
         if (
@@ -5912,6 +5924,28 @@ def build_vision_context_at_point(
         persistable = _persistable_yolo_ocr_fallback(yolo_ocr_fallback_vision)
         if persistable is not None:
             payload["yolo_ocr_fallback"] = persistable
+        # In-hub twin: only for a plain UIA-primary click. A hub bbox is the
+        # precondition; the twin itself is omitted when no detection lies in it.
+        hub_bbox = (
+            _uia_primary_hub_bbox(all_detections)
+            if vision_timing.get("vision_path") == "uia" and event.kind != "drag"
+            else None
+        )
+        if hub_bbox is not None:
+            in_hub_twin_checked = True
+            in_hub_twin_vision = _in_hub_twin_vision_from_detections(
+                bgr,
+                fallback_detections,
+                hub_bbox,
+                local_x,
+                local_y,
+            )
+            payload["in_hub_twin_checked"] = True
+            in_hub_block = _persistable_in_hub_twin(in_hub_twin_vision)
+            if in_hub_twin_vision is not None and in_hub_block is None:
+                in_hub_twin_vision = None
+            if in_hub_block is not None:
+                payload["in_hub_twin"] = in_hub_block
 
     if persist_debug:
         suffix = debug_name or ""
@@ -5944,6 +5978,10 @@ def build_vision_context_at_point(
         result["yolo_ocr_fallback_detections"] = fallback_detections
     if yolo_ocr_fallback_vision is not None:
         result["yolo_ocr_fallback_vision"] = yolo_ocr_fallback_vision
+    if in_hub_twin_checked:
+        result["in_hub_twin_checked"] = True
+    if in_hub_twin_vision is not None:
+        result["in_hub_twin_vision"] = in_hub_twin_vision
     return result
 
 
@@ -6174,6 +6212,83 @@ def _yolo_ocr_fallback_vision_from_detections(
     return twin
 
 
+def _uia_primary_hub_bbox(
+    all_detections: list[UiDetection] | None,
+) -> tuple[int, int, int, int] | None:
+    """Local bbox of the UIA primary (first detection) when it is a real hub."""
+    if not all_detections:
+        return None
+    primary = all_detections[0]
+    if str(primary.source or "").strip() not in ("uia", "uia_efp"):
+        return None
+    bx, by, bw, bh = (int(v) for v in primary.bbox)
+    if bw <= 0 or bh <= 0:
+        return None
+    return bx, by, bw, bh
+
+
+def _in_hub_twin_vision_from_detections(
+    bgr: np.ndarray,
+    fallback_detections: list[UiDetection],
+    hub_bbox: tuple[int, int, int, int],
+    local_x: int,
+    local_y: int,
+) -> dict[str, Any] | None:
+    """Build a YOLO+OCR twin whose anchors all lie inside ``hub_bbox``.
+
+    The whole-screen twin may anchor on a distant landmark. This twin keeps only
+    detections whose centre is inside the UIA hub so replay can resolve a glyph
+    inside the matched element without borrowing an unrelated anchor. Returns
+    ``None`` when the hub contains no usable detection.
+    """
+    bx, by, bw, bh = (int(v) for v in hub_bbox)
+    inside = [
+        det
+        for det in fallback_detections
+        if bx <= int(det.cx) < bx + bw and by <= int(det.cy) < by + bh
+    ]
+    if not inside:
+        return None
+    twin = _yolo_ocr_fallback_vision_from_detections(
+        bgr,
+        inside,
+        local_x,
+        local_y,
+    )
+    if twin is None:
+        return None
+    twin["hub_bbox"] = [bx, by, bw, bh]
+    return twin
+
+
+def _persistable_in_hub_twin(
+    vision: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """JSON block for the in-hub twin: the fallback block plus ``hub_bbox``."""
+    block = _persistable_yolo_ocr_fallback(vision)
+    if block is None or not isinstance(vision, dict):
+        return None
+    hub = vision.get("hub_bbox")
+    if isinstance(hub, (list, tuple)) and len(hub) == 4:
+        block["hub_bbox"] = [int(v) for v in hub]
+    return block
+
+
+def _in_hub_twin_vision_from_payload(
+    block: dict[str, Any] | None,
+    *,
+    local_cursor: Any = None,
+) -> dict[str, Any] | None:
+    """Rebuild a compact in-hub twin vision from a persisted block."""
+    twin = _yolo_ocr_fallback_vision_from_payload(block, local_cursor=local_cursor)
+    if twin is None or not isinstance(block, dict):
+        return None
+    hub = block.get("hub_bbox")
+    if isinstance(hub, (list, tuple)) and len(hub) == 4:
+        twin["hub_bbox"] = [int(v) for v in hub]
+    return twin
+
+
 def _compact_vision_point(result: dict[str, Any]) -> dict[str, Any]:
     """Drop heavy fields (bgr/detections) and keep LLM-facing vision payload keys."""
     compact = {
@@ -6193,6 +6308,15 @@ def _compact_vision_point(result: dict[str, Any]) -> dict[str, Any]:
     twin = result.get("yolo_ocr_fallback_vision")
     if isinstance(twin, dict) and isinstance(twin.get("candidates"), list) and twin["candidates"]:
         compact["yolo_ocr_fallback_vision"] = twin
+    if result.get("in_hub_twin_checked"):
+        compact["in_hub_twin_checked"] = True
+    in_hub_twin = result.get("in_hub_twin_vision")
+    if (
+        isinstance(in_hub_twin, dict)
+        and isinstance(in_hub_twin.get("candidates"), list)
+        and in_hub_twin["candidates"]
+    ):
+        compact["in_hub_twin_vision"] = in_hub_twin
     return compact
 
 

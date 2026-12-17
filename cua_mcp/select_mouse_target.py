@@ -5985,14 +5985,48 @@ def _clamp_point_into_bbox_xywh(
     y: int,
     bbox: tuple[int, int, int, int],
 ) -> tuple[int, int]:
-    """Clamp ``(x, y)`` into ``bbox`` using inclusive edges (same as contains)."""
+    """Clamp ``(x, y)`` into ``bbox``, keeping the point on a real hub pixel.
+
+    ``(x, y, w, h)`` covers pixels ``x .. x + w - 1``; the far edge
+    ``x + w`` already belongs to the neighbouring element, so clamp to
+    ``x + w - 1`` / ``y + h - 1``.
+    """
     bx, by, bw, bh = (int(v) for v in bbox)
     if bw <= 0 or bh <= 0:
         return int(x), int(y)
     return (
-        max(bx, min(int(x), bx + bw)),
-        max(by, min(int(y), by + bh)),
+        max(bx, min(int(x), bx + bw - 1)),
+        max(by, min(int(y), by + bh - 1)),
     )
+
+
+# Overshoot beyond the hub (px) that still counts as a near miss worth clamping
+# to the edge; anything farther means the twin offset is unrelated to the hub.
+_TWIN_CLAMP_MAX_OVERSHOOT_PX = 12
+
+
+def _contain_twin_point_in_hub(
+    x: int,
+    y: int,
+    bbox: tuple[int, int, int, int],
+    *,
+    max_overshoot: int = _TWIN_CLAMP_MAX_OVERSHOOT_PX,
+) -> tuple[int, int, str]:
+    """Pull a twin+offset point back into ``bbox``; returns ``(x, y, mode)``.
+
+    Small overshoot is clamped to the nearest hub pixel (``mode="edge"``). A
+    point far outside the hub is not a near miss, so the hub centre is used
+    instead of an edge pixel (``mode="center"``).
+    """
+    bx, by, bw, bh = (int(v) for v in bbox)
+    if bw <= 0 or bh <= 0:
+        return int(x), int(y), "edge"
+    over_x = max(bx - int(x), int(x) - (bx + bw - 1), 0)
+    over_y = max(by - int(y), int(y) - (by + bh - 1), 0)
+    if max(over_x, over_y) > max(0, int(max_overshoot)):
+        return bx + bw // 2, by + bh // 2, "center"
+    clamped_x, clamped_y = _clamp_point_into_bbox_xywh(x, y, bbox)
+    return clamped_x, clamped_y, "edge"
 
 
 # Twin methods where the click origin is the in-hub YOLO/OCR glyph (not synth).
@@ -6124,6 +6158,62 @@ _EFP_SUBTARGET_GATE_PAD_PX = 12
 # than the select gate so left/right chrome glyphs still land in-frame without
 # running Stage-1 on the whole maximized client area.
 _EFP_SUBTARGET_YOLO_CROP_PAD_PX = 48
+
+
+def _twin_anchor_fits_hub(
+    offset_dx: int,
+    offset_dy: int,
+    hub_bbox: tuple[int, int, int, int] | None,
+    *,
+    pad: int = _EFP_SUBTARGET_GATE_PAD_PX,
+) -> bool:
+    """True when a twin anchor with this offset can lie inside ``hub_bbox``.
+
+    The recorded click was inside the UIA hub, so an anchor that is also inside
+    the hub is at most ``hub_w`` / ``hub_h`` away from the click. A larger
+    offset means the anchor is a landmark outside the hub (for example
+    ``「LINE」文字右方317個像素`` on a 114x111 tile) and the in-hub subtarget
+    path must not treat any box in the hub as that anchor.
+    """
+    if hub_bbox is None:
+        return True
+    _bx, _by, bw, bh = (int(v) for v in hub_bbox)
+    if bw <= 0 or bh <= 0:
+        return True
+    p = max(0, int(pad))
+    return abs(int(offset_dx)) <= bw + p and abs(int(offset_dy)) <= bh + p
+
+
+def _select_in_hub_twin(
+    ocr_fallback: Any | None,
+    hub_bbox: tuple[int, int, int, int] | None,
+) -> tuple[Any | None, str]:
+    """Pick the twin the in-hub subtarget path may use for a matched UIA hub.
+
+    Returns ``(twin_or_None, reason)``. ``None`` means skip the in-hub twin and
+    keep the normal UIA hit. Recordings that carry an ``in_hub_twin`` use only
+    that twin; recordings made after in-hub twins existed but without one have
+    no usable in-hub anchor. Legacy recordings reuse the whole-screen fallback
+    but only when its anchor offset can fit inside the hub.
+    """
+    if ocr_fallback is None:
+        return None, "no_fallback"
+    in_hub = getattr(ocr_fallback, "in_hub", None)
+    if in_hub is not None:
+        candidate: Any = in_hub
+        source = "in_hub_twin"
+    elif bool(getattr(ocr_fallback, "in_hub_checked", False)):
+        return None, "recording has no in-hub twin"
+    else:
+        candidate = ocr_fallback
+        source = "legacy_fallback"
+    dx, dy = _twin_offsets_from_ocr_fallback(candidate)
+    if not _twin_anchor_fits_hub(dx, dy, hub_bbox):
+        return None, (
+            f"twin anchor outside hub: offset=({dx},{dy}) "
+            f"hub={list(hub_bbox) if hub_bbox is not None else None!r}"
+        )
+    return candidate, source
 
 
 def _pad_bbox_xywh(
@@ -9423,10 +9513,32 @@ async def _find_mouse_point_attempt(
             "landmark_efp_neighbor_hit",
             "uia_data_item_name_hit",
         )
+        # In-hub twin gate: the subtarget path may only use a twin whose anchor
+        # can lie inside the matched UIA hub. A whole-screen fallback anchored
+        # on a distant landmark must never be applied to a box in the hub.
+        in_hub_twin_fb: Any | None = None
+        skip_in_hub_twin = False
+        if (
+            uia_first_chosen is not None
+            and ocr_fallback is not None
+            and not (skip_yolo_subtarget or commit_efp_synth)
+        ):
+            in_hub_twin_fb, in_hub_twin_reason = _select_in_hub_twin(
+                ocr_fallback,
+                tuple(int(v) for v in uia_first_chosen.bbox),
+            )
+            if in_hub_twin_fb is None:
+                skip_in_hub_twin = True
+                _log_info(
+                    "move_mouse uia_yolo_subtarget skipped: "
+                    f"{in_hub_twin_reason}; using UIA hit "
+                    f"center=[{uia_first_chosen.cx},{uia_first_chosen.cy}]"
+                )
         if uia_first_chosen is not None and (
             ocr_fallback is None
             or skip_yolo_subtarget
             or commit_efp_synth
+            or skip_in_hub_twin
         ):
             if constellation_yolo_dets:
                 detections = _sort_detections_reading_order(
@@ -9517,9 +9629,13 @@ async def _find_mouse_point_attempt(
             # Defer OCR so a unique in-box box of the fallback target class can
             # skip it (even when nearby landmarks inflate the OCR plan to both
             # TEXT and ELEMENT). Multiple in-box boxes of that class need OCR.
+            # ``sub_fb`` is the twin cleared by ``_select_in_hub_twin`` (the
+            # recorded ``in_hub_twin`` or a legacy fallback whose anchor fits
+            # the hub). ``ocr_fallback`` stays the whole-screen fallback.
+            sub_fb = in_hub_twin_fb if in_hub_twin_fb is not None else ocr_fallback
             fb_plan = _mouse_vision_plan(
-                ocr_fallback.instruction,
-                list(ocr_fallback.nearby_objects) or None,
+                sub_fb.instruction,
+                list(sub_fb.nearby_objects) or None,
             )
             (
                 fb_anchor,
@@ -9529,14 +9645,14 @@ async def _find_mouse_point_attempt(
                 _fb_char,
                 _fb_occ,
                 _fb_track,
-            ) = parse_mouse_target_instruction(ocr_fallback.instruction)
+            ) = parse_mouse_target_instruction(sub_fb.instruction)
             _notify_replay_phase("選取 · 子目標", vision_path="uia_yolo_subtarget")
             subtarget_yolo_roi = _subtarget_yolo_roi_screen_xyxy(uia_first_chosen)
             # Subtarget twins are text / icon glyphs inside the hub; the live UIA
             # input/scrollbar FindAll never feeds them (and found 0 boxes in 5s+).
             sub_scan_needed, _sub_scan_reason = _live_uia_scan_needed(
-                ocr_fallback.instruction,
-                list(ocr_fallback.nearby_objects) or None,
+                sub_fb.instruction,
+                list(sub_fb.nearby_objects) or None,
                 None,
             )
             vision = await asyncio.to_thread(
@@ -9551,7 +9667,7 @@ async def _find_mouse_point_attempt(
                 click_window=click_window,
                 caption_roi_screen=caption_roi_screen,
                 yolo_roi_screen=subtarget_yolo_roi,
-                landmark_geometry=ocr_fallback.landmark_geometry,
+                landmark_geometry=sub_fb.landmark_geometry,
                 defer_ocr=True,
                 **_live_uia_scan_kwargs(sub_scan_needed),
                 **_yolo_prefetch_kwargs(yolo_prefetch),
@@ -9860,6 +9976,27 @@ async def _find_mouse_point_attempt(
                         preferred_cls,
                     )
                 if unique_box is not None:
+                    # Backstop: only treat the sole in-hub box as the twin
+                    # anchor when the twin offset keeps the click inside the
+                    # hub. Otherwise the anchor is not this box; run OCR.
+                    twin_dx, twin_dy = _twin_offsets_from_ocr_fallback(sub_fb)
+                    twin_point = (
+                        int(unique_box.cx) + int(twin_dx),
+                        int(unique_box.cy) + int(twin_dy),
+                    )
+                    if not _leaf_bbox_contains_point(
+                        uia_first_chosen.bbox, twin_point[0], twin_point[1]
+                    ):
+                        _log_info(
+                            "move_mouse uia_yolo_subtarget unique_box_skip_ocr "
+                            "rejected: twin offset leaves hub "
+                            f"box=[{unique_box.cx},{unique_box.cy}] "
+                            f"offset=({twin_dx},{twin_dy}) "
+                            f"hub={list(uia_first_chosen.bbox)!r}; "
+                            "running OCR"
+                        )
+                        unique_box = None
+                if unique_box is not None:
                     chosen, method = _choose_uia_yolo_subtarget_in_hub(
                         hub=sub_hub,
                         labeled_detections=[],
@@ -9874,7 +10011,7 @@ async def _find_mouse_point_attempt(
                         twin_containment_hub = uia_first_chosen
                         adopted = _adopt_twin_glyph_offsets(
                             method=method,
-                            ocr_fallback=ocr_fallback,
+                            ocr_fallback=sub_fb,
                         )
                         if adopted is not None:
                             offset_dx, offset_dy, offset_from_twin_fallback = (
@@ -10089,7 +10226,7 @@ async def _find_mouse_point_attempt(
                             twin_containment_hub = uia_first_chosen
                             adopted = _adopt_twin_glyph_offsets(
                                 method=method,
-                                ocr_fallback=ocr_fallback,
+                                ocr_fallback=sub_fb,
                             )
                             if adopted is not None:
                                 (
@@ -10548,13 +10685,13 @@ async def _find_mouse_point_attempt(
         elif twin_containment_hub is not None and not _leaf_bbox_contains_point(
             twin_containment_hub.bbox, int(resolved_x), int(resolved_y)
         ):
-            clamped_x, clamped_y = _clamp_point_into_bbox_xywh(
+            clamped_x, clamped_y, clamp_mode = _contain_twin_point_in_hub(
                 resolved_x, resolved_y, twin_containment_hub.bbox
             )
             _log_info(
                 "move_mouse clamp twin+offset into EFP hub "
                 f"from=[{resolved_x},{resolved_y}] "
-                f"to=[{clamped_x},{clamped_y}] "
+                f"to=[{clamped_x},{clamped_y}] mode={clamp_mode} "
                 f"hub={list(twin_containment_hub.bbox)!r}"
             )
             resolved_x, resolved_y = clamped_x, clamped_y
@@ -11061,10 +11198,25 @@ async def _find_mouse_point_attempt(
                         recorded_efp_name, recorded_efp_value
                     )
                 )
+                hub_fb: Any | None = None
                 if ocr_fallback is not None and not empty_efp_space:
+                    hub_fb, hub_fb_reason = _select_in_hub_twin(
+                        ocr_fallback,
+                        tuple(int(v) for v in chosen.bbox),
+                    )
+                    if hub_fb is None:
+                        _log_info(
+                            "move_mouse: anchor_efp_pick twin skipped: "
+                            f"{hub_fb_reason}"
+                        )
+                        if offset_from_twin_fallback:
+                            offset_dx = 0
+                            offset_dy = 0
+                            offset_from_twin_fallback = False
+                if hub_fb is not None:
                     fb_anchor_ref = str(
                         parse_mouse_target_instruction(
-                            str(ocr_fallback.instruction or "")
+                            str(hub_fb.instruction or "")
                         )[0]
                         or ""
                     )
@@ -11094,7 +11246,7 @@ async def _find_mouse_point_attempt(
                         twin_containment_hub = hub_before_twin
                         adopted = _adopt_twin_glyph_offsets(
                             method=twin_method,
-                            ocr_fallback=ocr_fallback,
+                            ocr_fallback=hub_fb,
                         )
                         if adopted is not None:
                             offset_dx, offset_dy, offset_from_twin_fallback = (
@@ -11244,13 +11396,13 @@ async def _find_mouse_point_attempt(
     if twin_containment_hub is not None and not _leaf_bbox_contains_point(
         twin_containment_hub.bbox, int(resolved_x), int(resolved_y)
     ):
-        clamped_x, clamped_y = _clamp_point_into_bbox_xywh(
+        clamped_x, clamped_y, clamp_mode = _contain_twin_point_in_hub(
             resolved_x, resolved_y, twin_containment_hub.bbox
         )
         _log_info(
             "move_mouse clamp twin+offset into EFP hub "
             f"from=[{resolved_x},{resolved_y}] "
-            f"to=[{clamped_x},{clamped_y}] "
+            f"to=[{clamped_x},{clamped_y}] mode={clamp_mode} "
             f"hub={list(twin_containment_hub.bbox)!r}"
         )
         resolved_x, resolved_y = clamped_x, clamped_y

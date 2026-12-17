@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -74,6 +74,10 @@ class YoloOcrMoveFallback:
     nearby_objects: tuple[str, ...] = ()
     landmark_geometry: dict[str, Any] | None = None
     hub_source: str | None = None
+    # Twin whose anchors all lie inside the UIA hub (recorded as ``in_hub_twin``).
+    in_hub: "YoloOcrMoveFallback | None" = None
+    # True when the recording was made with in-hub twins (even if none was kept).
+    in_hub_checked: bool = False
 
 
 _repair_slots: ContextVar[list[UiaReplayRepairRequest | None] | None] = ContextVar(
@@ -276,6 +280,93 @@ def build_yolo_ocr_fallback_from_vision(
     }
 
 
+def build_in_hub_twin_from_vision(
+    event: RecordedEvent,
+    vision: dict[str, Any] | None,
+    *,
+    run_dir: Path | None = None,
+) -> dict[str, Any] | None:
+    """Compile the in-hub YOLO+OCR twin from ``vision["in_hub_twin_vision"]``.
+
+    The twin is built only from detections inside the UIA hub, so its anchor
+    can never be a landmark outside the matched element. ``None`` when the
+    recording has no hub or the hub held no usable detection.
+    """
+    if not isinstance(vision, dict) or event.kind == "drag":
+        return None
+    twin = vision.get("in_hub_twin_vision")
+    if not isinstance(twin, dict):
+        return None
+    candidates = twin.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        return None
+    from src.recorder.vision_context import trim_vision_candidates_near_click
+
+    twin_vision = {**twin, "vision_path": "yolo_ocr"}
+    twin_vision.pop("vision_path_reason", None)
+    trimmed = trim_vision_candidates_near_click(twin_vision)
+    if isinstance(trimmed, dict):
+        twin_vision = trimmed
+    from src.recorder.analyze import rebuild_pointer_instruction
+    from src.recorder.compile_tool_calls import compile_tool_calls
+
+    resolved_run_dir = Path(run_dir) if run_dir is not None else None
+    instruction = rebuild_pointer_instruction(
+        event,
+        twin_vision,
+        None,
+        include_nearby=True,
+        run_dir=resolved_run_dir,
+    )
+    if not isinstance(instruction, str) or not instruction.strip():
+        return None
+    if not _yolo_ocr_mode(instruction):
+        from cua_mcp.instruction_offset import vision_mode_prefix
+
+        instruction = vision_mode_prefix("yolo_ocr") + instruction.lstrip()
+    calls = compile_tool_calls(
+        event,
+        instruction.strip(),
+        vision=twin_vision,
+        run_dir=resolved_run_dir,
+    )
+    if not calls:
+        return None
+    payload: dict[str, Any] = {
+        "instruction": instruction.strip(),
+        "tool_calls": calls,
+    }
+    hub = twin.get("hub_bbox")
+    if isinstance(hub, (list, tuple)) and len(hub) == 4:
+        payload["hub_bbox"] = [int(v) for v in hub]
+    return payload
+
+
+def apply_in_hub_twin_to_analysis(
+    analysis: dict[str, Any],
+    event: RecordedEvent,
+    vision: dict[str, Any] | None,
+    *,
+    run_dir: Path | None = None,
+) -> None:
+    """Write ``in_hub_twin`` / ``in_hub_twin_checked`` onto ``analysis`` in place.
+
+    ``in_hub_twin_checked`` marks a recording made with in-hub twins, so replay
+    can tell "no usable in-hub anchor" apart from a legacy recording.
+    """
+    checked = isinstance(vision, dict) and bool(vision.get("in_hub_twin_checked"))
+    twin = build_in_hub_twin_from_vision(event, vision, run_dir=run_dir)
+    if twin is not None:
+        analysis["in_hub_twin"] = twin
+        analysis["in_hub_twin_checked"] = True
+        return
+    analysis.pop("in_hub_twin", None)
+    if checked:
+        analysis["in_hub_twin_checked"] = True
+    else:
+        analysis.pop("in_hub_twin_checked", None)
+
+
 def backfill_yolo_ocr_fallbacks(run_dir: Path) -> int:
     """Store a report.json YOLO+OCR line onto a repaired analysis that lost it.
 
@@ -351,6 +442,22 @@ def _drag_pins_destination_without_resolve(args: dict[str, Any]) -> bool:
     return start_pct is not None and end_pct is not None
 
 
+def _in_hub_move_fallback(value: Any) -> YoloOcrMoveFallback | None:
+    """Parse a stored ``in_hub_twin`` payload into a move fallback."""
+    payload = yolo_ocr_fallback_payload(value)
+    if payload is None:
+        return None
+    for item in payload["tool_calls"]:
+        if not isinstance(item, dict) or str(item.get("name") or "") != "move_mouse":
+            continue
+        args = item.get("arguments")
+        if isinstance(args, dict):
+            return _move_fallback_from_args(
+                args, instruction_key="instruction", nearby_key="nearby_objects"
+            )
+    return None
+
+
 def yolo_ocr_fallback_slots(
     recording_dir: Path,
     event_index: int,
@@ -378,6 +485,13 @@ def yolo_ocr_fallback_slots(
                 return item
         return None
 
+    in_hub_checked = bool(
+        isinstance(analysis, dict) and analysis.get("in_hub_twin_checked")
+    )
+    in_hub_fallback = _in_hub_move_fallback(
+        analysis.get("in_hub_twin") if isinstance(analysis, dict) else None
+    )
+
     slots: list[YoloOcrMoveFallback | None] = []
     for call in calls:
         if not isinstance(call, dict):
@@ -386,13 +500,20 @@ def yolo_ocr_fallback_slots(
         if name == "move_mouse":
             found = take_named("move_mouse")
             args = found.get("arguments") if isinstance(found, dict) else None
-            slots.append(
+            move_fb = (
                 _move_fallback_from_args(
                     args, instruction_key="instruction", nearby_key="nearby_objects"
                 )
                 if isinstance(args, dict)
                 else None
             )
+            if move_fb is not None and (in_hub_checked or in_hub_fallback is not None):
+                move_fb = replace(
+                    move_fb,
+                    in_hub=in_hub_fallback,
+                    in_hub_checked=True,
+                )
+            slots.append(move_fb)
         elif name == "drag":
             found = take_named("drag")
             args = found.get("arguments") if isinstance(found, dict) else None

@@ -8396,11 +8396,12 @@ def _ocr_pending_for_boxes(
     )
 
 
-def test_clamp_point_into_bbox_xywh_inclusive_edges() -> None:
+def test_clamp_point_into_bbox_xywh_stays_on_hub_pixels() -> None:
     from cua_mcp.select_mouse_target import _clamp_point_into_bbox_xywh
 
     assert _clamp_point_into_bbox_xywh(50, 50, (100, 100, 50, 50)) == (100, 100)
-    assert _clamp_point_into_bbox_xywh(200, 200, (100, 100, 50, 50)) == (150, 150)
+    # Far edge x + w belongs to the neighbour; clamp to x + w - 1.
+    assert _clamp_point_into_bbox_xywh(200, 200, (100, 100, 50, 50)) == (149, 149)
     assert _clamp_point_into_bbox_xywh(120, 130, (100, 100, 50, 50)) == (120, 130)
 
 
@@ -9252,6 +9253,271 @@ async def test_uia_hit_with_fallback_ambiguous_keeps_uia_center(
     assert deferred_calls == ["finish_deferred"]
 
 
+_FAR_LANDMARK_TWIN = (
+    "（YOLO+OCR）將滑鼠移到「LINE」文字右方317個像素的位置，並點擊滑鼠一下。"
+)
+
+
+async def _find_point_with_hub_twin(
+    monkeypatch: pytest.MonkeyPatch,
+    fallback,
+    *,
+    hub_bbox: tuple[int, int, int, int],
+    boxes: list[tuple[tuple[int, int, int, int], int]],
+    deferred_result: list | None = None,
+):
+    """Run ``find_mouse_point`` on a UIA hub with in-hub YOLO boxes.
+
+    Returns ``(found, finish_calls, deferred_calls)``. ``finish_calls`` counts
+    subtarget YOLO passes; ``deferred_calls`` counts OCR finishes.
+    """
+    import numpy as np
+
+    from cua_mcp import select_mouse_target as smt
+    from src.recorder.uia_replay_repair import bind_yolo_ocr_fallbacks
+
+    uia_row = _detection_from_bbox(
+        hub_bbox, YOLO_CLASS_TEXT, text="Launch 檔案總管", source="uia"
+    )
+    finish_calls: list[str] = []
+    deferred_calls: list[str] = []
+
+    def fake_grab(*_a, **_k):
+        frame = np.zeros((400, 400, 3), dtype=np.uint8)
+        return [1], ["shot.png"], [(1, frame)], 0.01
+
+    def fake_finish(*_a, **_k):
+        finish_calls.append("finish")
+        pending = _ocr_pending_for_boxes(boxes)
+        timing = {
+            "capture_s": 0.01,
+            "yolo_s": 0.05,
+            "line_s": 0.0,
+            "uia_input_s": 0.0,
+            "uia_scrollbar_s": 0.0,
+            "uia_text_s": 0.0,
+            "ocr_s": 0.0,
+            "icon_ocr_retry_s": 0.0,
+            "total_s": 0.05,
+            "_ocr_pending": [pending],
+        }
+        frame = np.zeros((400, 400, 3), dtype=np.uint8)
+        return [1], ["shot.png"], [(1, frame)], [], timing
+
+    def fake_finish_deferred(pendings, *, timing_base, vision_path=None):
+        deferred_calls.append("finish_deferred")
+        timing = dict(timing_base)
+        if vision_path is not None:
+            timing["vision_path"] = vision_path
+        return list(deferred_result or []), timing
+
+    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
+    monkeypatch.setattr(
+        smt, "_uia_only_detections_for_click_window", lambda *_a, **_k: [uia_row]
+    )
+    monkeypatch.setattr(
+        smt, "_try_uia_first_unique_select", lambda *_a, **_k: (uia_row, "hit")
+    )
+    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
+    monkeypatch.setattr(smt, "_finish_deferred_ocr_pendings", fake_finish_deferred)
+    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+
+    with bind_yolo_ocr_fallbacks([fallback]):
+        found = await smt.find_mouse_point(
+            "（UIA）將滑鼠移到「Launch 檔案總管」超連結",
+            click_window={
+                "hwnd": 5,
+                "title": "搜尋",
+                "process_name": "SearchHost.exe",
+                "rect": [0, 0, 400, 400],
+            },
+            vision_mode="uia",
+            anchor_text="Launch 檔案總管",
+            control_type="hyperlink",
+        )
+    return found, finish_calls, deferred_calls, uia_row
+
+
+def test_twin_anchor_fits_hub_geometry() -> None:
+    from cua_mcp.select_mouse_target import _twin_anchor_fits_hub
+
+    hub = (816, 559, 114, 111)
+    assert not _twin_anchor_fits_hub(317, 0, hub)
+    assert _twin_anchor_fits_hub(20, 0, hub)
+    # Boundary is hub size plus the 12px gate pad.
+    assert _twin_anchor_fits_hub(114 + 12, 0, hub)
+    assert not _twin_anchor_fits_hub(114 + 13, 0, hub)
+    assert _twin_anchor_fits_hub(0, -(111 + 12), hub)
+    assert not _twin_anchor_fits_hub(0, 111 + 13, hub)
+    # Unknown / degenerate hubs never reject.
+    assert _twin_anchor_fits_hub(317, 0, None)
+    assert _twin_anchor_fits_hub(317, 0, (0, 0, 0, 0))
+
+
+def test_contain_twin_point_in_hub_edge_and_center() -> None:
+    from cua_mcp.select_mouse_target import _contain_twin_point_in_hub
+
+    hub = (816, 559, 114, 111)
+    # Far offset is not a near miss: use the hub centre, never an edge pixel.
+    assert _contain_twin_point_in_hub(1191, 629, hub) == (873, 614, "center")
+    # Small overshoot clamps to the last hub pixel, not the neighbour's.
+    assert _contain_twin_point_in_hub(935, 629, hub) == (929, 629, "edge")
+    assert _contain_twin_point_in_hub(810, 560, hub) == (816, 560, "edge")
+
+
+def test_select_in_hub_twin_variants() -> None:
+    from cua_mcp.select_mouse_target import _select_in_hub_twin
+    from src.recorder.uia_replay_repair import YoloOcrMoveFallback
+
+    hub = (816, 559, 114, 111)
+    far = YoloOcrMoveFallback(instruction=_FAR_LANDMARK_TWIN)
+    near = YoloOcrMoveFallback(
+        instruction="（YOLO+OCR）將滑鼠移到「資料夾」圖示，並點擊滑鼠一下。"
+    )
+
+    # Legacy recording: far anchor rejected, in-hub anchor kept.
+    assert _select_in_hub_twin(far, hub)[0] is None
+    assert _select_in_hub_twin(near, hub)[0] is near
+    # Recording with an in_hub_twin uses only that twin.
+    with_in_hub = YoloOcrMoveFallback(
+        instruction=_FAR_LANDMARK_TWIN, in_hub=near, in_hub_checked=True
+    )
+    assert _select_in_hub_twin(with_in_hub, hub)[0] is near
+    # Recording made with in-hub twins but none usable: skip the twin.
+    checked_only = YoloOcrMoveFallback(
+        instruction=near.instruction, in_hub_checked=True
+    )
+    twin, reason = _select_in_hub_twin(checked_only, hub)
+    assert twin is None and "no in-hub twin" in reason
+    assert _select_in_hub_twin(None, hub)[0] is None
+
+
+@pytest.mark.asyncio
+async def test_far_landmark_twin_does_not_misclick_tile_edge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """「LINE」+317px twin on a 114x111 tile must click inside the tile."""
+    from src.recorder.uia_replay_repair import YoloOcrMoveFallback
+
+    hub = (816, 559, 114, 111)
+    label_box = (845, 621, 58, 16)  # the tile's own label, sole text box
+    found, finish_calls, deferred_calls, uia_row = await _find_point_with_hub_twin(
+        monkeypatch,
+        YoloOcrMoveFallback(instruction=_FAR_LANDMARK_TWIN),
+        hub_bbox=hub,
+        boxes=[(label_box, YOLO_CLASS_TEXT)],
+    )
+    assert found is not None
+    x, y = found[0], found[1]
+    assert (x, y) == (uia_row.cx, uia_row.cy)
+    assert hub[0] <= x < hub[0] + hub[2]
+    assert hub[1] <= y < hub[1] + hub[3]
+    assert finish_calls == []
+    assert deferred_calls == []
+
+
+@pytest.mark.asyncio
+async def test_in_hub_twin_overrides_far_whole_screen_anchor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A recorded in_hub_twin is used even when the whole-screen twin is far."""
+    from src.recorder.uia_replay_repair import YoloOcrMoveFallback
+
+    hub = (816, 559, 114, 111)
+    label_box = (845, 621, 58, 16)
+    in_hub = YoloOcrMoveFallback(
+        instruction="（YOLO+OCR）將滑鼠移到「檔案總管」文字，並點擊滑鼠一下。"
+    )
+    found, finish_calls, deferred_calls, _uia_row = await _find_point_with_hub_twin(
+        monkeypatch,
+        YoloOcrMoveFallback(
+            instruction=_FAR_LANDMARK_TWIN, in_hub=in_hub, in_hub_checked=True
+        ),
+        hub_bbox=hub,
+        boxes=[(label_box, YOLO_CLASS_TEXT)],
+    )
+    assert found is not None
+    assert found[0:2] == (874, 629)  # centre of the sole in-hub text box
+    assert found[2]["selection_method"] == "uia_yolo_subtarget"
+    assert finish_calls == ["finish"]
+    assert deferred_calls == []
+
+
+@pytest.mark.asyncio
+async def test_checked_recording_without_in_hub_twin_keeps_uia_hit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No usable in-hub anchor was recorded: keep the UIA hit, skip the twin."""
+    from src.recorder.uia_replay_repair import YoloOcrMoveFallback
+
+    hub = (816, 559, 114, 111)
+    found, finish_calls, deferred_calls, uia_row = await _find_point_with_hub_twin(
+        monkeypatch,
+        YoloOcrMoveFallback(
+            instruction="（YOLO+OCR）將滑鼠移到「檔案總管」文字，並點擊滑鼠一下。",
+            in_hub_checked=True,
+        ),
+        hub_bbox=hub,
+        boxes=[((845, 621, 58, 16), YOLO_CLASS_TEXT)],
+    )
+    assert found is not None
+    assert found[0:2] == (uia_row.cx, uia_row.cy)
+    assert finish_calls == []
+    assert deferred_calls == []
+
+
+@pytest.mark.asyncio
+async def test_unique_box_in_hub_offset_still_skips_ocr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A twin offset that stays in the hub keeps the unique-box OCR skip."""
+    from src.recorder.uia_replay_repair import YoloOcrMoveFallback
+
+    hub = (10, 10, 120, 28)
+    text_box = (14, 14, 40, 14)  # centre (34, 21); +30px stays inside the hub
+    found, finish_calls, deferred_calls, _uia_row = await _find_point_with_hub_twin(
+        monkeypatch,
+        YoloOcrMoveFallback(
+            instruction=(
+                "（YOLO+OCR）將滑鼠移到「龜速」文字右方30個像素的位置，並點擊滑鼠一下。"
+            )
+        ),
+        hub_bbox=hub,
+        boxes=[(text_box, YOLO_CLASS_TEXT)],
+    )
+    assert found is not None
+    assert found[0:2] == (64, 21)
+    assert found[2]["selection_method"] == "uia_yolo_subtarget"
+    assert finish_calls == ["finish"]
+    assert deferred_calls == []
+
+
+@pytest.mark.asyncio
+async def test_unique_box_offset_leaving_hub_runs_ocr_instead(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Offset fits the hub size but the box position pushes it out: run OCR."""
+    from src.recorder.uia_replay_repair import YoloOcrMoveFallback
+
+    hub = (10, 10, 120, 28)
+    text_box = (100, 14, 50, 14)  # centre (125, 21); +100px leaves the hub
+    found, finish_calls, deferred_calls, _uia_row = await _find_point_with_hub_twin(
+        monkeypatch,
+        YoloOcrMoveFallback(
+            instruction=(
+                "（YOLO+OCR）將滑鼠移到「龜速」文字右方100個像素的位置，並點擊滑鼠一下。"
+            )
+        ),
+        hub_bbox=hub,
+        boxes=[(text_box, YOLO_CLASS_TEXT)],
+    )
+    assert found is not None
+    assert finish_calls == ["finish"]
+    assert deferred_calls == ["finish_deferred"]
+    assert hub[0] <= found[0] < hub[0] + hub[2]
+    assert hub[1] <= found[1] < hub[1] + hub[3]
+
+
 @pytest.mark.asyncio
 async def test_uia_efp_hit_coreinput_soft_miss_keeps_uia_center(
     monkeypatch: pytest.MonkeyPatch,
@@ -9501,7 +9767,7 @@ async def test_efp_path_hit_unique_twin_applies_twin_relative_offset(
 async def test_efp_path_hit_twin_offset_clamped_into_hub(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Twin + large offset that would leave hub is clamped to hub edge."""
+    """Twin offset that slightly overshoots the hub is clamped to the last hub pixel."""
     import numpy as np
 
     from cua_mcp import select_mouse_target as smt
@@ -9561,7 +9827,10 @@ async def test_efp_path_hit_twin_offset_clamped_into_hub(
     monkeypatch.setattr(
         smt,
         "_finish_deferred_ocr_pendings",
-        lambda pendings, *, timing_base: ([twin], {**timing_base, "ocr_s": 0.02}),
+        lambda pendings, *, timing_base, vision_path=None: (
+            [twin],
+            {**timing_base, "ocr_s": 0.02},
+        ),
     )
     monkeypatch.setattr(
         smt,
@@ -9579,7 +9848,7 @@ async def test_efp_path_hit_twin_offset_clamped_into_hub(
 
     fallback = YoloOcrMoveFallback(
         instruction=(
-            "（YOLO+OCR）將滑鼠移到「空自活頁簿」文字右方500個像素的位置，"
+            "（YOLO+OCR）將滑鼠移到「空自活頁簿」文字右方80個像素的位置，"
             "並點擊滑鼠一下。"
         ),
     )
@@ -9606,8 +9875,9 @@ async def test_efp_path_hit_twin_offset_clamped_into_hub(
         "uia_yolo_subtarget_efp_ocr",
     )
     assert smt._leaf_bbox_contains_point(hub.bbox, gx, gy)
-    # Clamped to right edge of hub (x + w = 200).
-    assert gx == 200
+    # Twin x 130 + 80 = 210 overshoots by 11px: clamped to the last hub pixel
+    # (x + w - 1 = 199), not the neighbouring element's first pixel.
+    assert gx == 199
     assert gy == twin.cy
 
 

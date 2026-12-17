@@ -522,3 +522,149 @@ def test_drag_scrollbar_absolute_reports_thumb_refresh(
     assert out["settle_ok"] is True
     assert out["thumb_refresh_clicked"] is True
     assert out["thumb_refresh_xy"] == {"x": 1732, "y": 510}
+
+
+# --- Failed-actor rescue via the recorded scroll_host ---------------------------
+
+_HOST = {
+    "control_type": "list",
+    "automation_id": "HomeListView",
+    "class_name": "ListView",
+    "axes": ["vertical"],
+}
+
+
+def test_scroll_host_rescue_eligible_needs_host_and_scroll() -> None:
+    from src.brain.module import _scroll_host_rescue_eligible
+
+    assert _scroll_host_rescue_eligible(
+        {"scroll": {"vertical": 13.8}, "scroll_host": dict(_HOST)}
+    )
+    assert not _scroll_host_rescue_eligible({"scroll": {"vertical": 13.8}})
+    assert not _scroll_host_rescue_eligible(
+        {"scroll": {"vertical": 13.8}, "scroll_host": {}}
+    )
+    assert not _scroll_host_rescue_eligible({"scroll_host": dict(_HOST)})
+    assert not _scroll_host_rescue_eligible({})
+
+
+@pytest.mark.asyncio
+async def test_retry_set_recorded_scroll_host_only_never_uses_a_point(
+    monkeypatch,
+) -> None:
+    brain = _brain()
+    calls: list[dict] = []
+
+    def _fake_set(**kwargs: object) -> bool:
+        calls.append(dict(kwargs))
+        return True
+
+    monkeypatch.setattr("src.brain.module.set_scroll_percents", _fake_set)
+
+    ok = await brain._retry_set_recorded_scroll(
+        {"scroll": {"vertical": 13.8}, "scroll_host": dict(_HOST)},
+        host_only=True,
+    )
+
+    assert ok is True
+    assert calls == [
+        {
+            "vertical": 13.8,
+            "horizontal": None,
+            "absolute_range_value": False,
+            "scroll_host": _HOST,
+            "host_only": True,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_retry_set_recorded_scroll_host_only_without_host_fails(
+    monkeypatch,
+) -> None:
+    brain = _brain()
+    set_mock = MagicMock(return_value=True)
+    monkeypatch.setattr("src.brain.module.set_scroll_percents", set_mock)
+
+    ok = await brain._retry_set_recorded_scroll(
+        {"scroll": {"vertical": 13.8}}, host_only=True
+    )
+
+    assert ok is False
+    set_mock.assert_not_called()
+
+
+def test_set_scroll_percents_host_only_requires_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.recorder import verify_signals
+    import src.recorder.uia_thread as uia_thread
+
+    seen: list[dict] = []
+    monkeypatch.setattr(
+        uia_thread,
+        "uia_call",
+        lambda fn, **kwargs: seen.append(dict(kwargs)) or (True, None, None),
+    )
+    # A stale pin must not be picked up in host-only mode.
+    verify_signals.remember_scroll_pin((10, 10))
+
+    assert (
+        verify_signals.set_scroll_percents(vertical=13.8, host_only=True) is False
+    )
+    assert seen == []
+
+    assert verify_signals.set_scroll_percents(
+        vertical=13.8, scroll_host=dict(_HOST), host_only=True
+    )
+    assert seen and seen[0]["cursor_xy"] is None
+    assert seen[0]["scroll_host"] == _HOST
+
+
+@pytest.mark.asyncio
+async def test_rescue_failed_actor_advances_when_set_and_verify_pass() -> None:
+    brain = _brain()
+    recorded = {"scroll": {"vertical": 13.8}, "scroll_host": dict(_HOST)}
+    brain._retry_set_recorded_scroll = AsyncMock(return_value=True)  # type: ignore[method-assign]
+    brain._poll_window_verify = AsyncMock(return_value=None)  # type: ignore[method-assign]
+
+    result = await brain._rescue_failed_actor_by_scroll_host(
+        [], recorded, script_step_index=3
+    )
+
+    assert result is not None
+    assert result.accomplished is True
+    assert result.branch == "advance"
+    brain._retry_set_recorded_scroll.assert_awaited_once_with(
+        recorded, host_only=True
+    )
+    brain._poll_window_verify.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_rescue_failed_actor_skips_verify_when_host_set_fails() -> None:
+    brain = _brain()
+    brain._retry_set_recorded_scroll = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    brain._poll_window_verify = AsyncMock(return_value=None)  # type: ignore[method-assign]
+
+    result = await brain._rescue_failed_actor_by_scroll_host(
+        [], {"scroll": {"vertical": 13.8}, "scroll_host": dict(_HOST)},
+        script_step_index=3,
+    )
+
+    assert result is None
+    brain._poll_window_verify.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_rescue_failed_actor_not_rescued_when_verify_misses() -> None:
+    brain = _brain()
+    brain._retry_set_recorded_scroll = AsyncMock(return_value=True)  # type: ignore[method-assign]
+    brain._poll_window_verify = AsyncMock(return_value=_scroll_miss())  # type: ignore[method-assign]
+
+    result = await brain._rescue_failed_actor_by_scroll_host(
+        [], {"scroll": {"vertical": 13.8}, "scroll_host": dict(_HOST)},
+        script_step_index=3,
+    )
+
+    assert result is None

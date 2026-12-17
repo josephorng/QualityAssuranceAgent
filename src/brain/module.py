@@ -119,6 +119,21 @@ def _reason_is_scroll_miss(reason: str | None) -> bool:
     return isinstance(reason, str) and reason.startswith("window verify missed scroll")
 
 
+def _scroll_host_rescue_eligible(recorded: dict[str, Any]) -> bool:
+    """True when a failed actor may be rescued by setting the recorded scroll host.
+
+    Needs a recorded scroll percent and the recorded ``scroll_host`` element, so
+    the position is set on the same UIA element without a pixel target. Steps
+    without a host keep the plain actor-failure retry.
+    """
+    if not isinstance(recorded, dict):
+        return False
+    host = recorded.get("scroll_host")
+    if not isinstance(host, dict) or not host:
+        return False
+    return bool(recorded_scroll_axis_targets(recorded.get("scroll")))
+
+
 def _reason_is_combo_value_miss(reason: str | None) -> bool:
     return isinstance(reason, str) and reason.startswith(
         "window verify missed combo_value"
@@ -2373,16 +2388,49 @@ class BrainModule:
             rows.append(row)
         self._record_disappeared_close_retry(rows)
 
-    async def _retry_set_recorded_scroll(self, recorded: dict[str, Any]) -> bool:
+    async def _retry_set_recorded_scroll(
+        self,
+        recorded: dict[str, Any],
+        *,
+        host_only: bool = False,
+    ) -> bool:
         """Set UIA scroll percents to the recorded after-values.
 
         Prefers the last scrollbar-drag pin (track center) so settle/repair
         hits the same scrollable the closed-loop drag used, not a post-release
         arrow/point under the cursor.
+
+        ``host_only`` sets the recorded ``scroll_host`` element only (no pin,
+        no pointer); it fails when the host is missing or does not resolve.
         """
         targets = recorded_scroll_axis_targets(recorded.get("scroll"))
         if not targets:
             return False
+        if host_only:
+            recorded_host = recorded.get("scroll_host")
+            if not isinstance(recorded_host, dict) or not recorded_host:
+                return False
+            try:
+                from src.recorder.verify_signals import (
+                    scroll_source_uses_absolute_value,
+                )
+
+                source = recorded.get("scroll_source")
+                return bool(
+                    await asyncio.to_thread(
+                        set_scroll_percents,
+                        vertical=targets.get("vertical"),
+                        horizontal=targets.get("horizontal"),
+                        absolute_range_value=scroll_source_uses_absolute_value(
+                            str(source) if isinstance(source, str) else None
+                        ),
+                        scroll_host=recorded_host,
+                        host_only=True,
+                    )
+                )
+            except Exception as exc:
+                self.manager.log_info(f"scroll host-only UIA set failed: {exc}")
+                return False
         try:
             from src.recorder.verify_signals import (
                 scroll_source_uses_absolute_value,
@@ -2414,6 +2462,57 @@ class BrainModule:
         except Exception as exc:
             self.manager.log_info(f"scroll UIA set failed: {exc}")
             return False
+
+    async def _rescue_failed_actor_by_scroll_host(
+        self,
+        windows_before: list[WindowInfo] | None,
+        recorded: dict[str, Any],
+        *,
+        script_step_index: int,
+    ) -> ScriptStepVerifyResult | None:
+        """Recover a failed scroll actor by setting the recorded ``scroll_host``.
+
+        The drag/scroll tool could not locate or operate its target (for example
+        the scrollbar is hidden or not detected), but the step's recorded
+        outcome is a scroll position on a known UIA element. Set that element
+        directly, then run the normal recorded verify; the step is rescued only
+        when the whole predicate holds. ``None`` means not rescued, and the
+        caller falls through to its usual failure handling.
+        """
+        step_no = script_step_index + 1
+        set_ok = await self._retry_set_recorded_scroll(recorded, host_only=True)
+        self.manager.log_info(
+            f"Script step {step_no} actor failed; scroll_host UIA set "
+            f"{'ok' if set_ok else 'failed'}"
+        )
+        if not set_ok:
+            return None
+        notify_step_progress("驗證中")
+        miss = await self._poll_window_verify(
+            windows_before,
+            recorded,
+            settle_after=float(_SIGNAL_POLL_MIN_SECONDS),
+            script_step_index=script_step_index,
+        )
+        if miss is not None:
+            self.manager.log_info(
+                f"Script step {step_no} scroll_host rescue not verified: "
+                f"{miss.reason}"
+            )
+            return None
+        self.manager.log_info(
+            f"Script step {step_no} actor failed but recorded scroll verified "
+            "after scroll_host set; advancing"
+        )
+        return ScriptStepVerifyResult(
+            accomplished=True,
+            branch="advance",
+            target_step=None,
+            reason=(
+                "Actor failed; recorded scroll position set via scroll_host "
+                "and verified."
+            ),
+        )
 
     async def _retry_set_recorded_combo(self, recorded: dict[str, Any]) -> bool:
         """Set UIA ComboBox ValuePattern to the recorded after-value.
@@ -2790,7 +2889,16 @@ class BrainModule:
                     # Actor failure: hold for overlay retry unless skip_on_fail advances.
                     self._clear_deferred_window_verify()
                     hold_retry = self._consume_hold_step_retry()
-                    if skip_on_fail:
+                    rescued: ScriptStepVerifyResult | None = None
+                    if _scroll_host_rescue_eligible(window_verify):
+                        rescued = await self._rescue_failed_actor_by_scroll_host(
+                            windows_before,
+                            window_verify,
+                            script_step_index=script_step_index,
+                        )
+                    if rescued is not None:
+                        verify_result = rescued
+                    elif skip_on_fail:
                         if hold_retry is not None:
                             self.manager.log_info(
                                 f"Script step {script_step_index + 1} move_mouse failed; "

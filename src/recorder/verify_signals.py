@@ -3826,6 +3826,7 @@ def set_scroll_percents(
     horizontal: float | None = None,
     absolute_range_value: bool = False,
     scroll_host: dict[str, Any] | None = None,
+    host_only: bool = False,
 ) -> bool:
     """Set V/H scroll on the scrollable under the cursor (same find as read).
 
@@ -3838,15 +3839,24 @@ def set_scroll_percents(
 
     ``scroll_host`` (the recorded host element) is tried first; the point
     above is the fallback when it does not resolve or cannot set every axis.
+
+    ``host_only`` never touches a point: it needs ``scroll_host`` and fails when
+    the host does not resolve. Used when no mouse action engaged the control, so
+    a stale pin or the pointer must not pick the scrollable.
     """
     remember_scroll_thumb_refresh_xy(None)
     if vertical is None and horizontal is None:
         return False
-    point = (
-        cursor_xy
-        if cursor_xy is not None
-        else (last_scroll_pin_xy() or _cursor_xy())
-    )
+    if host_only:
+        if not scroll_host:
+            return False
+        point = None
+    else:
+        point = (
+            cursor_xy
+            if cursor_xy is not None
+            else (last_scroll_pin_xy() or _cursor_xy())
+        )
     if point is None and not scroll_host:
         return False
     from src.recorder.uia_thread import uia_call

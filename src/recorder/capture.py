@@ -51,6 +51,7 @@ from src.recorder.verify_signals import (
     capture_slow_signals,
     capture_step_signals,
     identity_from_click_window,
+    latest_scroll_host,
     latest_scroll_observation,
     note_committed_combo_from_signals,
     read_combo_sample,
@@ -1134,6 +1135,8 @@ def _apply_next_before_to_debug(
             merged["scroll"] = existing["scroll"]
             if "scroll_source" not in merged and "scroll_source" in existing:
                 merged["scroll_source"] = existing["scroll_source"]
+            if "scroll_host" not in merged and "scroll_host" in existing:
+                merged["scroll_host"] = existing["scroll_host"]
         if "combo_value" not in merged and "combo_value" in existing:
             merged["combo_value"] = existing["combo_value"]
         if "combo_name" not in merged and "combo_name" in existing:
@@ -1156,11 +1159,16 @@ def _without_scroll_fields(signals: dict[str, Any] | None) -> dict[str, Any] | N
     """Drop ``scroll`` so a later gesture's bar cannot become this step's after."""
     if not isinstance(signals, dict):
         return signals
-    if "scroll" not in signals and "scroll_source" not in signals:
+    if (
+        "scroll" not in signals
+        and "scroll_source" not in signals
+        and "scroll_host" not in signals
+    ):
         return signals
     out = dict(signals)
     out.pop("scroll", None)
     out.pop("scroll_source", None)
+    out.pop("scroll_host", None)
     return out
 
 
@@ -1438,6 +1446,14 @@ def _reread_event_scroll(
         sample: dict[str, Any] = {"scroll": obs_axes}
         if obs_source:
             sample["scroll_source"] = obs_source
+        obs_host = latest_scroll_host(
+            [obs_xy] if obs_xy is not None else points,
+            not_before=_event_press_epoch(event),
+            not_after=not_after,
+            axes=set(obs_axes),
+        )
+        if obs_host is not None:
+            sample["scroll_host"] = obs_host
         return sample, obs_xy
     if not allow_uia:
         return {}, None
@@ -1473,10 +1489,12 @@ def _replace_scroll_from_reread(
         event, allow_uia=allow_uia, next_event=next_event, not_after=not_after
     )
     source = sample.get("scroll_source") if isinstance(sample, dict) else None
+    host = sample.get("scroll_host") if isinstance(sample, dict) else None
     merged = _merge_scroll_into_signals(
         signals,
         sample.get("scroll") if isinstance(sample, dict) else None,
         scroll_source=str(source) if isinstance(source, str) else None,
+        scroll_host=host if isinstance(host, dict) else None,
     )
     if (
         point is not None
@@ -1555,10 +1573,12 @@ def _merge_scroll_into_signals(
     scroll: Any,
     *,
     scroll_source: str | None = None,
+    scroll_host: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Attach non-empty axis values onto a fast/seal signal sample.
 
     ``scroll`` may be an axis dict or a legacy float/int RangeValue sample.
+    ``scroll_host`` is the element that supplied it (identity + parent chain).
     """
     axes = _normalize_scroll_axes(scroll)
     if not axes:
@@ -1567,6 +1587,10 @@ def _merge_scroll_into_signals(
     out["scroll"] = axes
     if isinstance(scroll_source, str) and scroll_source.strip():
         out["scroll_source"] = scroll_source.strip()
+    if isinstance(scroll_host, dict) and scroll_host:
+        out["scroll_host"] = dict(scroll_host)
+    else:
+        out.pop("scroll_host", None)
     return out
 
 
@@ -6074,6 +6098,18 @@ class RecordingSession:
             sample = {"scroll": observed[0]}
             if observed[1]:
                 sample["scroll_source"] = observed[1]
+            press_host = latest_scroll_host(
+                [pin],
+                not_before=(
+                    prior_release
+                    if prior_release is not None
+                    else (press_wall - 30.0) if press_wall is not None else None
+                ),
+                not_after=press_wall,
+                axes=set(observed[0]),
+            )
+            if press_host is not None:
+                sample["scroll_host"] = press_host
         elif looks_scrollbar:
             try:
                 sample = read_scroll_sample(cursor_xy=pin)
@@ -6088,6 +6124,7 @@ class RecordingSession:
         if not looks_scrollbar and not usable:
             return efp
         source = sample.get("scroll_source") if isinstance(sample, dict) else None
+        sample_host = sample.get("scroll_host") if isinstance(sample, dict) else None
         with self._lock:
             signals = dict(self._left_press_signals.get(job.press_seq) or {})
             # A held value on another axis is stale; drop it either way.
@@ -6098,6 +6135,9 @@ class RecordingSession:
                         signals,
                         axes,
                         scroll_source=str(source) if isinstance(source, str) else None,
+                        scroll_host=(
+                            sample_host if isinstance(sample_host, dict) else None
+                        ),
                     )
                     or signals
                 )
@@ -6378,6 +6418,11 @@ class RecordingSession:
                     scroll_source=(
                         str(sample["scroll_source"])
                         if isinstance(sample.get("scroll_source"), str)
+                        else None
+                    ),
+                    scroll_host=(
+                        sample["scroll_host"]
+                        if isinstance(sample.get("scroll_host"), dict)
                         else None
                     ),
                 )

@@ -2394,6 +2394,13 @@ class BrainModule:
             absolute = scroll_source_uses_absolute_value(
                 str(source) if isinstance(source, str) else None
             )
+            recorded_host = recorded.get("scroll_host")
+            # Only passed when recorded, so older predicates call exactly as before.
+            host_kwargs: dict[str, Any] = (
+                {"scroll_host": recorded_host}
+                if isinstance(recorded_host, dict) and recorded_host
+                else {}
+            )
             return bool(
                 await asyncio.to_thread(
                     set_scroll_percents,
@@ -2401,6 +2408,7 @@ class BrainModule:
                     vertical=targets.get("vertical"),
                     horizontal=targets.get("horizontal"),
                     absolute_range_value=absolute,
+                    **host_kwargs,
                 )
             )
         except Exception as exc:

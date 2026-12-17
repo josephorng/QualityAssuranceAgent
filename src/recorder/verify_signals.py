@@ -46,6 +46,7 @@ from src.recorder.window_snapshot import (
     _process_name_for_pid,
     _window_class_name,
     _window_info_from_hwnd,
+    snapshot_top_level_windows,
     window_at_point,
 )
 
@@ -62,6 +63,10 @@ _UIA_GET_RAW_VIEW_WALKER = 16
 # IUIAutomationElement
 _UIA_GET_CURRENT_PATTERN = 16
 _UIA_GET_CURRENT_NAME = 23
+_UIA_GET_CURRENT_AUTOMATION_ID = 29
+_UIA_GET_CURRENT_CLASS_NAME = 30
+# IUIAutomation.CompareElements (IUnknown is 0..2).
+_UIA_COMPARE_ELEMENTS = 3
 # IUIAutomationTreeWalker.GetParent
 _UIA_WALKER_GET_PARENT = 3
 # GetAncestor root. Same value window_at_point uses for the press-time window.
@@ -618,6 +623,7 @@ def capture_slow_signals(
                 want_focused=True,
                 want_scroll=cursor_xy is not None,
                 want_combo=cursor_xy is not None,
+                want_scroll_host=cursor_xy is not None,
             )
         )
     except Exception:
@@ -671,6 +677,7 @@ def read_uia_for_kind(
             want_focused=True,
             want_scroll=True,
             want_combo=True,
+            want_scroll_host=True,
         )
     if kind in TYPE_KINDS:
         return read_uia_fields(
@@ -685,6 +692,7 @@ def read_uia_for_kind(
             want_control=False,
             want_focused=False,
             want_scroll=True,
+            want_scroll_host=True,
         )
     return {}
 
@@ -722,6 +730,13 @@ def capture_replay_after_signals(
     # Scroll verify must use the drag pin: after a track-end drag the cursor can
     # sit on an overlay (e.g. Chrome PiP) while the pin still names the bar.
     scroll_xy = last_scroll_pin_xy() if need_scroll else None
+    # The recorded host element is read first; the pin above is the fallback.
+    recorded_host = recorded.get("scroll_host") if need_scroll else None
+    scroll_host_kwargs: dict[str, Any] = (
+        {"scroll_host": recorded_host}
+        if isinstance(recorded_host, dict) and recorded_host
+        else {}
+    )
     sample: dict[str, Any] = {}
     if need_foreground or need_caret:
         sample.update(
@@ -759,6 +774,7 @@ def capture_replay_after_signals(
                     want_focused=False,
                     want_scroll=True,
                     want_combo=False,
+                    **scroll_host_kwargs,
                 )
             )
         else:
@@ -770,6 +786,7 @@ def capture_replay_after_signals(
                     want_focused=need_focused,
                     want_scroll=need_scroll,
                     want_combo=need_combo,
+                    **(scroll_host_kwargs if need_scroll else {}),
                 )
             )
     # Under an open ComboLBox, UIA ValuePattern reflects the hovered item, not the
@@ -1163,6 +1180,27 @@ def _scroll_signal_source(*samples: dict[str, Any] | None) -> str | None:
         raw = sample.get("scroll_source")
         if isinstance(raw, str) and raw.strip():
             return raw.strip()
+    return None
+
+
+def _scroll_signal_host(
+    scroll_field: Any,
+    *samples: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """First usable ``scroll_host`` whose axes overlap the asserted scroll axes."""
+    from src.recorder.scroll_host import normalize_scroll_host
+
+    asserted = set(_scroll_expected_axes(scroll_field))
+    for sample in samples:
+        if not isinstance(sample, dict):
+            continue
+        host = normalize_scroll_host(sample.get("scroll_host"))
+        if host is None:
+            continue
+        axes = set(host.get("axes") or [])
+        if axes and asserted and not (axes & asserted):
+            continue
+        return host
     return None
 
 
@@ -1569,6 +1607,9 @@ def signal_verify_fields(
             source = _scroll_signal_source(after, before)
             if source:
                 fields["scroll_source"] = source
+            host = _scroll_signal_host(scroll_field, after, before)
+            if host is not None:
+                fields["scroll_host"] = host
 
     return fields
 
@@ -1648,10 +1689,12 @@ def signal_assertions_satisfied(
     recorded_scroll = recorded.get("scroll")
     if _has_scroll_assertion(recorded_scroll):
         source = recorded.get("scroll_source")
+        recorded_host = recorded.get("scroll_host")
         if not _scroll_assertion_satisfied(
             recorded_scroll,
             live_after,
             scroll_source=str(source) if isinstance(source, str) else None,
+            scroll_host=recorded_host if isinstance(recorded_host, dict) else None,
         ):
             return False, "window verify missed scroll"
 
@@ -1700,6 +1743,7 @@ def _scroll_assertion_satisfied(
     live_after: dict[str, Any] | None,
     *,
     scroll_source: str | None = None,
+    scroll_host: dict[str, Any] | None = None,
 ) -> bool:
     """True when live scroll matches recorded, or the discrete snap of recorded.
 
@@ -1707,6 +1751,9 @@ def _scroll_assertion_satisfied(
     (e.g. ask 16.8 → readback 16.0). Tol stays 0 against the resting value:
     if live already equals what Set(recorded) lands on, the assertion holds.
     Absolute Value sources (RangeValue / ValuePattern) use SetValue, not %.
+
+    ``scroll_host`` is the recorded host element: the snap probe reads and sets
+    it directly before falling back to the pinned point.
     """
     expected = _scroll_expected_axes(recorded_scroll)
     if not expected:
@@ -1721,7 +1768,10 @@ def _scroll_assertion_satisfied(
         return True
 
     pin = scroll_target_xy()
-    if pin is None:
+    host_kwargs: dict[str, Any] = (
+        {"scroll_host": scroll_host} if isinstance(scroll_host, dict) and scroll_host else {}
+    )
+    if pin is None and not host_kwargs:
         return False
     absolute = scroll_source_uses_absolute_value(scroll_source)
     if not set_scroll_percents(
@@ -1729,9 +1779,10 @@ def _scroll_assertion_satisfied(
         vertical=expected.get("vertical"),
         horizontal=expected.get("horizontal"),
         absolute_range_value=absolute,
+        **host_kwargs,
     ):
         return False
-    snapped = read_scroll_percents(cursor_xy=pin)
+    snapped = read_scroll_percents(cursor_xy=pin, **host_kwargs)
     # Pass when live already sits on the discrete resting point of recorded.
     if isinstance(snapped, dict) and _scroll_axes_match(
         {axis: float(live_axes[axis]) for axis in expected if axis in live_axes},
@@ -1744,6 +1795,7 @@ def _scroll_assertion_satisfied(
         vertical=live_axes.get("vertical"),
         horizontal=live_axes.get("horizontal"),
         absolute_range_value=absolute,
+        **host_kwargs,
     )
     return False
 
@@ -2471,31 +2523,67 @@ def _collect_scroll_position(
     ``(axes_or_legacy_float, source)`` where source is
     ``range_value`` / ``value_pattern`` / ``scroll_pattern`` / ``None``.
     """
+    chosen, source, _depth, _axes = _collect_scroll_position_host(
+        element, walker, limit
+    )
+    return chosen, source
+
+
+def _collect_scroll_position_host(
+    element: ctypes.c_void_p,
+    walker: ctypes.c_void_p | None,
+    limit: int,
+) -> tuple[
+    dict[str, float] | float | None,
+    str | None,
+    int | None,
+    list[str],
+]:
+    """Like :func:`_collect_scroll_position`, plus which element supplied it.
+
+    Returns ``(value, source, host_depth, host_axes)``. ``host_depth`` counts
+    parents above ``element`` (0 is ``element`` itself); with several axes from
+    different elements it is the nearest one. ``host_axes`` are the axes that
+    element supplied.
+    """
     current: ctypes.c_void_p | None = element
     owned = False
     scrollbar_axes: dict[str, float] = {}
     scrollbar_value_axes: dict[str, float] = {}
     leaf_axes: dict[str, float] = {}
+    # axis -> walk depth of the element that supplied it, per bucket.
+    scrollbar_depth: dict[str, int] = {}
+    scrollbar_value_depth: dict[str, int] = {}
+    leaf_depth: dict[str, int] = {}
     legacy: float | None = None
+    legacy_depth: int | None = None
     pattern_axes: dict[str, float] | None = None
+    pattern_depth: int | None = None
     try:
-        for _index in range(max(1, limit)):
+        for index in range(max(1, limit)):
             if current is None:
                 break
             oriented = _uia_range_value_axis_value(current)
             if oriented is not None:
                 axis, value = oriented
                 if _uia_is_scrollbar_control(current):
+                    if axis not in scrollbar_axes:
+                        scrollbar_depth[axis] = index
                     scrollbar_axes.setdefault(axis, float(value))
                 else:
+                    if axis not in leaf_axes:
+                        leaf_depth[axis] = index
                     leaf_axes.setdefault(axis, float(value))
             else:
                 raw = _uia_range_value_raw(current)
                 if raw is not None and legacy is None:
                     legacy = float(raw)
+                    legacy_depth = index
             value_oriented = _uia_value_pattern_axis_value(current)
             if value_oriented is not None:
                 axis, value = value_oriented
+                if axis not in scrollbar_value_axes:
+                    scrollbar_value_depth[axis] = index
                 scrollbar_value_axes.setdefault(axis, float(value))
             if pattern_axes is None:
                 found = _uia_scroll_pattern_percents(current)
@@ -2505,6 +2593,7 @@ def _collect_scroll_position(
                         for axis, value in found.items()
                         if axis in {"vertical", "horizontal"}
                     }
+                    pattern_depth = index
             if walker is None:
                 break
             parent = _uia_parent(walker, current)
@@ -2512,22 +2601,596 @@ def _collect_scroll_position(
                 _com_release(current)
             current = parent
             owned = parent is not None
+        host_depth: int | None = None
+        host_axes: list[str] = []
+        depth_map: dict[str, int] = {}
         if scrollbar_axes:
             chosen, source = scrollbar_axes, SCROLL_SOURCE_RANGE_VALUE
+            depth_map = scrollbar_depth
         elif scrollbar_value_axes:
             chosen, source = scrollbar_value_axes, SCROLL_SOURCE_VALUE_PATTERN
+            depth_map = scrollbar_value_depth
         elif leaf_axes:
             chosen, source = leaf_axes, SCROLL_SOURCE_RANGE_VALUE
+            depth_map = leaf_depth
         elif legacy is not None:
             chosen, source = legacy, SCROLL_SOURCE_RANGE_VALUE
+            host_depth, host_axes = legacy_depth, ["vertical"]
         elif pattern_axes:
             chosen, source = pattern_axes, SCROLL_SOURCE_SCROLL_PATTERN
+            host_depth = pattern_depth
+            host_axes = [a for a in ("vertical", "horizontal") if a in pattern_axes]
         else:
             chosen, source = None, None
-        return chosen, source
+        if depth_map:
+            host_depth = min(depth_map.values())
+            host_axes = [
+                a
+                for a in ("vertical", "horizontal")
+                if depth_map.get(a) == host_depth
+            ]
+        return chosen, source, host_depth, host_axes
     finally:
         if owned and current is not None:
             _com_release(current)
+
+
+_UIA_WINDOW_CONTROL_TYPE_ID = 50032
+_SCROLL_HOST_SIBLING_BUDGET = 160
+_SCROLL_HOST_MAX_SIBLINGS = 48
+_SCROLL_HOST_BEAM = 6
+_SCROLL_HOST_CHILDREN_CAP = 200
+_SCROLL_HOST_VISIT_BUDGET = 1200
+_SCROLL_HOST_MAX_ROOTS = 4
+_SCROLL_HOST_DESCENT_SECONDS = 0.8
+_SCROLL_HOST_SEARCH_SECONDS = 0.8
+
+# Replay reads scroll_host at after-time; the idle cache only needs recent ones.
+_scroll_host_obs: list[tuple[float, tuple[int, int], dict[str, Any]]] = []
+_scroll_host_obs_lock = threading.Lock()
+
+
+def note_scroll_host_observation(
+    cursor_xy: tuple[int, int] | None,
+    host: dict[str, Any] | None,
+    at: float | None = None,
+) -> None:
+    """Remember the ``scroll_host`` found by a read made at ``cursor_xy``."""
+    if cursor_xy is None or not isinstance(host, dict) or not host:
+        return
+    entry = (
+        time.time() if at is None else float(at),
+        (int(cursor_xy[0]), int(cursor_xy[1])),
+        dict(host),
+    )
+    with _scroll_host_obs_lock:
+        _scroll_host_obs.append(entry)
+        if len(_scroll_host_obs) > _SCROLL_OBS_MAX:
+            del _scroll_host_obs[: len(_scroll_host_obs) - _SCROLL_OBS_MAX]
+
+
+def latest_scroll_host(
+    points: list[tuple[int, int]],
+    *,
+    not_before: float | None = None,
+    not_after: float | None = None,
+    axes: set[str] | None = None,
+    radius_px: int = SCROLL_OBS_RADIUS_PX,
+) -> dict[str, Any] | None:
+    """Newest ``scroll_host`` read near any of ``points`` (same bounds as scroll)."""
+    if not points:
+        return None
+    with _scroll_host_obs_lock:
+        entries = list(_scroll_host_obs)
+    for stamp, xy, host in reversed(entries):
+        if not_after is not None and stamp > not_after:
+            continue
+        if not_before is not None and stamp < not_before:
+            break
+        host_axes = [a for a in (host.get("axes") or []) if a in ("vertical", "horizontal")]
+        if axes and host_axes and not (axes & set(host_axes)):
+            continue
+        got = {axis: 0.0 for axis in host_axes}
+        if any(_scroll_obs_near(xy, p, got, radius_px) for p in points):
+            return dict(host)
+    return None
+
+
+def _log_scroll_host(message: str) -> None:
+    try:
+        from src.common.run_state import log_info_if_ready
+
+        log_info_if_ready(message)
+    except Exception:
+        pass
+
+
+def _uia_control_type_token(element: ctypes.c_void_p) -> str:
+    """Stable control type token; unmapped ids fall back to ``type_<id>``."""
+    from src.recorder import uia_probe as probe
+
+    type_id = _uia_control_type_id(element)
+    if type_id is None:
+        return ""
+    return probe.control_type_token_from_id(type_id) or f"type_{int(type_id)}"
+
+
+def _uia_compare_elements(
+    automation: ctypes.c_void_p,
+    left: ctypes.c_void_p,
+    right: ctypes.c_void_p,
+) -> bool:
+    try:
+        compare = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_int),
+        )(_com_vtable(automation, _UIA_COMPARE_ELEMENTS + 1)[_UIA_COMPARE_ELEMENTS])
+        same = ctypes.c_int(0)
+        return compare(automation, left, right, ctypes.byref(same)) == _S_OK and bool(
+            same.value
+        )
+    except Exception:
+        return False
+
+
+def _uia_node_signature(
+    element: ctypes.c_void_p,
+    *,
+    control_type: str | None = None,
+) -> dict[str, Any]:
+    """``{control_type, automation_id, class_name, name}`` of one element."""
+    from src.recorder.scroll_host import normalize_scroll_node
+
+    raw: dict[str, Any] = {
+        "control_type": (
+            control_type if control_type is not None else _uia_control_type_token(element)
+        )
+    }
+    for key, slot in (
+        ("automation_id", _UIA_GET_CURRENT_AUTOMATION_ID),
+        ("class_name", _UIA_GET_CURRENT_CLASS_NAME),
+        ("name", _UIA_GET_CURRENT_NAME),
+    ):
+        try:
+            raw[key] = str(_uia_current_bstr(element, slot) or "").strip()
+        except Exception:
+            raw[key] = ""
+    return normalize_scroll_node(raw)
+
+
+def _uia_sibling_index(
+    automation: ctypes.c_void_p,
+    walker: ctypes.c_void_p,
+    parent: ctypes.c_void_p,
+    child: ctypes.c_void_p,
+    control_type: str,
+    budget: list[int],
+) -> int | None:
+    """Index of ``child`` among ``parent``'s children of the same control type."""
+    from src.recorder.uia_probe import _walker_first_child, _walker_next_sibling
+
+    count = 0
+    visited = 0
+    sibling = _walker_first_child(walker, parent)
+    try:
+        while (
+            sibling is not None
+            and visited < _SCROLL_HOST_MAX_SIBLINGS
+            and budget[0] > 0
+        ):
+            visited += 1
+            budget[0] -= 1
+            if _uia_compare_elements(automation, sibling, child):
+                return count
+            if _uia_control_type_token(sibling) == control_type:
+                count += 1
+            following = _walker_next_sibling(walker, sibling)
+            _com_release(sibling)
+            sibling = following
+        return None
+    finally:
+        _com_release(sibling)
+
+
+def _scroll_host_is_root(
+    element: ctypes.c_void_p,
+    root: WindowInfo | None,
+    root_hwnd: int,
+) -> bool:
+    """True when ``element`` is the top-level window the host lives in."""
+    from src.recorder import uia_probe as probe
+
+    if root_hwnd:
+        try:
+            if int(probe._element_native_hwnd(element)) == int(root_hwnd):
+                return True
+        except Exception:
+            pass
+    if _uia_control_type_id(element) != _UIA_WINDOW_CONTROL_TYPE_ID:
+        return False
+    if root is None:
+        return True
+    try:
+        class_name = str(_uia_current_bstr(element, _UIA_GET_CURRENT_CLASS_NAME) or "")
+    except Exception:
+        class_name = ""
+    return class_name.strip() == str(root.class_name or "").strip()
+
+
+def _scroll_host_payload(
+    automation: ctypes.c_void_p,
+    walker: ctypes.c_void_p | None,
+    host: ctypes.c_void_p,
+    *,
+    axes: list[str],
+    source: str | None,
+    root: WindowInfo | None,
+) -> dict[str, Any] | None:
+    """Identity and parent chain of the element that supplied the scroll value."""
+    from src.recorder.scroll_host import SCROLL_HOST_CHAIN_MAX, normalize_scroll_host
+
+    if walker is None:
+        return None
+    budget = [_SCROLL_HOST_SIBLING_BUDGET]
+    node = _uia_node_signature(host)
+    root_hwnd = int(root.hwnd) if root is not None else 0
+    chain: list[dict[str, Any]] = []
+    complete = False
+    child = host
+    child_node = node
+    child_owned = False
+    try:
+        for _ in range(SCROLL_HOST_CHAIN_MAX):
+            parent = _uia_parent(walker, child)
+            if parent is None:
+                break
+            index = _uia_sibling_index(
+                automation,
+                walker,
+                parent,
+                child,
+                str(child_node.get("control_type") or ""),
+                budget,
+            )
+            if index is not None:
+                child_node["sibling_index"] = int(index)
+            if child_owned:
+                _com_release(child)
+            child, child_owned = parent, True
+            child_node = _uia_node_signature(parent)
+            chain.append(child_node)
+            if _scroll_host_is_root(parent, root, root_hwnd):
+                complete = True
+                break
+    finally:
+        if child_owned:
+            _com_release(child)
+    out: dict[str, Any] = dict(node)
+    if axes:
+        out["axes"] = list(axes)
+    if source:
+        out["source"] = source
+    host_rect = _uia_element_xywh(host)
+    if root is not None:
+        process = root.process_name or _process_name_for_pid(root.pid)
+        window = {"class_name": str(root.class_name or "")}
+        if process:
+            window["process_name"] = str(process)
+        out["window"] = window
+        if host_rect is not None:
+            out["rel_bbox"] = [
+                int(host_rect[0]) - int(root.left),
+                int(host_rect[1]) - int(root.top),
+                int(host_rect[2]),
+                int(host_rect[3]),
+            ]
+    out["chain"] = chain
+    out["chain_complete"] = complete
+    return normalize_scroll_host(out)
+
+
+def _scroll_host_supports(element: ctypes.c_void_p, host: dict[str, Any]) -> bool:
+    """True when ``element`` still exposes the recorded source and axes."""
+    chosen, source = _collect_scroll_position(element, None, 1)
+    if chosen is None:
+        return False
+    want_source = str(host.get("source") or "").strip()
+    if want_source and source != want_source:
+        return False
+    axes = [a for a in (host.get("axes") or []) if a in ("vertical", "horizontal")]
+    if not axes:
+        return True
+    if not isinstance(chosen, dict):
+        return axes == ["vertical"]
+    return all(axis in chosen for axis in axes)
+
+
+def _scroll_host_children(
+    walker: ctypes.c_void_p,
+    element: ctypes.c_void_p,
+    want_type: str,
+    *,
+    keep_all: bool = False,
+) -> list[tuple[ctypes.c_void_p, dict[str, Any], bool]]:
+    """Children of ``element`` as ``(child, node, type_matches)``; caller releases.
+
+    ``sibling_index`` counts same-type siblings, the way recording does. Full
+    node properties are read only for children of ``want_type`` (others cannot
+    match); ``keep_all`` also returns the rest so a search can descend them.
+    """
+    from src.recorder.uia_probe import _walker_first_child, _walker_next_sibling
+
+    out: list[tuple[ctypes.c_void_p, dict[str, Any], bool]] = []
+    counters: dict[str, int] = {}
+    child = _walker_first_child(walker, element)
+    while child is not None and len(out) < _SCROLL_HOST_CHILDREN_CAP:
+        token = _uia_control_type_token(child)
+        index = counters.get(token, 0)
+        counters[token] = index + 1
+        matches = not want_type or token == want_type
+        following = _walker_next_sibling(walker, child)
+        if matches:
+            node = _uia_node_signature(child, control_type=token)
+            node["sibling_index"] = index
+            out.append((child, node, True))
+        elif keep_all:
+            out.append((child, {"control_type": token, "sibling_index": index}, False))
+        else:
+            _com_release(child)
+        child = following
+    _com_release(child)
+    return out
+
+
+def _scroll_host_candidate_rows(
+    candidates: list[tuple[ctypes.c_void_p, dict[str, Any], float]],
+    root: WindowInfo | None,
+    host: dict[str, Any],
+) -> ctypes.c_void_p | None:
+    """Pick the clear best supported candidate; release every other element."""
+    from src.recorder.scroll_host import pick_scroll_candidate
+
+    supported: list[tuple[ctypes.c_void_p, dict[str, Any], float]] = []
+    for element, node, path in candidates:
+        if _scroll_host_supports(element, host):
+            supported.append((element, node, path))
+        else:
+            _com_release(element)
+    if not supported:
+        return None
+    rows: list[dict[str, Any]] = []
+    for element, node, path in supported:
+        row = dict(node)
+        row["path_score"] = float(path)
+        rect = _uia_element_xywh(element) if len(supported) > 1 else None
+        if rect is not None and root is not None:
+            row["rel_bbox"] = [
+                int(rect[0]) - int(root.left),
+                int(rect[1]) - int(root.top),
+                int(rect[2]),
+                int(rect[3]),
+            ]
+        rows.append(row)
+    picked = pick_scroll_candidate(host, rows)
+    chosen: ctypes.c_void_p | None = None
+    for index, (element, _node, _path) in enumerate(supported):
+        if picked is not None and index == picked:
+            chosen = element
+        else:
+            _com_release(element)
+    return chosen
+
+
+def _descend_scroll_host(
+    walker: ctypes.c_void_p,
+    root_element: ctypes.c_void_p,
+    root: WindowInfo | None,
+    host: dict[str, Any],
+    levels: list[dict[str, Any]],
+) -> ctypes.c_void_p | None:
+    """Follow the recorded chain from the window root down to the host."""
+    from src.recorder.scroll_host import score_scroll_node
+
+    deadline = time.monotonic() + _SCROLL_HOST_DESCENT_SECONDS
+    visited = 0
+    # (element, node, path_score, owned). The root is owned by the caller.
+    frontier: list[tuple[ctypes.c_void_p, dict[str, Any], float, bool]] = [
+        (root_element, {}, 0.0, False)
+    ]
+    try:
+        for level in levels:
+            want_type = str(level.get("control_type") or "")
+            nxt: list[tuple[ctypes.c_void_p, dict[str, Any], float, bool]] = []
+            for element, _node, path, owned in frontier:
+                if time.monotonic() < deadline and visited < _SCROLL_HOST_VISIT_BUDGET:
+                    for child, node, _m in _scroll_host_children(
+                        walker, element, want_type
+                    ):
+                        visited += 1
+                        score = score_scroll_node(level, node)
+                        if score is None:
+                            _com_release(child)
+                            continue
+                        nxt.append((child, node, path + score, True))
+                if owned:
+                    _com_release(element)
+            frontier = []
+            nxt.sort(key=lambda item: -item[2])
+            for extra in nxt[_SCROLL_HOST_BEAM:]:
+                _com_release(extra[0])
+            frontier = nxt[:_SCROLL_HOST_BEAM]
+            if not frontier:
+                return None
+        candidates = [(el, node, path) for el, node, path, _o in frontier]
+        frontier = []
+        return _scroll_host_candidate_rows(candidates, root, host)
+    finally:
+        for element, _node, _path, owned in frontier:
+            if owned:
+                _com_release(element)
+
+
+def _search_scroll_host(
+    walker: ctypes.c_void_p,
+    root_element: ctypes.c_void_p,
+    root: WindowInfo | None,
+    host: dict[str, Any],
+) -> ctypes.c_void_p | None:
+    """Breadth-first search under the window for the host node (short chains)."""
+    from collections import deque
+
+    from src.recorder.scroll_host import scroll_host_node, score_scroll_node
+
+    spec = scroll_host_node(host)
+    want_type = str(spec.get("control_type") or "")
+    deadline = time.monotonic() + _SCROLL_HOST_SEARCH_SECONDS
+    visited = 0
+    queue: deque[tuple[ctypes.c_void_p, bool]] = deque([(root_element, False)])
+    candidates: list[tuple[ctypes.c_void_p, dict[str, Any], float]] = []
+    try:
+        while queue:
+            element, owned = queue.popleft()
+            try:
+                if time.monotonic() >= deadline or visited >= _SCROLL_HOST_VISIT_BUDGET:
+                    continue
+                for child, node, matches in _scroll_host_children(
+                    walker, element, want_type, keep_all=True
+                ):
+                    visited += 1
+                    score = score_scroll_node(spec, node) if matches else None
+                    if score is not None:
+                        # A candidate is not searched further down.
+                        candidates.append((child, node, score))
+                    else:
+                        queue.append((child, True))
+            finally:
+                if owned:
+                    _com_release(element)
+    finally:
+        for element, owned in queue:
+            if owned:
+                _com_release(element)
+    return _scroll_host_candidate_rows(candidates, root, host)
+
+
+def _scroll_host_root_windows(host: dict[str, Any]) -> list[WindowInfo]:
+    """Live top-level windows the recorded host could live in (foreground first)."""
+    try:
+        windows = snapshot_top_level_windows()
+    except Exception:
+        return []
+    window = host.get("window") if isinstance(host.get("window"), dict) else {}
+    try:
+        foreground = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+    except Exception:
+        foreground = 0
+    matched: list[WindowInfo] = []
+    for win in windows:
+        identity = identity_from_window(win)
+        if _is_agent_identity(identity):
+            continue
+        if window:
+            if not identity_matches_recorded(window, identity):
+                continue
+        elif int(win.hwnd) != foreground:
+            continue
+        matched.append(win)
+    matched.sort(key=lambda win: 0 if int(win.hwnd) == foreground else 1)
+    return matched[:_SCROLL_HOST_MAX_ROOTS]
+
+
+def _resolve_scroll_host_element(
+    automation: ctypes.c_void_p,
+    walker: ctypes.c_void_p | None,
+    scroll_host: Any,
+) -> ctypes.c_void_p | None:
+    """Find the live element for a recorded ``scroll_host``. Caller releases it."""
+    from src.recorder import uia_probe as probe
+    from src.recorder.scroll_host import normalize_scroll_host, scroll_host_levels
+
+    host = normalize_scroll_host(scroll_host)
+    if host is None or automation is None or walker is None:
+        return None
+    levels = scroll_host_levels(host)
+    for root in _scroll_host_root_windows(host):
+        root_element = probe._element_from_handle(automation, int(root.hwnd))
+        if not root_element:
+            continue
+        try:
+            found = None
+            if levels is not None:
+                found = _descend_scroll_host(walker, root_element, root, host, levels)
+            if found is None:
+                found = _search_scroll_host(walker, root_element, root, host)
+        finally:
+            _com_release(root_element)
+        if found is not None:
+            return found
+    return None
+
+
+def _scroll_host_for_point(
+    automation: ctypes.c_void_p,
+    walker: ctypes.c_void_p | None,
+    point_element: ctypes.c_void_p,
+    depth: int,
+    axes: list[str],
+    source: str | None,
+    cursor_xy: tuple[int, int] | None,
+) -> dict[str, Any] | None:
+    """``scroll_host`` for the element ``depth`` parents above ``point_element``."""
+    try:
+        root = (
+            window_at_point(int(cursor_xy[0]), int(cursor_xy[1]))
+            if cursor_xy is not None
+            else None
+        )
+        current: ctypes.c_void_p | None = point_element
+        owned = False
+        try:
+            for _ in range(max(0, int(depth))):
+                if walker is None or current is None:
+                    return None
+                parent = _uia_parent(walker, current)
+                if owned:
+                    _com_release(current)
+                current = parent
+                owned = parent is not None
+                if current is None:
+                    return None
+            if current is None:
+                return None
+            return _scroll_host_payload(
+                automation,
+                walker,
+                current,
+                axes=axes,
+                source=source,
+                root=root,
+            )
+        finally:
+            if owned and current is not None:
+                _com_release(current)
+    except Exception:
+        return None
+
+
+def _read_scroll_via_host(
+    automation: ctypes.c_void_p,
+    walker: ctypes.c_void_p | None,
+    scroll_host: Any,
+) -> tuple[dict[str, float] | float | None, str | None]:
+    """Read scroll straight from the recorded host element, if it resolves."""
+    element = _resolve_scroll_host_element(automation, walker, scroll_host)
+    if element is None:
+        return None, None
+    try:
+        return _collect_scroll_position(element, None, 1)
+    finally:
+        _com_release(element)
 
 
 def _apply_scroll_percents(
@@ -2761,8 +3424,16 @@ def _read_uia_fields_impl(
     want_focused: bool,
     want_scroll: bool,
     want_combo: bool = False,
+    want_scroll_host: bool = False,
+    scroll_host: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """One automation object for the fields this step asked for. Empty on failure."""
+    """One automation object for the fields this step asked for. Empty on failure.
+
+    ``want_scroll_host`` (recording) also stores ``scroll_host``: identity and
+    parent chain of the element that supplied the scroll value. ``scroll_host``
+    (replay) reads the scroll straight from that element first, then falls back
+    to the point walk; ``scroll_via`` names the path that answered.
+    """
     if os.name != "nt" or not (
         want_control or want_focused or want_scroll or want_combo
     ):
@@ -2820,8 +3491,14 @@ def _read_uia_fields_impl(
 
         # Focused children often have no native handle, so the parent walk needs
         # a walker even when the step did not ask for a point-element control.
-        need_walker = want_focused or (
-            point_element is not None and (want_control or want_scroll or want_combo)
+        use_scroll_host = bool(want_scroll and scroll_host)
+        need_walker = (
+            want_focused
+            or use_scroll_host
+            or (
+                point_element is not None
+                and (want_control or want_scroll or want_combo)
+            )
         )
         if need_walker:
             get_walker = ctypes.WINFUNCTYPE(
@@ -2843,14 +3520,63 @@ def _read_uia_fields_impl(
             )
             if isinstance(state, str) and state:
                 fields["control_state"] = state
-        if want_scroll and point_element is not None:
+        if want_scroll and (point_element is not None or use_scroll_host):
             # RangeValue.Value first (raw); else ScrollPattern percents.
             scroll_sampled_at = time.time()
-            collected, scroll_source = _collect_scroll_position(
-                point_element,
-                walker,
-                _UIA_PARENT_WALK_SCROLL,
-            )
+            collected: dict[str, float] | float | None = None
+            scroll_source: str | None = None
+            host_depth: int | None = None
+            host_axes: list[str] = []
+            scroll_via: str | None = None
+            if use_scroll_host:
+                collected, scroll_source = _read_scroll_via_host(
+                    automation, walker, scroll_host
+                )
+                if collected is not None:
+                    scroll_via = "host"
+                else:
+                    _log_scroll_host(
+                        "scroll host not resolved; "
+                        + (
+                            "falling back to the pinned point"
+                            if point_element is not None
+                            else "no pinned point to fall back to"
+                        )
+                    )
+            if collected is None and point_element is not None:
+                (
+                    collected,
+                    scroll_source,
+                    host_depth,
+                    host_axes,
+                ) = _collect_scroll_position_host(
+                    point_element,
+                    walker,
+                    _UIA_PARENT_WALK_SCROLL,
+                )
+                if use_scroll_host and collected is not None:
+                    scroll_via = "point"
+            if use_scroll_host and scroll_via:
+                fields["scroll_via"] = scroll_via
+                _log_scroll_host(f"scroll read via {scroll_via}")
+            if (
+                want_scroll_host
+                and scroll_via is None
+                and collected is not None
+                and host_depth is not None
+                and point_element is not None
+            ):
+                host_payload = _scroll_host_for_point(
+                    automation,
+                    walker,
+                    point_element,
+                    host_depth,
+                    host_axes,
+                    scroll_source,
+                    cursor_xy,
+                )
+                if host_payload:
+                    fields["scroll_host"] = host_payload
             if isinstance(collected, dict) and collected:
                 fields["scroll"] = {
                     axis: round(float(value), 1)
@@ -2865,7 +3591,12 @@ def _read_uia_fields_impl(
                 if scroll_source:
                     fields["scroll_source"] = scroll_source
             observed = fields.get("scroll")
-            if isinstance(observed, dict) and observed and cursor_xy is not None:
+            if (
+                isinstance(observed, dict)
+                and observed
+                and cursor_xy is not None
+                and point_element is not None
+            ):
                 note_scroll_observation(
                     cursor_xy,
                     observed,
@@ -2875,6 +3606,10 @@ def _read_uia_fields_impl(
                     _scroll_target_payload(automation, point_element),
                     at=scroll_sampled_at,
                 )
+                if isinstance(fields.get("scroll_host"), dict):
+                    note_scroll_host_observation(
+                        cursor_xy, fields["scroll_host"], at=scroll_sampled_at
+                    )
         if want_combo:
             combo_fields = _collect_combo_fields(point_element, walker, focused)
             if combo_fields:
@@ -2911,10 +3646,17 @@ def read_uia_fields(
     want_focused: bool,
     want_scroll: bool,
     want_combo: bool = False,
+    want_scroll_host: bool = False,
+    scroll_host: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Marshal UIA field reads onto the dedicated UIA worker thread."""
     from src.recorder.uia_thread import uia_call
 
+    host_kwargs: dict[str, Any] = {}
+    if want_scroll_host:
+        host_kwargs["want_scroll_host"] = True
+    if scroll_host:
+        host_kwargs["scroll_host"] = scroll_host
     try:
         result = uia_call(
             _read_uia_fields_impl,
@@ -2924,6 +3666,7 @@ def read_uia_fields(
             want_scroll=want_scroll,
             want_combo=want_combo,
             timeout_s=2.5,
+            **host_kwargs,
         )
     except Exception:
         return {}
@@ -2932,12 +3675,17 @@ def read_uia_fields(
 
 def _set_scroll_percents_impl(
     *,
-    cursor_xy: tuple[int, int],
+    cursor_xy: tuple[int, int] | None,
     vertical: float | None,
     horizontal: float | None,
     absolute_range_value: bool = False,
+    scroll_host: dict[str, Any] | None = None,
 ) -> tuple[bool, tuple[int, int] | None, tuple[int, int, int, int] | None]:
-    """ElementFromPoint + parent walk, then SetScrollPercent / RangeValue SetValue."""
+    """Set scroll on the recorded host, else ElementFromPoint + parent walk.
+
+    With ``scroll_host`` the recorded element is resolved and set directly; a
+    miss (or a partial set) falls back to the pinned point.
+    """
     if os.name != "nt":
         return False, None, None
     if vertical is None and horizontal is None:
@@ -2968,14 +3716,6 @@ def _set_scroll_percents_impl(
             return False, None, None
         automation = automation_ptr
 
-        from src.recorder.uia_probe import _element_from_point
-
-        point_element = _element_from_point(
-            automation, int(cursor_xy[0]), int(cursor_xy[1])
-        )
-        if not point_element:
-            return False, None, None
-
         get_walker = ctypes.WINFUNCTYPE(
             ctypes.HRESULT,
             ctypes.c_void_p,
@@ -2985,6 +3725,44 @@ def _set_scroll_percents_impl(
         hr = get_walker(automation, ctypes.byref(walker_ptr))
         if hr == _S_OK and walker_ptr:
             walker = walker_ptr
+
+        if scroll_host:
+            host_element = _resolve_scroll_host_element(automation, walker, scroll_host)
+            if host_element is not None:
+                try:
+                    host_result = _apply_scroll_percents(
+                        host_element,
+                        None,
+                        vertical=vertical,
+                        horizontal=horizontal,
+                        limit=1,
+                        absolute_range_value=absolute_range_value,
+                        automation=automation,
+                    )
+                finally:
+                    _com_release(host_element)
+                if host_result[0]:
+                    _log_scroll_host("scroll set via host")
+                    return host_result
+            _log_scroll_host(
+                "scroll host set failed; "
+                + (
+                    "falling back to the pinned point"
+                    if cursor_xy is not None
+                    else "no pinned point to fall back to"
+                )
+            )
+
+        if cursor_xy is None:
+            return False, None, None
+
+        from src.recorder.uia_probe import _element_from_point
+
+        point_element = _element_from_point(
+            automation, int(cursor_xy[0]), int(cursor_xy[1])
+        )
+        if not point_element:
+            return False, None, None
 
         return _apply_scroll_percents(
             point_element,
@@ -3047,6 +3825,7 @@ def set_scroll_percents(
     vertical: float | None = None,
     horizontal: float | None = None,
     absolute_range_value: bool = False,
+    scroll_host: dict[str, Any] | None = None,
 ) -> bool:
     """Set V/H scroll on the scrollable under the cursor (same find as read).
 
@@ -3056,6 +3835,9 @@ def set_scroll_percents(
     After a successful absolute SetValue, left-clicks the live thumb once so
     old WinForms hosts refresh (skips the click when the thumb cannot be
     resolved — never falls back to track center).
+
+    ``scroll_host`` (the recorded host element) is tried first; the point
+    above is the fallback when it does not resolve or cannot set every axis.
     """
     remember_scroll_thumb_refresh_xy(None)
     if vertical is None and horizontal is None:
@@ -3065,10 +3847,11 @@ def set_scroll_percents(
         if cursor_xy is not None
         else (last_scroll_pin_xy() or _cursor_xy())
     )
-    if point is None:
+    if point is None and not scroll_host:
         return False
     from src.recorder.uia_thread import uia_call
 
+    host_kwargs: dict[str, Any] = {"scroll_host": scroll_host} if scroll_host else {}
     try:
         result = uia_call(
             _set_scroll_percents_impl,
@@ -3077,6 +3860,7 @@ def set_scroll_percents(
             horizontal=horizontal,
             absolute_range_value=absolute_range_value,
             timeout_s=2.5,
+            **host_kwargs,
         )
     except Exception:
         return False
@@ -3308,24 +4092,31 @@ def set_combo_value(
     return bool(result)
 
 
-def _read_scroll_percents_impl(*, cursor_xy: tuple[int, int]) -> dict[str, float]:
-    """ElementFromPoint + parent walk; return axis percents (empty on failure)."""
+def _read_scroll_percents_impl(
+    *,
+    cursor_xy: tuple[int, int] | None,
+    scroll_host: dict[str, Any] | None = None,
+) -> dict[str, float]:
+    """Recorded host first, else ElementFromPoint + parent walk (empty on failure)."""
+    host_kwargs: dict[str, Any] = {"scroll_host": scroll_host} if scroll_host else {}
     fields = _read_uia_fields_impl(
         cursor_xy=cursor_xy,
         want_control=False,
         want_focused=False,
         want_scroll=True,
+        **host_kwargs,
     )
     return _scroll_axis_percents(fields if isinstance(fields, dict) else None)
 
 
 def _read_scroll_sample_impl(*, cursor_xy: tuple[int, int]) -> dict[str, Any]:
-    """Return ``scroll`` + ``scroll_source`` from ElementFromPoint walk."""
+    """Return ``scroll`` + ``scroll_source`` (+ ``scroll_host``) from the point walk."""
     fields = _read_uia_fields_impl(
         cursor_xy=cursor_xy,
         want_control=False,
         want_focused=False,
         want_scroll=True,
+        want_scroll_host=True,
     )
     if not isinstance(fields, dict):
         return {}
@@ -3338,6 +4129,9 @@ def _read_scroll_sample_impl(*, cursor_xy: tuple[int, int]) -> dict[str, Any]:
     source = fields.get("scroll_source")
     if isinstance(source, str) and source.strip():
         out["scroll_source"] = source.strip()
+    host = fields.get("scroll_host")
+    if "scroll" in out and isinstance(host, dict) and host:
+        out["scroll_host"] = host
     return out
 
 
@@ -3346,7 +4140,7 @@ def read_scroll_sample(
     cursor_xy: tuple[int, int] | None = None,
     timeout_s: float = 1.5,
 ) -> dict[str, Any]:
-    """Read scroll axes and ``scroll_source`` under ``cursor_xy``.
+    """Read scroll axes, ``scroll_source`` and ``scroll_host`` under ``cursor_xy``.
 
     Callers sit on the press path or the window-step thread; a timed-out call
     leaves its job on the shared UIA queue, so keep the wait short.
@@ -3427,22 +4221,29 @@ def read_combo_sample(
 def read_scroll_percents(
     *,
     cursor_xy: tuple[int, int] | None = None,
+    scroll_host: dict[str, Any] | None = None,
 ) -> dict[str, float]:
-    """Read V/H scroll under ``cursor_xy`` (pin / pointer). Empty on failure."""
+    """Read V/H scroll under ``cursor_xy`` (pin / pointer). Empty on failure.
+
+    ``scroll_host`` (the recorded host element) is read first when it resolves;
+    the point is the fallback.
+    """
     point = (
         cursor_xy
         if cursor_xy is not None
         else (last_scroll_pin_xy() or _cursor_xy())
     )
-    if point is None:
+    if point is None and not scroll_host:
         return {}
     from src.recorder.uia_thread import uia_call
 
+    host_kwargs: dict[str, Any] = {"scroll_host": scroll_host} if scroll_host else {}
     try:
         result = uia_call(
             _read_scroll_percents_impl,
             cursor_xy=point,
             timeout_s=2.5,
+            **host_kwargs,
         )
     except Exception:
         return {}

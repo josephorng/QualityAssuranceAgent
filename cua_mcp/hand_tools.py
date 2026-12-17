@@ -583,6 +583,7 @@ def drag_scrollbar_to_scroll_percent(
     button: str = "left",
     max_steps: int = 24,
     absolute_range_value: bool = False,
+    scroll_host: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Closed-loop thumb drag until live UIA scroll hits ``end_percent``.
 
@@ -592,6 +593,10 @@ def drag_scrollbar_to_scroll_percent(
     back to the recorded ``start_percent``. Samples the pinned scrollable each
     step, stops on hit/cross, then settles with SetScrollPercent or absolute
     RangeValue.SetValue.
+
+    ``scroll_host`` (the recorded host element, when the caller has it) is
+    preferred for the settle set and the final read; the pin is the fallback.
+    The live drag loop keeps sampling the pin.
     """
     from cua_mcp.scrollbar_arrows import (
         scrollbar_orientation,
@@ -666,15 +671,20 @@ def drag_scrollbar_to_scroll_percent(
     finally:
         pyautogui.mouseUp(button=button)
 
+    # Only passed when given, so callers without a host behave exactly as before.
+    host_kwargs: dict[str, Any] = (
+        {"scroll_host": scroll_host} if isinstance(scroll_host, dict) and scroll_host else {}
+    )
     settle_ok = bool(
         set_scroll_percents(
             cursor_xy=pin_xy,
             vertical=target if prefer_vertical else None,
             horizontal=None if prefer_vertical else target,
             absolute_range_value=absolute_range_value,
+            **host_kwargs,
         )
     )
-    live_after = read_scroll_percents(cursor_xy=pin_xy)
+    live_after = read_scroll_percents(cursor_xy=pin_xy, **host_kwargs)
     out: dict[str, Any] = {
         "x1": int(x1),
         "y1": int(y1),

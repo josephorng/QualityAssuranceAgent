@@ -743,6 +743,7 @@ def _recompute_window_verify_for_handoff(
 _NON_HANDOFF_VERIFY_KEYS = (
     "scroll",
     "scroll_source",
+    "scroll_host",
     "combo_value",
     "focused",
     "ready",

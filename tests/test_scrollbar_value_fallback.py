@@ -186,6 +186,138 @@ def test_signal_verify_fields_scroll_gesture_limits_axes_and_needs_after() -> No
     )
 
 
+_EXPLORER_FG = {
+    "class_name": "CabinetWClass",
+    "title": "常用 - 檔案總管",
+    "process_name": "explorer.exe",
+}
+_QUICK_ACCESS_FOCUS = {"name": "快速存取", "value": "", "control_type": "group"}
+
+
+def _explorer_signals(vertical: float, **extra: object) -> dict[str, object]:
+    """Signals shaped like recording event_003 (EFP saw ``list``, not a bar)."""
+    sample: dict[str, object] = {
+        "foreground": dict(_EXPLORER_FG),
+        "focused": dict(_QUICK_ACCESS_FOCUS),
+        "point_window": dict(_EXPLORER_FG),
+        "scroll": {"vertical": vertical},
+        "scroll_source": "scroll_pattern",
+    }
+    sample.update(extra)
+    return sample
+
+
+def test_read_uia_for_click_reads_scroll_like_the_before_sample(monkeypatch) -> None:
+    from src.recorder.verify_signals import read_uia_for_kind
+
+    calls: list[dict[str, object]] = []
+
+    def _fields(**kwargs: object) -> dict[str, object]:
+        calls.append(dict(kwargs))
+        return {}
+
+    monkeypatch.setattr("src.recorder.verify_signals.read_uia_fields", _fields)
+    assert read_uia_for_kind("click", (1434, 180)) == {}
+    assert calls[0]["want_scroll"] is True
+    assert calls[0]["want_focused"] is True
+
+
+def test_click_scroll_moved_without_efp_scrollbar_is_asserted() -> None:
+    from src.recorder.verify_signals import signal_verify_fields
+
+    fields = signal_verify_fields(
+        _explorer_signals(0.0),
+        _explorer_signals(65.4),
+        kind="click",
+    )
+    assert fields["scroll"] == {"vertical": 65.4}
+    assert fields["scroll_source"] == "scroll_pattern"
+
+
+def test_click_scroll_unchanged_is_not_asserted() -> None:
+    from src.recorder.verify_signals import signal_verify_fields
+
+    # event_003: the thumb was already at the top, so nothing moved.
+    fields = signal_verify_fields(
+        _explorer_signals(0.0),
+        _explorer_signals(0.0),
+        kind="click",
+    )
+    assert "scroll" not in fields
+    assert "scroll_source" not in fields
+
+
+def test_click_scroll_move_with_focus_change_is_not_asserted() -> None:
+    from src.recorder.verify_signals import signal_verify_fields
+
+    moved_focus = dict(_QUICK_ACCESS_FOCUS, name="ss.txt", control_type="list_item")
+    fields = signal_verify_fields(
+        _explorer_signals(0.0),
+        _explorer_signals(30.0, focused=moved_focus),
+        kind="click",
+    )
+    assert "scroll" not in fields
+
+    # Only the control type differs: still a focus move.
+    retyped = dict(_QUICK_ACCESS_FOCUS, control_type="list_item")
+    assert "scroll" not in signal_verify_fields(
+        _explorer_signals(0.0),
+        _explorer_signals(30.0, focused=retyped),
+        kind="click",
+    )
+
+
+def test_click_scroll_move_with_foreground_or_window_change_is_not_asserted() -> None:
+    from src.recorder.verify_signals import signal_verify_fields
+
+    other = {
+        "class_name": "Chrome_WidgetWin_1",
+        "title": "Next page",
+        "process_name": "chrome.exe",
+    }
+    navigated = signal_verify_fields(
+        _explorer_signals(40.0),
+        _explorer_signals(0.0, foreground=other),
+        kind="click",
+    )
+    assert "foreground" in navigated
+    assert "scroll" not in navigated
+
+    new_point = signal_verify_fields(
+        _explorer_signals(40.0),
+        _explorer_signals(0.0, point_window=other),
+        kind="click",
+    )
+    assert "click_window" in new_point
+    assert "scroll" not in new_point
+
+
+def test_click_scroll_move_without_focus_reading_is_still_asserted() -> None:
+    from src.recorder.verify_signals import signal_verify_fields
+
+    before = _explorer_signals(0.0)
+    after = _explorer_signals(65.4)
+    before.pop("focused")
+    after.pop("focused")
+    assert signal_verify_fields(before, after, kind="click")["scroll"] == {
+        "vertical": 65.4
+    }
+
+
+def test_scroll_gesture_click_ignores_the_side_effect_guards() -> None:
+    from src.recorder.verify_signals import signal_verify_fields
+
+    moved_focus = dict(_QUICK_ACCESS_FOCUS, name="ss.txt", control_type="list_item")
+    fields = signal_verify_fields(
+        _explorer_signals(10.0),
+        _explorer_signals(10.0, focused=moved_focus),
+        kind="click",
+        scroll_gesture=True,
+        scroll_gesture_axes=["vertical"],
+    )
+    assert fields["scroll"] == {"vertical": 10.0}
+
+
 def test_window_verify_from_debug_scroll_gesture_round_trip() -> None:
     from src.recorder.window_snapshot import (
         window_verify_from_debug,

@@ -661,11 +661,15 @@ def read_uia_for_kind(
     cursor_xy: tuple[int, int] | None,
 ) -> dict[str, Any]:
     if kind in CLICK_KINDS:
+        # Scroll is read after a click too (the before sample already reads it
+        # on every press). A bar the EFP walk cannot see (Explorer's own-drawn
+        # scrollbar reports as ``list``) is then still verified by outcome:
+        # ``signal_verify_fields`` asserts a click's scroll only when it moved.
         return read_uia_fields(
             cursor_xy=cursor_xy,
             want_control=True,
             want_focused=True,
-            want_scroll=False,
+            want_scroll=True,
             want_combo=True,
         )
     if kind in TYPE_KINDS:
@@ -1020,6 +1024,32 @@ def _click_focused_field(
     if not press_hwnd or not focus_hwnd or press_hwnd != focus_hwnd:
         return None
     return {"name": after_name, "control_type": control_type}
+
+
+def _click_focus_moved(
+    before: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+) -> bool:
+    """True when the focused element differs (name or control type) after a click.
+
+    Unlike :func:`_click_focused_field` this is not limited to editable
+    controls: any focus move means the click acted on content, not on a bar.
+    A missing focus reading on either side is not a move.
+    """
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return False
+    before_focused = before.get("focused")
+    after_focused = after.get("focused")
+    if not isinstance(before_focused, dict) or not isinstance(after_focused, dict):
+        return False
+
+    def _identity(value: dict[str, Any]) -> tuple[str, str]:
+        return (
+            str(value.get("name") or "").strip(),
+            str(value.get("control_type") or "").strip(),
+        )
+
+    return _identity(before_focused) != _identity(after_focused)
 
 
 def _log_focus_unreadable() -> None:
@@ -1508,7 +1538,22 @@ def signal_verify_fields(
         if combo_value is not None:
             fields["combo_value"] = combo_value
 
-    if kind in SCROLL_POSITION_KINDS or kind in CLICK_KINDS or kind == "hold":
+    # A click's scroll is read after every press, so a move can come from the
+    # click's own side effects (navigation, a focused item scrolled into view)
+    # rather than a scrollbar. Without an EFP-confirmed scrollbar press, only
+    # assert it when the click left the window and focus where they were.
+    scroll_side_effect = (
+        kind in CLICK_KINDS
+        and not scroll_gesture
+        and (
+            "foreground" in fields
+            or "click_window" in fields
+            or _click_focus_moved(before, after)
+        )
+    )
+    if not scroll_side_effect and (
+        kind in SCROLL_POSITION_KINDS or kind in CLICK_KINDS or kind == "hold"
+    ):
         scroll_field = _scroll_verify_field(
             before,
             after,

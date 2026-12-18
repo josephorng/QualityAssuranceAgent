@@ -178,6 +178,12 @@ _EXPAND_STATE_NAMES = {
     1: "expanded",
     2: "partial",
 }
+# IUIAutomationLegacyIAccessiblePattern fallback for controls that do not
+# expose ExpandCollapsePattern (e.g. WM7Ldr.exe tree items).
+_UIA_LEGACY_IACCESSIBLE_PATTERN = 10018
+_UIA_LEGACY_GET_CURRENT_STATE = 11
+_STATE_SYSTEM_EXPANDED = 0x200
+_STATE_SYSTEM_COLLAPSED = 0x400
 # IUIAutomationScrollItemPattern (UIA_ScrollItemPatternId).
 _UIA_SCROLL_ITEM_PATTERN = 10017
 _UIA_ITEM_CONTAINER_PATTERN = 10019
@@ -1753,8 +1759,18 @@ def _element_toggle_state(element: ctypes.c_void_p) -> str | None:
     return None
 
 
-def _element_expand_state(element: ctypes.c_void_p) -> str | None:
-    """Return ExpandCollapsePattern CurrentExpandCollapseState ('collapsed'/'expanded'/'partial') or None."""
+def _legacy_expand_state_from_bits(state_value: int) -> str | None:
+    expanded = bool(state_value & _STATE_SYSTEM_EXPANDED)
+    collapsed = bool(state_value & _STATE_SYSTEM_COLLAPSED)
+    if expanded and not collapsed:
+        return "expanded"
+    if collapsed and not expanded:
+        return "collapsed"
+    return None
+
+
+def _element_legacy_expand_state(element: ctypes.c_void_p) -> str | None:
+    """Return LegacyIAccessiblePattern expand state ('collapsed'/'expanded') or None."""
     getter = ctypes.WINFUNCTYPE(
         ctypes.HRESULT,
         ctypes.c_void_p,
@@ -1762,7 +1778,10 @@ def _element_expand_state(element: ctypes.c_void_p) -> str | None:
         ctypes.POINTER(ctypes.c_void_p),
     )(_com_vtable(element, _UIA_GET_CURRENT_PATTERN + 1)[_UIA_GET_CURRENT_PATTERN])
     pattern = ctypes.c_void_p()
-    hr = getter(element, int(_UIA_EXPAND_COLLAPSE_PATTERN), ctypes.byref(pattern))
+    try:
+        hr = getter(element, int(_UIA_LEGACY_IACCESSIBLE_PATTERN), ctypes.byref(pattern))
+    except Exception:
+        return None
     if hr != _S_OK or not pattern:
         return None
     try:
@@ -1771,18 +1790,54 @@ def _element_expand_state(element: ctypes.c_void_p) -> str | None:
             ctypes.c_void_p,
             ctypes.POINTER(ctypes.c_int),
         )(
-            _com_vtable(pattern, _UIA_EXPAND_GET_CURRENT_STATE + 1)[
-                _UIA_EXPAND_GET_CURRENT_STATE
+            _com_vtable(pattern, _UIA_LEGACY_GET_CURRENT_STATE + 1)[
+                _UIA_LEGACY_GET_CURRENT_STATE
             ]
         )
-        state = ctypes.c_int(-1)
+        state = ctypes.c_int(0)
         if state_getter(pattern, ctypes.byref(state)) == _S_OK:
-            return _EXPAND_STATE_NAMES.get(int(state.value))
+            return _legacy_expand_state_from_bits(int(state.value))
     except Exception:
         return None
     finally:
         _com_release(pattern)
     return None
+
+
+def _element_expand_state(element: ctypes.c_void_p) -> str | None:
+    """Return ExpandCollapsePattern state, falling back to LegacyIAccessiblePattern."""
+    getter = ctypes.WINFUNCTYPE(
+        ctypes.HRESULT,
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_void_p),
+    )(_com_vtable(element, _UIA_GET_CURRENT_PATTERN + 1)[_UIA_GET_CURRENT_PATTERN])
+    pattern = ctypes.c_void_p()
+    try:
+        hr = getter(element, int(_UIA_EXPAND_COLLAPSE_PATTERN), ctypes.byref(pattern))
+    except Exception:
+        hr = -1
+    if hr == _S_OK and pattern:
+        try:
+            state_getter = ctypes.WINFUNCTYPE(
+                ctypes.HRESULT,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_int),
+            )(
+                _com_vtable(pattern, _UIA_EXPAND_GET_CURRENT_STATE + 1)[
+                    _UIA_EXPAND_GET_CURRENT_STATE
+                ]
+            )
+            state = ctypes.c_int(-1)
+            if state_getter(pattern, ctypes.byref(state)) == _S_OK:
+                result = _EXPAND_STATE_NAMES.get(int(state.value))
+                if result is not None:
+                    return result
+        except Exception:
+            pass
+        finally:
+            _com_release(pattern)
+    return _element_legacy_expand_state(element)
 
 
 def _element_label_parts(

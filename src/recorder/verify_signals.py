@@ -95,6 +95,12 @@ _UIA_SELECTION_GET_IS_SELECTED = 6
 _UIA_EXPAND_DO_EXPAND = 3
 _UIA_EXPAND_DO_COLLAPSE = 4
 _UIA_EXPAND_GET_STATE = 5
+# IUIAutomationLegacyIAccessiblePattern fallback (WM7Ldr.exe tree items).
+_UIA_LEGACY_IACCESSIBLE_PATTERN = 10018
+_UIA_LEGACY_DO_DEFAULT_ACTION = 5
+_UIA_LEGACY_GET_STATE = 11
+_STATE_SYSTEM_EXPANDED = 0x200
+_STATE_SYSTEM_COLLAPSED = 0x400
 _UIA_VALUE_SET_VALUE = 3
 _UIA_VALUE_GET_CURRENT = 4
 _UIA_RANGE_SET_VALUE = 3
@@ -1890,8 +1896,41 @@ def _uia_get_pattern(element: ctypes.c_void_p, pattern_id: int) -> ctypes.c_void
     return pattern
 
 
+def _legacy_expand_state_from_bits(state_value: int) -> str | None:
+    expanded = bool(state_value & _STATE_SYSTEM_EXPANDED)
+    collapsed = bool(state_value & _STATE_SYSTEM_COLLAPSED)
+    if expanded and not collapsed:
+        return "expanded"
+    if collapsed and not expanded:
+        return "collapsed"
+    return None
+
+
+def _uia_legacy_expand_state(element: ctypes.c_void_p) -> str | None:
+    try:
+        legacy = _uia_get_pattern(element, _UIA_LEGACY_IACCESSIBLE_PATTERN)
+    except Exception:
+        return None
+    if legacy:
+        try:
+            getter = ctypes.WINFUNCTYPE(
+                ctypes.HRESULT,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_int),
+            )(_com_vtable(legacy, _UIA_LEGACY_GET_STATE + 1)[_UIA_LEGACY_GET_STATE])
+            state = ctypes.c_int(0)
+            if getter(legacy, ctypes.byref(state)) == _S_OK:
+                return _legacy_expand_state_from_bits(int(state.value))
+        finally:
+            _com_release(legacy)
+    return None
+
+
 def _uia_expand_state(element: ctypes.c_void_p) -> str | None:
-    expand = _uia_get_pattern(element, _UIA_EXPAND_COLLAPSE_PATTERN)
+    try:
+        expand = _uia_get_pattern(element, _UIA_EXPAND_COLLAPSE_PATTERN)
+    except Exception:
+        expand = None
     if expand:
         try:
             getter = ctypes.WINFUNCTYPE(
@@ -1901,12 +1940,13 @@ def _uia_expand_state(element: ctypes.c_void_p) -> str | None:
             )(_com_vtable(expand, _UIA_EXPAND_GET_STATE + 1)[_UIA_EXPAND_GET_STATE])
             state = ctypes.c_int()
             if getter(expand, ctypes.byref(state)) == _S_OK:
-                if int(state.value) == _EXPAND_LEAF:
-                    return None
-                return _EXPAND_LABELS.get(int(state.value))
+                if int(state.value) != _EXPAND_LEAF:
+                    result = _EXPAND_LABELS.get(int(state.value))
+                    if result is not None:
+                        return result
         finally:
             _com_release(expand)
-    return None
+    return _uia_legacy_expand_state(element)
 
 
 def _uia_control_state(element: ctypes.c_void_p) -> str | None:
@@ -4465,14 +4505,62 @@ def set_combo_value(
     return bool(result)
 
 
+def _apply_legacy_expand_state_set(
+    element: ctypes.c_void_p,
+    target_state: str,
+) -> bool:
+    """Invoke LegacyIAccessiblePattern.DoDefaultAction() when state differs."""
+    try:
+        legacy = _uia_get_pattern(element, _UIA_LEGACY_IACCESSIBLE_PATTERN)
+    except Exception:
+        return False
+    if not legacy:
+        return False
+    try:
+        state_getter = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_int),
+        )(_com_vtable(legacy, _UIA_LEGACY_GET_STATE + 1)[_UIA_LEGACY_GET_STATE])
+        state = ctypes.c_int(0)
+        if state_getter(legacy, ctypes.byref(state)) != _S_OK:
+            return False
+        current = _legacy_expand_state_from_bits(int(state.value))
+        if current is None:
+            return False
+        if current == target_state:
+            return True
+        action = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+        )(
+            _com_vtable(legacy, _UIA_LEGACY_DO_DEFAULT_ACTION + 1)[
+                _UIA_LEGACY_DO_DEFAULT_ACTION
+            ]
+        )
+        if action(legacy) != _S_OK:
+            return False
+        after_state = ctypes.c_int(0)
+        if state_getter(legacy, ctypes.byref(after_state)) == _S_OK:
+            return _legacy_expand_state_from_bits(int(after_state.value)) == target_state
+        return True
+    except Exception:
+        return False
+    finally:
+        _com_release(legacy)
+
+
 def _apply_expand_state_set(
     element: ctypes.c_void_p,
     target_state: str,
 ) -> bool:
-    """Invoke ExpandCollapsePattern.Expand() or .Collapse() when state differs."""
-    expand = _uia_get_pattern(element, _UIA_EXPAND_COLLAPSE_PATTERN)
+    """Invoke ExpandCollapsePattern.Expand()/.Collapse(), LegacyIAccessible fallback."""
+    try:
+        expand = _uia_get_pattern(element, _UIA_EXPAND_COLLAPSE_PATTERN)
+    except Exception:
+        expand = None
     if not expand:
-        return False
+        return _apply_legacy_expand_state_set(element, target_state)
     try:
         state_getter = ctypes.WINFUNCTYPE(
             ctypes.HRESULT,
@@ -4482,7 +4570,7 @@ def _apply_expand_state_set(
         state = ctypes.c_int(-1)
         if state_getter(expand, ctypes.byref(state)) == _S_OK:
             if int(state.value) == _EXPAND_LEAF:
-                return False
+                return _apply_legacy_expand_state_set(element, target_state)
             if _EXPAND_LABELS.get(int(state.value)) == target_state:
                 return True
         slot = (
@@ -4511,7 +4599,7 @@ def _set_expand_state_impl(
     cursor_xy: tuple[int, int] | None,
     target_state: str,
 ) -> bool:
-    """Set UIA ExpandCollapsePattern state on the control under ``cursor_xy``."""
+    """Set UIA expand state (ExpandCollapsePattern, LegacyIAccessible fallback)."""
     if os.name != "nt" or cursor_xy is None:
         return False
     normalized = str(target_state or "").strip().lower()

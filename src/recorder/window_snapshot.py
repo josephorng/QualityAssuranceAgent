@@ -1485,11 +1485,38 @@ def _verify_noise_class(class_name: str) -> bool:
     return any(class_name.endswith(suffix) for suffix in _QT_TOOLTIP_CLASS_SUFFIXES)
 
 
+# Internal Tkinter overlay windows created by src/recorder/stop_overlay.py.
+_AGENT_OVERLAY_CLASS_NAME = "TkTopLevel"
+_AGENT_OVERLAY_TITLES = frozenset(
+    {
+        "replay-frame",
+        "replay-badge",
+        "錄製中",
+        "執行中",
+        "UIA",
+        "UIA cursor",
+    }
+)
+
+
+def _is_agent_overlay_window(class_name: str, title: str) -> bool:
+    return (
+        class_name.strip() == _AGENT_OVERLAY_CLASS_NAME
+        and title.strip() in _AGENT_OVERLAY_TITLES
+    )
+
+
 def _is_window_verify_noise(win: WindowInfo | dict[str, Any]) -> bool:
-    """Taskbar, input-pane, tooltip, and toast hwnd churn is not an assertion."""
+    """Taskbar, input-pane, tooltip, toast, and agent overlay churn is not an assertion."""
     if isinstance(win, WindowInfo):
-        return _verify_noise_class(win.class_name or "")
-    return _verify_noise_class(str(win.get("class_name", "") or ""))
+        class_name = win.class_name or ""
+        title = win.title or ""
+    else:
+        class_name = str(win.get("class_name", "") or "")
+        title = str(win.get("title", "") or "")
+    return _verify_noise_class(class_name) or _is_agent_overlay_window(
+        class_name, title
+    )
 
 
 def _state_change_label(before: WindowInfo, after: WindowInfo) -> str | None:

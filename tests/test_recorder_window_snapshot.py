@@ -4731,3 +4731,65 @@ def test_legacy_click_without_focused_ignores_live_focus() -> None:
     )
     assert ok is True
     assert reason == ""
+
+
+def test_agent_overlay_windows_are_filtered_from_window_verify() -> None:
+    before = [
+        _win(
+            hwnd=101,
+            title="replay-frame",
+            pid=900,
+            class_name="TkTopLevel",
+            process_name="python.exe",
+        ),
+        _win(
+            hwnd=102,
+            title="replay-badge",
+            pid=900,
+            class_name="TkTopLevel",
+            process_name="python.exe",
+        ),
+    ]
+    after = [
+        _win(
+            hwnd=201,
+            title="常用 - 檔案總管",
+            pid=200,
+            class_name="CabinetWClass",
+            process_name="explorer.exe",
+        ),
+    ]
+    predicate = build_window_verify_predicate(before, after)
+    assert "disappeared" not in predicate
+    assert predicate["appeared"] == [
+        {
+            "class_name": "CabinetWClass",
+            "title": "常用 - 檔案總管",
+            "process_name": "explorer.exe",
+        }
+    ]
+
+    # Legacy recorded predicates that already captured replay-frame/replay-badge
+    # still pass even if those overlay windows are present at replay time.
+    legacy_recorded = {
+        "disappeared": [
+            {
+                "class_name": "TkTopLevel",
+                "title": "replay-frame",
+                "process_name": "python.exe",
+            },
+            {
+                "class_name": "TkTopLevel",
+                "title": "replay-badge",
+                "process_name": "python.exe",
+            },
+        ]
+    }
+    ok, reason = window_verify_satisfied(
+        legacy_recorded,
+        {},
+        live_windows_after=before,
+    )
+    assert ok is True
+    assert reason == ""
+

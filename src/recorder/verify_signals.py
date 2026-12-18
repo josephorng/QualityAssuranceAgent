@@ -2443,6 +2443,24 @@ def _uia_is_scrollbar_control(element: ctypes.c_void_p) -> bool:
     return _uia_control_type_id(element) == _UIA_SCROLLBAR_CONTROL_TYPE_ID
 
 
+# RangeValue controls that are not a scroll position (Chrome's side-panel
+# resize handle is a Slider with RangeValue 0).
+_UIA_NON_SCROLL_RANGE_CONTROL_TYPE_IDS = frozenset(
+    {
+        50012,  # ProgressBar
+        50015,  # Slider
+        50016,  # Spinner
+    }
+)
+
+
+def _uia_is_non_scroll_range_control(element: ctypes.c_void_p) -> bool:
+    try:
+        return _uia_control_type_id(element) in _UIA_NON_SCROLL_RANGE_CONTROL_TYPE_IDS
+    except Exception:
+        return False
+
+
 def _uia_scroll_axis_for_element(element: ctypes.c_void_p) -> str | None:
     """Prefer Name (Vertical/Horizontal), else bbox orientation."""
     try:
@@ -2563,7 +2581,8 @@ def _collect_scroll_position_host(
         for index in range(max(1, limit)):
             if current is None:
                 break
-            oriented = _uia_range_value_axis_value(current)
+            range_ok = not _uia_is_non_scroll_range_control(current)
+            oriented = _uia_range_value_axis_value(current) if range_ok else None
             if oriented is not None:
                 axis, value = oriented
                 if _uia_is_scrollbar_control(current):
@@ -2574,7 +2593,7 @@ def _collect_scroll_position_host(
                     if axis not in leaf_axes:
                         leaf_depth[axis] = index
                     leaf_axes.setdefault(axis, float(value))
-            else:
+            elif range_ok:
                 raw = _uia_range_value_raw(current)
                 if raw is not None and legacy is None:
                     legacy = float(raw)
@@ -3178,6 +3197,44 @@ def _scroll_host_for_point(
         return None
 
 
+_SCROLL_CHILD_SCAN_MAX = 32
+
+
+def _scroll_child_under_point(
+    walker: ctypes.c_void_p | None,
+    element: ctypes.c_void_p,
+    cursor_xy: tuple[int, int] | None,
+) -> ctypes.c_void_p | None:
+    """Direct child of ``element`` under ``cursor_xy`` that scrolls. Caller releases.
+
+    ElementFromPoint on a web scrollbar gutter returns the scroll *container*
+    (Gemini's ``chat-history-scroll-container``); the ScrollPattern lives on
+    its same-rect child, which the parent walk never visits.
+    """
+    if walker is None or cursor_xy is None:
+        return None
+    from src.recorder.uia_probe import _walker_first_child, _walker_next_sibling
+
+    px, py = int(cursor_xy[0]), int(cursor_xy[1])
+    child = _walker_first_child(walker, element)
+    scanned = 0
+    while child is not None and scanned < _SCROLL_CHILD_SCAN_MAX:
+        scanned += 1
+        rect = _uia_element_xywh(child)
+        if (
+            rect is not None
+            and rect[0] <= px < rect[0] + rect[2]
+            and rect[1] <= py < rect[1] + rect[3]
+            and _uia_scroll_pattern_percents(child)
+        ):
+            return child
+        following = _walker_next_sibling(walker, child)
+        _com_release(child)
+        child = following
+    _com_release(child)
+    return None
+
+
 def _read_scroll_via_host(
     automation: ctypes.c_void_p,
     walker: ctypes.c_void_p | None,
@@ -3556,6 +3613,38 @@ def _read_uia_fields_impl(
                 )
                 if use_scroll_host and collected is not None:
                     scroll_via = "point"
+            child_host_payload: dict[str, Any] | None = None
+            if collected is None and point_element is not None:
+                scroll_child = _scroll_child_under_point(walker, point_element, cursor_xy)
+                if scroll_child is not None:
+                    try:
+                        (
+                            collected,
+                            scroll_source,
+                            _child_depth,
+                            host_axes,
+                        ) = _collect_scroll_position_host(scroll_child, None, 1)
+                        if use_scroll_host and collected is not None:
+                            scroll_via = "point"
+                        if want_scroll_host and scroll_via is None and collected is not None:
+                            child_host_payload = _scroll_host_payload(
+                                automation,
+                                walker,
+                                scroll_child,
+                                axes=host_axes,
+                                source=scroll_source,
+                                root=(
+                                    window_at_point(int(cursor_xy[0]), int(cursor_xy[1]))
+                                    if cursor_xy is not None
+                                    else None
+                                ),
+                            )
+                    except Exception:
+                        pass
+                    finally:
+                        _com_release(scroll_child)
+            if child_host_payload:
+                fields["scroll_host"] = child_host_payload
             if use_scroll_host and scroll_via:
                 fields["scroll_via"] = scroll_via
                 _log_scroll_host(f"scroll read via {scroll_via}")
@@ -4119,14 +4208,29 @@ def _read_scroll_percents_impl(
     return _scroll_axis_percents(fields if isinstance(fields, dict) else None)
 
 
-def _read_scroll_sample_impl(*, cursor_xy: tuple[int, int]) -> dict[str, Any]:
-    """Return ``scroll`` + ``scroll_source`` (+ ``scroll_host``) from the point walk."""
+def _read_scroll_sample_impl(
+    *,
+    cursor_xy: tuple[int, int] | None = None,
+    scroll_host: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return ``scroll`` + ``scroll_source`` (+ ``scroll_host``).
+
+    With ``scroll_host``, the recorded element is read first (same as replay);
+    ``cursor_xy`` is then the ElementFromPoint fallback. Without a host, the
+    point walk also discovers and stores a new ``scroll_host``.
+    """
+    recorded_host = scroll_host if isinstance(scroll_host, dict) and scroll_host else None
+    host_kwargs: dict[str, Any] = (
+        {"scroll_host": recorded_host} if recorded_host is not None else {}
+    )
     fields = _read_uia_fields_impl(
         cursor_xy=cursor_xy,
         want_control=False,
         want_focused=False,
         want_scroll=True,
-        want_scroll_host=True,
+        # Only discover a host when the caller did not already name one.
+        want_scroll_host=recorded_host is None,
+        **host_kwargs,
     )
     if not isinstance(fields, dict):
         return {}
@@ -4140,8 +4244,11 @@ def _read_scroll_sample_impl(*, cursor_xy: tuple[int, int]) -> dict[str, Any]:
     if isinstance(source, str) and source.strip():
         out["scroll_source"] = source.strip()
     host = fields.get("scroll_host")
-    if "scroll" in out and isinstance(host, dict) and host:
-        out["scroll_host"] = host
+    if "scroll" in out:
+        if isinstance(host, dict) and host:
+            out["scroll_host"] = host
+        elif recorded_host is not None:
+            out["scroll_host"] = dict(recorded_host)
     return out
 
 
@@ -4149,18 +4256,22 @@ def read_scroll_sample(
     *,
     cursor_xy: tuple[int, int] | None = None,
     timeout_s: float = 1.5,
+    scroll_host: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Read scroll axes, ``scroll_source`` and ``scroll_host`` under ``cursor_xy``.
+    """Read scroll axes, ``scroll_source`` and ``scroll_host``.
 
-    Callers sit on the press path or the window-step thread; a timed-out call
-    leaves its job on the shared UIA queue, so keep the wait short.
+    ``scroll_host`` (when set) is resolved first, matching replay; ``cursor_xy``
+    is the ElementFromPoint fallback. Callers sit on the press path or the
+    window-step thread; a timed-out call leaves its job on the shared UIA
+    queue, so keep the wait short.
     """
+    recorded_host = scroll_host if isinstance(scroll_host, dict) and scroll_host else None
     point = (
         cursor_xy
         if cursor_xy is not None
         else (last_scroll_pin_xy() or _cursor_xy())
     )
-    if point is None:
+    if point is None and recorded_host is None:
         return {}
     from src.recorder.uia_thread import uia_call
 
@@ -4168,12 +4279,12 @@ def read_scroll_sample(
         result = uia_call(
             _read_scroll_sample_impl,
             cursor_xy=point,
+            scroll_host=recorded_host,
             timeout_s=timeout_s,
         )
     except Exception:
         return {}
     return result if isinstance(result, dict) else {}
-
 
 def scroll_target_xy() -> tuple[int, int] | None:
     """Point for scroll set/read repair: prefer the closed-loop drag pin.

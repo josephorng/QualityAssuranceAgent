@@ -231,6 +231,46 @@ def test_collect_scroll_position_host_reports_supplying_depth(
     )
 
 
+def test_collect_scroll_position_ignores_slider_range_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Chrome's side-panel resize handle is a Slider with RangeValue 0."""
+    from src.recorder import verify_signals
+
+    slider, pane = object(), object()
+    parents = {id(slider): pane, id(pane): None}
+    monkeypatch.setattr(verify_signals, "_uia_parent", lambda _w, el: parents[id(el)])
+    monkeypatch.setattr(verify_signals, "_com_release", lambda _el: None)
+    monkeypatch.setattr(
+        verify_signals,
+        "_uia_control_type_id",
+        lambda el: 50015 if el is slider else 50033,
+    )
+    monkeypatch.setattr(
+        verify_signals,
+        "_uia_range_value_axis_value",
+        lambda el: ("vertical", 0.0) if el is slider else None,
+    )
+    monkeypatch.setattr(
+        verify_signals,
+        "_uia_range_value_raw",
+        lambda el: 0.0 if el is slider else None,
+    )
+    monkeypatch.setattr(verify_signals, "_uia_value_pattern_axis_value", lambda _el: None)
+    monkeypatch.setattr(
+        verify_signals,
+        "_uia_scroll_pattern_percents",
+        lambda el: {"vertical": 47.2} if el is pane else None,
+    )
+    chosen, source, depth, axes = verify_signals._collect_scroll_position_host(
+        slider, object(), 8
+    )
+    assert chosen == {"vertical": 47.2}
+    assert source == verify_signals.SCROLL_SOURCE_SCROLL_PATTERN
+    assert depth == 1
+    assert axes == ["vertical"]
+
+
 # ------------------------------------------------------------- resolver
 
 

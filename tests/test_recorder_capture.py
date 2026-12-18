@@ -3102,6 +3102,247 @@ def test_stop_fills_missing_scroll_after_of_last_drag(tmp_path, monkeypatch) -> 
     verify_signals._scroll_obs.clear()
 
 
+def _run_slow_refresh(session: RecordingSession, slow: dict, monkeypatch) -> dict:
+    run_dir = Path("unused")
+    with session._lock:
+        session._run_dir = run_dir
+        session._slow_signal_mono = -1e9
+        session._last_pointer_cursor_xy = (3821, 719)
+    monkeypatch.setattr(
+        "src.recorder.uia_thread.uia_call",
+        lambda *_a, **_k: dict(slow),
+    )
+    session._refresh_slow_verify_signals()
+    with session._lock:
+        return dict(session._last_settle_signals or {})
+
+
+def test_slow_refresh_drops_scroll_read_under_an_earlier_pointer(
+    tmp_path, monkeypatch
+) -> None:
+    """The resize handle's value must not become the chat-panel press's before."""
+    session = RecordingSession(runs_root=tmp_path)
+    with session._lock:
+        session._last_settle_signals = {
+            "foreground": {"title": "Chrome"},
+            "scroll": {"vertical": 0.0},
+            "scroll_source": "range_value",
+            "scroll_host": {"class_name": "SidePanelResizeArea"},
+        }
+    settle = _run_slow_refresh(session, {"focused": {"name": "doc"}}, monkeypatch)
+    assert "scroll" not in settle
+    assert "scroll_source" not in settle
+    assert "scroll_host" not in settle
+    assert settle["foreground"] == {"title": "Chrome"}
+    assert settle["focused"] == {"name": "doc"}
+
+
+def test_slow_refresh_replaces_scroll_with_new_read(tmp_path, monkeypatch) -> None:
+    session = RecordingSession(runs_root=tmp_path)
+    with session._lock:
+        session._last_settle_signals = {
+            "scroll": {"vertical": 0.0},
+            "scroll_source": "range_value",
+            "scroll_host": {"class_name": "SidePanelResizeArea"},
+        }
+    settle = _run_slow_refresh(
+        session,
+        {
+            "scroll": {"vertical": 47.2},
+            "scroll_source": "scroll_pattern",
+            "scroll_host": {"class_name": "chat-history"},
+        },
+        monkeypatch,
+    )
+    assert settle["scroll"] == {"vertical": 47.2}
+    assert settle["scroll_source"] == "scroll_pattern"
+    assert settle["scroll_host"] == {"class_name": "chat-history"}
+
+
+def test_reread_uses_recorded_scroll_host_before_point_walk(monkeypatch) -> None:
+    """Chrome side-panel drag: press pixel may miss; recorded host still reads."""
+    from src.recorder import verify_signals
+    from src.recorder.capture import _reread_event_scroll
+    from src.recorder.models import RecordedEvent
+
+    verify_signals._scroll_obs.clear()
+    host = {
+        "control_type": "group",
+        "class_name": "chat-history",
+        "sibling_index": 0,
+        "axes": ["vertical", "horizontal"],
+        "source": "scroll_pattern",
+        "rel_bbox": [660, 229, 1257, 660],
+        "window": {"class_name": "Chrome_WidgetWin_1", "process_name": "chrome.exe"},
+        "chain": [
+            {
+                "control_type": "document",
+                "automation_id": "RootWebArea",
+                "name": "Gemini Chrome",
+            }
+        ],
+        "chain_complete": False,
+    }
+    event = RecordedEvent(
+        index=2,
+        timestamp_utc="2026-12-17T09:33:21.905243+00:00",
+        kind="drag",
+        cursor_xy=(3820, 413),
+        end_xy=(3810, 354),
+        # Content-area group under the press, not a UIA scrollbar thumb.
+        element_from_point={
+            "control_type": "group",
+            "bbox": [2572, 220, 1257, 660],
+            "parents": [
+                {
+                    "control_type": "document",
+                    "name": "Gemini Chrome",
+                    "automation_id": "RootWebArea",
+                    "bbox": [2572, 157, 1257, 862],
+                }
+            ],
+        },
+        window_snapshot_debug={
+            "signals_before": {
+                "scroll": {"vertical": 47.2, "horizontal": 0.0},
+                "scroll_source": "scroll_pattern",
+                "scroll_host": host,
+            }
+        },
+    )
+    seen: list[dict[str, object]] = []
+
+    def _read(*, cursor_xy=None, scroll_host=None, **_k):
+        seen.append({"cursor_xy": cursor_xy, "scroll_host": scroll_host})
+        if scroll_host is not None:
+            return {
+                "scroll": {"vertical": 13.8, "horizontal": 0.0},
+                "scroll_source": "scroll_pattern",
+                "scroll_host": scroll_host,
+            }
+        # Point walk alone would miss (overlay / wrong sibling).
+        return {}
+
+    monkeypatch.setattr("src.recorder.capture.read_scroll_sample", _read)
+    sample, point = _reread_event_scroll(event)
+    assert sample["scroll"] == {"vertical": 13.8, "horizontal": 0.0}
+    assert sample["scroll_source"] == "scroll_pattern"
+    assert sample["scroll_host"]["class_name"] == "chat-history"
+    assert point == (3820, 413)
+    assert seen and seen[0]["scroll_host"] is not None
+    assert seen[0]["scroll_host"]["class_name"] == "chat-history"
+    # Host answered; no point-only fallback.
+    assert all(call["scroll_host"] is not None for call in seen)
+    verify_signals._scroll_obs.clear()
+
+
+def test_reread_falls_back_to_point_when_scroll_host_misses(monkeypatch) -> None:
+    """Host resolve can fail; press/release point walk is still tried."""
+    from src.recorder import verify_signals
+    from src.recorder.capture import _reread_event_scroll
+    from src.recorder.models import RecordedEvent
+
+    verify_signals._scroll_obs.clear()
+    event = RecordedEvent(
+        index=2,
+        timestamp_utc="2026-12-17T09:33:21.905243+00:00",
+        kind="drag",
+        cursor_xy=(1746, 153),
+        end_xy=(1746, 267),
+        element_from_point={
+            "scroll": {"vertical": 0.0},
+            "parents": [
+                {
+                    "control_type": "scrollbar",
+                    "name": "Vertical scrollbar",
+                    "bbox": [1736, 90, 17, 314],
+                }
+            ],
+        },
+        window_snapshot_debug={
+            "signals_before": {
+                "scroll": {"vertical": 0.0},
+                "scroll_source": "scroll_pattern",
+                "scroll_host": {
+                    "control_type": "group",
+                    "class_name": "gone",
+                    "sibling_index": 0,
+                    "axes": ["vertical"],
+                    "source": "scroll_pattern",
+                    "window": {
+                        "class_name": "Chrome_WidgetWin_1",
+                        "process_name": "chrome.exe",
+                    },
+                },
+            }
+        },
+    )
+    seen_hosts: list[object] = []
+
+    def _read(*, cursor_xy=None, scroll_host=None, **_k):
+        seen_hosts.append(scroll_host)
+        if scroll_host is not None:
+            return {}
+        if cursor_xy == (1746, 267):
+            return {
+                "scroll": {"vertical": 56.0},
+                "scroll_source": "scroll_pattern",
+            }
+        return {}
+
+    monkeypatch.setattr("src.recorder.capture.read_scroll_sample", _read)
+    sample, point = _reread_event_scroll(event)
+    assert sample["scroll"] == {"vertical": 56.0}
+    assert point == (1746, 267)
+    assert seen_hosts[0] is not None
+    assert None in seen_hosts
+    verify_signals._scroll_obs.clear()
+
+
+def test_reread_empty_without_uia_keeps_before_host_out_of_sample(
+    monkeypatch,
+) -> None:
+    """When allow_uia is false and no observation exists, return empty."""
+    from src.recorder import verify_signals
+    from src.recorder.capture import _reread_event_scroll
+    from src.recorder.models import RecordedEvent
+
+    verify_signals._scroll_obs.clear()
+    event = RecordedEvent(
+        index=2,
+        timestamp_utc="2026-12-17T09:33:21.905243+00:00",
+        kind="drag",
+        cursor_xy=(3820, 413),
+        end_xy=(3810, 354),
+        window_snapshot_debug={
+            "signals_before": {
+                "scroll": {"vertical": 47.2},
+                "scroll_source": "scroll_pattern",
+                "scroll_host": {
+                    "control_type": "group",
+                    "class_name": "chat-history",
+                    "sibling_index": 0,
+                    "axes": ["vertical"],
+                    "source": "scroll_pattern",
+                    "window": {
+                        "class_name": "Chrome_WidgetWin_1",
+                        "process_name": "chrome.exe",
+                    },
+                },
+            }
+        },
+    )
+    calls: list[int] = []
+    monkeypatch.setattr(
+        "src.recorder.capture.read_scroll_sample",
+        lambda **_k: calls.append(1) or {},
+    )
+    sample, point = _reread_event_scroll(event, allow_uia=False)
+    assert sample == {} and point is None
+    assert calls == []
+    verify_signals._scroll_obs.clear()
+
+
 def test_click_seal_drops_next_gesture_scroll(tmp_path) -> None:
     """A click that opened a dialog must not inherit the next press's bar."""
     from src.recorder.capture import RecordingSession

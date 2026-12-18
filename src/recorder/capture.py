@@ -1391,6 +1391,39 @@ def _event_before_scroll_source(event: Any) -> str | None:
     return None
 
 
+def _event_before_scroll_host(event: Any) -> dict[str, Any] | None:
+    """``scroll_host`` of this gesture's before sample, when present."""
+    from src.recorder.scroll_host import normalize_scroll_host
+
+    candidates: list[Any] = [getattr(event, "signals_before", None)]
+    debug = getattr(event, "window_snapshot_debug", None)
+    if isinstance(debug, dict):
+        candidates.append(debug.get("signals_before"))
+    for signals in candidates:
+        if not isinstance(signals, dict):
+            continue
+        host = normalize_scroll_host(signals.get("scroll_host"))
+        if host is not None:
+            return host
+    return None
+
+
+def _scroll_reread_sample_accepted(
+    sample: dict[str, Any] | None,
+    event: Any,
+) -> bool:
+    """True when ``sample`` names an axis that belongs to this gesture's bar."""
+    if not isinstance(sample, dict):
+        return False
+    axes = _normalize_scroll_axes(sample.get("scroll"))
+    if not axes:
+        return False
+    # Only the press target itself says which bar was dragged; the settle
+    # cache's axis can belong to whatever the pointer hovered earlier.
+    efp_axes = _efp_known_scroll_axes(event)
+    return not (efp_axes and not (efp_axes & set(axes)))
+
+
 def _reread_event_scroll(
     event: Any,
     *,
@@ -1402,7 +1435,9 @@ def _reread_event_scroll(
 
     Completed reads near the press/release points come first: they cost no
     UIA call, and the shared UIA queue can be backlogged for seconds. Only
-    then ask UIA again (``allow_uia``), for at most two points.
+    then ask UIA again (``allow_uia``): the recorded ``scroll_host`` from
+    ``signals_before`` first (same resolve path as replay), then at most two
+    press/release points.
 
     With ``next_event`` (a later recorded gesture), only reads from before its
     press count, and no live UIA call is made: the bar may already have moved.
@@ -1412,6 +1447,8 @@ def _reread_event_scroll(
     Returns ``(sample, point)``. An empty sample means keep any scroll the
     step already stored, rather than a later gesture's bar.
     """
+    from src.recorder.verify_signals import _log_scroll_host
+
     points = _scroll_reread_points(event)
     next_press = _event_press_epoch(next_event) if next_event is not None else None
     if next_press is not None:
@@ -1419,6 +1456,7 @@ def _reread_event_scroll(
     if not_after is not None:
         allow_uia = False
     before_source = _event_before_scroll_source(event)
+    before_host = _event_before_scroll_host(event)
     observed = latest_scroll_observation(
         points,
         not_before=_event_press_epoch(event),
@@ -1454,27 +1492,54 @@ def _reread_event_scroll(
         )
         if obs_host is not None:
             sample["scroll_host"] = obs_host
+        elif before_host is not None:
+            sample["scroll_host"] = before_host
         return sample, obs_xy
     if not allow_uia:
+        _log_scroll_host(
+            "scroll after reread empty: no completed observation near "
+            f"press/release; allow_uia=False host="
+            f"{'yes' if before_host else 'no'} points={points!r}"
+        )
         return {}, None
+    # Prefer the recorded host: after a content-area / Chrome side-panel drag
+    # the press pixel can land on an overlay or a non-scrollable sibling, while
+    # the host chain still resolves the same scrollable element as before.
+    if before_host is not None:
+        host_point = points[0] if points else None
+        try:
+            sample = read_scroll_sample(
+                cursor_xy=host_point,
+                scroll_host=before_host,
+            )
+        except Exception:
+            sample = {}
+        if _scroll_reread_sample_accepted(sample, event):
+            if "scroll_host" not in sample:
+                sample = dict(sample)
+                sample["scroll_host"] = before_host
+            axes = _normalize_scroll_axes(sample.get("scroll"))
+            _log_scroll_host(
+                f"scroll after reread via host axes={sorted(axes)}"
+            )
+            return sample, host_point
+        _log_scroll_host(
+            "scroll after reread host miss; falling back to point walk"
+        )
     points = points[:_SCROLL_REREAD_MAX_UIA_POINTS]
     for point in points:
         try:
             sample = read_scroll_sample(cursor_xy=point)
         except Exception:
             sample = {}
-        if not isinstance(sample, dict):
-            sample = {}
-        axes = _normalize_scroll_axes(sample.get("scroll"))
-        # Only the press target itself says which bar was dragged; the settle
-        # cache's axis can belong to whatever the pointer hovered earlier.
-        efp_axes = _efp_known_scroll_axes(event)
-        accepted = bool(axes) and not (efp_axes and not (efp_axes & set(axes)))
-        if not accepted:
+        if not _scroll_reread_sample_accepted(sample, event):
             continue
         return sample, point
+    _log_scroll_host(
+        "scroll after reread empty: host="
+        f"{'yes' if before_host else 'no'} points={points!r}"
+    )
     return {}, None
-
 
 def _replace_scroll_from_reread(
     signals: dict[str, Any] | None,
@@ -3251,6 +3316,11 @@ class RecordingSession:
             if self._run_dir is not run_dir or epoch != self._context_epoch:
                 return
             merged = dict(self._last_settle_signals or {})
+            if cursor is not None and "scroll" not in slow:
+                # This read asked for scroll under the current pointer. A
+                # value from an earlier pointer position names another
+                # element and must not become the next press's before.
+                merged = _without_scroll_fields(merged) or {}
             merged.update(slow)
             merged = strip_combo_if_combolbox(merged) or merged
             note_committed_combo_from_signals(merged)

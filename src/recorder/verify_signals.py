@@ -56,6 +56,8 @@ _SCROLL_TOLERANCE_PERCENT = 0.0
 _SCROLL_CHANGE_PERCENT = 0.5
 _UIA_PARENT_WALK_CONTROL = 4
 _UIA_PARENT_WALK_SCROLL = 8
+# Web content under a recorded host's bbox center can sit far below the host.
+_SCROLL_HOST_BBOX_PARENT_WALK = 32
 _UIA_PARENT_WALK_COMBO = 12
 
 # IUIAutomation vtable indexes (IUnknown is 0..2).
@@ -3176,7 +3178,7 @@ def _probe_scroll_host_by_bbox(
 
     current: ctypes.c_void_p | None = point_el
     try:
-        for _ in range(_UIA_PARENT_WALK_SCROLL):
+        for _ in range(_SCROLL_HOST_BBOX_PARENT_WALK):
             if current is None:
                 break
             node = _uia_node_signature(current)

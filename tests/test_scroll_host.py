@@ -564,3 +564,133 @@ def test_drag_settle_prefers_host_and_defaults_unchanged(
     assert reads[-1]["scroll_host"] == host
     # The live drag loop keeps sampling the pin only.
     assert "scroll_host" not in reads[0]
+
+
+def _chrome_side_panel_host() -> dict[str, Any]:
+    return {
+        "control_type": "group",
+        "class_name": "chat-history",
+        "sibling_index": 0,
+        "axes": ["vertical", "horizontal"],
+        "source": "scroll_pattern",
+        "rel_bbox": [1163, 229, 754, 660],
+        "window": {"class_name": "Chrome_WidgetWin_1", "process_name": "chrome.exe"},
+        "chain": [
+            {
+                "control_type": "group",
+                "automation_id": "chat-history",
+                "class_name": "chat-history-scroll-container max-height",
+                "sibling_index": 0,
+            },
+            {
+                "control_type": "document",
+                "automation_id": "RootWebArea",
+                "name": "Gemini Chrome :: 新對話",
+            },
+        ],
+        "chain_complete": False,
+    }
+
+
+def test_incomplete_chain_subroot_and_bbox_helpers() -> None:
+    from src.recorder.scroll_host import (
+        scroll_host_bbox_center,
+        scroll_host_display_label,
+        scroll_host_levels,
+        scroll_host_subroot_levels,
+    )
+
+    host = _chrome_side_panel_host()
+    assert scroll_host_levels(host) is None
+    sub = scroll_host_subroot_levels(host)
+    assert sub is not None
+    subroot, levels = sub
+    assert subroot["control_type"] == "document"
+    assert subroot["automation_id"] == "RootWebArea"
+    assert levels[-1]["class_name"] == "chat-history"
+    assert scroll_host_bbox_center(host, -8, -8) == (1532, 551)
+    assert scroll_host_display_label(host) == "chat-history"
+
+
+def test_instruction_for_drag_emits_scroll_host_when_no_scrollbar_detected() -> None:
+    from src.recorder.analyze import instruction_for_drag, is_scroll_host_instruction
+
+    host = _chrome_side_panel_host()
+    before = {"scroll": {"vertical": 20.0}, "scroll_source": "scroll_pattern", "scroll_host": host}
+    after = {"scroll": {"vertical": 78.0}, "scroll_source": "scroll_pattern", "scroll_host": host}
+    vision = {"candidates": [{"class": "文字", "text": "Advanced cookiesettings", "center": [207, 795]}]}
+    dest = {"candidates": [{"class": "文字", "text": "Configure", "center": [1544, 709]}]}
+
+    phrase = instruction_for_drag(vision, dest, signals_before=before, signals_after=after)
+    assert phrase == "在「chat-history」元件滾動到垂直 78%位置"
+    assert is_scroll_host_instruction(phrase)
+
+    # Without scroll_host, falls back to normal drag instruction.
+    before_no_host = {"scroll": {"vertical": 20.0}}
+    after_no_host = {"scroll": {"vertical": 78.0}}
+    fallback = instruction_for_drag(
+        vision, dest, signals_before=before_no_host, signals_after=after_no_host
+    )
+    assert fallback is not None and not is_scroll_host_instruction(fallback)
+
+
+def test_compile_tool_calls_direct_scroll_host() -> None:
+    from src.recorder.compile_tool_calls import compile_tool_calls
+    from src.recorder.models import RecordedEvent
+
+    host = _chrome_side_panel_host()
+    event = RecordedEvent(index=1, timestamp_utc="2026-12-18T01:33:53Z", kind="drag")
+    analysis = {
+        "window_verify": {
+            "scroll": {"vertical": 78.0},
+            "scroll_source": "scroll_pattern",
+            "scroll_host": host,
+        }
+    }
+    goal = "在「chat-history」元件滾動到垂直 78%位置"
+    calls = compile_tool_calls(event, goal, analysis=analysis)
+    assert calls is not None and len(calls) == 1
+    assert calls[0]["name"] == "scroll"
+    args = calls[0]["arguments"]
+    assert args["clicks"] == 0
+    assert args["scroll_host"] == host
+    assert args["vertical"] == 78.0
+    assert args["scroll_source"] == "scroll_pattern"
+
+
+def test_scroll_host_to_position_uia_success_and_wheel_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cua_mcp import hand_tools
+
+    host = _chrome_side_panel_host()
+    moved: list[tuple[int, int]] = []
+    scrolled: list[int] = []
+    monkeypatch.setattr(hand_tools.pyautogui, "moveTo", lambda x, y, **k: moved.append((int(x), int(y))))
+    monkeypatch.setattr(hand_tools.pyautogui, "scroll", lambda amt: scrolled.append(int(amt)))
+    monkeypatch.setattr("src.recorder.verify_signals.resolve_scroll_host_bbox", lambda _h: (1155, 221, 754, 660))
+    monkeypatch.setattr("src.recorder.verify_signals.remember_scroll_pin", lambda _xy: None)
+
+    # 1) UIA SetScrollPercent succeeds directly.
+    monkeypatch.setattr("src.recorder.verify_signals.set_scroll_percents", lambda **kw: True)
+    monkeypatch.setattr("src.recorder.verify_signals.read_scroll_percents", lambda **kw: {"vertical": 78.0})
+    res_uia = hand_tools.scroll_host_to_position(
+        scroll_host=host, vertical=78.0, scroll_source="scroll_pattern"
+    )
+    assert res_uia["ok"] is True
+    assert res_uia["uia_set"] is True
+    assert moved[-1] == (1532, 551)
+    assert scrolled == []
+
+    # 2) UIA SetScrollPercent rejected -> falls back to closed-loop wheel scroll.
+    monkeypatch.setattr("src.recorder.verify_signals.set_scroll_percents", lambda **kw: False)
+    readings = iter([{"vertical": 20.0}, {"vertical": 50.0}, {"vertical": 78.0}, {"vertical": 78.0}])
+    monkeypatch.setattr("src.recorder.verify_signals.read_scroll_percents", lambda **kw: next(readings))
+    res_wheel = hand_tools.scroll_host_to_position(
+        scroll_host=host, vertical=78.0, scroll_source="scroll_pattern"
+    )
+    assert res_wheel["ok"] is True
+    assert res_wheel["uia_set"] is False
+    assert res_wheel["wheel_fallback"] is True
+    assert len(scrolled) == 2
+

@@ -431,14 +431,33 @@ def left_mouse_up(
 
 @mcp_server.tool()
 def scroll(
-    clicks: int,
+    clicks: int = 0,
     instruction: str = "",
+    scroll_host: dict[str, Any] | None = None,
+    vertical: float | None = None,
+    horizontal: float | None = None,
+    scroll_source: str | None = None,
 ):
     '''
-    Scroll the mouse wheel at the current cursor. Positive ``clicks`` move the
-    document downward (toward the bottom); negative move upward. Each unit is
-    roughly one wheel detent. Hover the scrollable region before calling.
+    Scroll the mouse wheel at the current cursor, or scroll a recorded
+    ``scroll_host`` directly to ``vertical``/``horizontal`` when provided.
+    Positive ``clicks`` move the document downward (toward the bottom);
+    negative move upward. Each unit is roughly one wheel detent.
     '''
+    if isinstance(scroll_host, dict) and scroll_host and (
+        vertical is not None or horizontal is not None
+    ):
+        from cua_mcp.hand_tools import scroll_host_to_position
+
+        return _with_instruction(
+            scroll_host_to_position(
+                scroll_host=scroll_host,
+                vertical=vertical,
+                horizontal=horizontal,
+                scroll_source=scroll_source,
+            ),
+            instruction,
+        )
     return _with_instruction(_scroll(clicks=clicks), instruction)
 
 

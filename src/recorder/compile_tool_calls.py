@@ -22,6 +22,7 @@ from cua_mcp.instruction_offset import (
 )
 from src.recorder.analyze import (
     _effective_left_click_count,
+    is_scroll_host_instruction,
     is_scrollbar_metric_drag_instruction,
     typed_text_from_instruction,
 )
@@ -653,6 +654,43 @@ def _compile_drag(
     return [_call("drag", **args)]
 
 
+def _compile_scroll_host(
+    instruction: str,
+    analysis: dict[str, Any] | None,
+) -> list[dict[str, Any]] | None:
+    """Compile a direct ``在「…」元件滾動到…位置`` instruction to ``scroll``."""
+    if not is_scroll_host_instruction(instruction):
+        return None
+    window_verify = (
+        analysis.get("window_verify")
+        if isinstance(analysis, dict) and isinstance(analysis.get("window_verify"), dict)
+        else None
+    )
+    if not window_verify:
+        return None
+    scroll_host = window_verify.get("scroll_host")
+    if not isinstance(scroll_host, dict) or not scroll_host:
+        return None
+    from src.recorder.verify_signals import recorded_scroll_axis_targets
+
+    targets = recorded_scroll_axis_targets(window_verify.get("scroll"))
+    if not targets:
+        return None
+    args: dict[str, Any] = {
+        "clicks": 0,
+        "scroll_host": scroll_host,
+        "instruction": instruction,
+    }
+    if "vertical" in targets:
+        args["vertical"] = float(targets["vertical"])
+    if "horizontal" in targets:
+        args["horizontal"] = float(targets["horizontal"])
+    source = window_verify.get("scroll_source")
+    if isinstance(source, str) and source.strip():
+        args["scroll_source"] = source.strip()
+    return [_call("scroll", **args)]
+
+
 def _compile_scroll(
     event: RecordedEvent,
     instruction: str,
@@ -798,7 +836,10 @@ def compile_tool_calls(
     elif kind == "wait":
         compiled = _compile_wait(event, goal)
     elif kind == "drag":
-        compiled = _compile_drag(event, goal, vision=resolved_vision)
+        if is_scroll_host_instruction(goal):
+            compiled = _compile_scroll_host(goal, analysis)
+        else:
+            compiled = _compile_drag(event, goal, vision=resolved_vision)
     elif kind == "scroll":
         compiled = _compile_scroll(event, goal, vision=resolved_vision)
     elif kind in _CLICK_POINTER_KINDS:

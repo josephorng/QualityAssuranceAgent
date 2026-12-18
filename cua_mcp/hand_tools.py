@@ -797,6 +797,125 @@ def scroll_at(clicks: int, x: int | None = None, y: int | None = None) -> dict[s
     return out
 
 
+def scroll_host_to_position(
+    *,
+    scroll_host: dict[str, Any],
+    vertical: float | None = None,
+    horizontal: float | None = None,
+    scroll_source: str | None = None,
+    max_wheel_steps: int = 20,
+) -> dict[str, Any]:
+    """Move mouse into ``scroll_host`` and scroll directly to target percent/value.
+
+    Tries UIA ``set_scroll_percents(..., host_only=True)`` first. If UIA set is
+    rejected or unsupported, falls back to closed-loop wheel scrolling at the
+    host's bounding-box center until ``read_scroll_percents`` reaches/crosses
+    the target vertical percent.
+    """
+    from src.recorder.verify_signals import (
+        read_scroll_percents,
+        remember_scroll_pin,
+        resolve_scroll_host_bbox,
+        scroll_source_uses_absolute_value,
+        set_scroll_percents,
+    )
+
+    absolute = scroll_source_uses_absolute_value(
+        str(scroll_source) if isinstance(scroll_source, str) else None
+    )
+    bbox = resolve_scroll_host_bbox(scroll_host)
+    cx: int | None = None
+    cy: int | None = None
+    if bbox is not None and bbox[2] > 0 and bbox[3] > 0:
+        cx = int(bbox[0]) + int(bbox[2]) // 2
+        cy = int(bbox[1]) + int(bbox[3]) // 2
+        _notify_click_phase(cx, cy)
+        pyautogui.moveTo(cx, cy)
+        remember_scroll_pin((cx, cy))
+
+    pin_xy = (cx, cy) if cx is not None and cy is not None else None
+    set_ok = bool(
+        set_scroll_percents(
+            vertical=vertical,
+            horizontal=horizontal,
+            absolute_range_value=absolute,
+            scroll_host=scroll_host,
+            host_only=True,
+        )
+    )
+    if set_ok:
+        live_after = read_scroll_percents(cursor_xy=pin_xy, scroll_host=scroll_host)
+        return {
+            "ok": True,
+            "action": "scroll",
+            "scroll_host_direct": True,
+            "uia_set": True,
+            "x": cx,
+            "y": cy,
+            "vertical": vertical,
+            "horizontal": horizontal,
+            "live_after": live_after,
+        }
+
+    # Fallback: closed-loop mouse wheel scrolling inside the host bbox.
+    if pin_xy is None or vertical is None:
+        return {
+            "ok": False,
+            "action": "scroll",
+            "scroll_host_direct": True,
+            "uia_set": False,
+            "message": "Could not resolve or set target scroll_host.",
+        }
+
+    target = _round_scroll_percent(float(vertical))
+    live0 = read_scroll_percents(cursor_xy=pin_xy, scroll_host=scroll_host)
+    axis0 = _primary_scroll_axis(live0, prefer_vertical=True)
+    prev = _round_scroll_percent(axis0[1]) if axis0 is not None else None
+    reached = prev is not None and abs(prev - target) <= 1.0
+    steps_taken = 0
+    for _ in range(max(1, int(max_wheel_steps))):
+        if reached:
+            break
+        if prev is not None:
+            clicks = 3 if target > prev else -3
+        else:
+            clicks = 3 if target >= 50.0 else -3
+        # Positive clicks = scroll downward; PyAutoGUI uses opposite sign.
+        pyautogui.scroll(-_pyautogui_vertical_scroll_amount(clicks))
+        steps_taken += 1
+        live = read_scroll_percents(cursor_xy=pin_xy, scroll_host=scroll_host)
+        axis_live = _primary_scroll_axis(live, prefer_vertical=True)
+        if axis_live is None:
+            continue
+        cur = _round_scroll_percent(axis_live[1])
+        if abs(cur - target) <= 1.0:
+            reached = True
+            prev = cur
+            break
+        if prev is not None and (
+            (prev < target <= cur) or (prev > target >= cur)
+        ):
+            reached = True
+            prev = cur
+            break
+        prev = cur
+
+    live_after = read_scroll_percents(cursor_xy=pin_xy, scroll_host=scroll_host)
+    return {
+        "ok": reached,
+        "action": "scroll",
+        "scroll_host_direct": True,
+        "uia_set": False,
+        "wheel_fallback": True,
+        "wheel_steps": steps_taken,
+        "x": cx,
+        "y": cy,
+        "vertical": vertical,
+        "horizontal": horizontal,
+        "live_after": live_after,
+    }
+
+
 def hold_key_down(key: str, seconds: float) -> dict[str, Any]:
     token = _normalize_hotkey_token(key)
     pyautogui.keyDown(token)

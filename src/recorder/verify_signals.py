@@ -3121,6 +3121,149 @@ def _scroll_host_root_windows(host: dict[str, Any]) -> list[WindowInfo]:
     return matched[:_SCROLL_HOST_MAX_ROOTS]
 
 
+def _probe_scroll_host_by_bbox(
+    automation: ctypes.c_void_p,
+    walker: ctypes.c_void_p | None,
+    root: WindowInfo | None,
+    host: dict[str, Any],
+) -> ctypes.c_void_p | None:
+    """Fast-path host resolution via ``ElementFromPoint`` at ``rel_bbox`` center."""
+    if root is None or automation is None or walker is None:
+        return None
+    from src.recorder import uia_probe as probe
+    from src.recorder.scroll_host import (
+        score_scroll_node,
+        scroll_host_bbox_center,
+        scroll_host_node,
+    )
+
+    center = scroll_host_bbox_center(host, int(root.left), int(root.top))
+    if center is None:
+        return None
+    px, py = center
+    point_el = probe._element_from_point(automation, px, py)
+    if not point_el:
+        return None
+
+    spec = scroll_host_node(host)
+    chain = host.get("chain") if isinstance(host.get("chain"), list) else []
+    candidates: list[tuple[ctypes.c_void_p, dict[str, Any], float]] = []
+
+    def _score_ancestors(el: ctypes.c_void_p) -> float:
+        if not chain:
+            return 0.0
+        total = 0.0
+        cur: ctypes.c_void_p | None = el
+        owned_cur = False
+        try:
+            for anc_spec in chain:
+                parent = _uia_parent(walker, cur) if cur is not None else None
+                if owned_cur and cur is not None:
+                    _com_release(cur)
+                cur = parent
+                owned_cur = parent is not None
+                if cur is None:
+                    break
+                anc_node = _uia_node_signature(cur)
+                s = score_scroll_node(anc_spec, anc_node)
+                if s is None:
+                    break
+                total += s
+        finally:
+            if owned_cur and cur is not None:
+                _com_release(cur)
+        return total
+
+    current: ctypes.c_void_p | None = point_el
+    try:
+        for _ in range(_UIA_PARENT_WALK_SCROLL):
+            if current is None:
+                break
+            node = _uia_node_signature(current)
+            score = score_scroll_node(spec, node)
+            if score is not None and _scroll_host_supports(current, host):
+                path_score = _score_ancestors(current)
+                candidates.append((current, node, path_score))
+                current = None
+                break
+            child = _scroll_child_under_point(walker, current, (px, py))
+            if child is not None:
+                child_node = _uia_node_signature(child)
+                child_score = score_scroll_node(spec, child_node)
+                if child_score is not None and _scroll_host_supports(child, host):
+                    path_score = _score_ancestors(child)
+                    candidates.append((child, child_node, path_score))
+                    break
+                _com_release(child)
+            parent = _uia_parent(walker, current)
+            _com_release(current)
+            current = parent
+    finally:
+        if current is not None:
+            _com_release(current)
+
+    if not candidates:
+        return None
+    return _scroll_host_candidate_rows(candidates, root, host)
+
+
+def _descend_scroll_host_from_subroot(
+    walker: ctypes.c_void_p,
+    root_element: ctypes.c_void_p,
+    root: WindowInfo | None,
+    host: dict[str, Any],
+) -> ctypes.c_void_p | None:
+    """Locate a recorded sub-root (e.g. ``RootWebArea``) and descend its chain."""
+    from collections import deque
+
+    from src.recorder.scroll_host import score_scroll_node, scroll_host_subroot_levels
+
+    sub = scroll_host_subroot_levels(host)
+    if sub is None:
+        return None
+    subroot_spec, levels = sub
+    want_type = str(subroot_spec.get("control_type") or "")
+    deadline = time.monotonic() + _SCROLL_HOST_SEARCH_SECONDS
+    visited = 0
+    queue: deque[tuple[ctypes.c_void_p, bool]] = deque([(root_element, False)])
+    subroots: list[tuple[ctypes.c_void_p, float]] = []
+    try:
+        while queue:
+            element, owned = queue.popleft()
+            try:
+                if time.monotonic() >= deadline or visited >= _SCROLL_HOST_VISIT_BUDGET:
+                    continue
+                for child, node, matches in _scroll_host_children(
+                    walker, element, want_type, keep_all=True
+                ):
+                    visited += 1
+                    score = score_scroll_node(subroot_spec, node) if matches else None
+                    if score is not None:
+                        subroots.append((child, score))
+                    else:
+                        queue.append((child, True))
+            finally:
+                if owned:
+                    _com_release(element)
+    finally:
+        for element, owned in queue:
+            if owned:
+                _com_release(element)
+
+    subroots.sort(key=lambda item: -item[1])
+    chosen: ctypes.c_void_p | None = None
+    try:
+        for sub_el, _score in subroots:
+            if chosen is None:
+                chosen = _descend_scroll_host(walker, sub_el, root, host, levels)
+            _com_release(sub_el)
+    except Exception:
+        for sub_el, _score in subroots:
+            _com_release(sub_el)
+        raise
+    return chosen
+
+
 def _resolve_scroll_host_element(
     automation: ctypes.c_void_p,
     walker: ctypes.c_void_p | None,
@@ -3143,12 +3286,92 @@ def _resolve_scroll_host_element(
             if levels is not None:
                 found = _descend_scroll_host(walker, root_element, root, host, levels)
             if found is None:
+                found = _probe_scroll_host_by_bbox(automation, walker, root, host)
+            if found is None and levels is None:
+                found = _descend_scroll_host_from_subroot(
+                    walker, root_element, root, host
+                )
+            if found is None:
                 found = _search_scroll_host(walker, root_element, root, host)
         finally:
             _com_release(root_element)
         if found is not None:
             return found
     return None
+
+
+def _resolve_scroll_host_bbox_impl(
+    scroll_host: dict[str, Any],
+) -> tuple[int, int, int, int] | None:
+    if os.name != "nt" or not scroll_host:
+        return None
+    ole32 = ctypes.windll.ole32
+    initialized_here = False
+    hr = ole32.CoInitializeEx(None, _COINIT_MULTITHREADED)
+    if hr == _S_OK:
+        initialized_here = True
+    elif hr not in (_S_OK, _S_FALSE) and (hr & 0xFFFFFFFF) != 0x80010106:
+        return None
+    automation: ctypes.c_void_p | None = None
+    walker: ctypes.c_void_p | None = None
+    try:
+        clsid = _guid_from_string(_CLSID_CUIAutomation)
+        iid = _guid_from_string(_IID_IUIAutomation)
+        automation_ptr = ctypes.c_void_p()
+        hr = ole32.CoCreateInstance(
+            ctypes.byref(clsid),
+            None,
+            _CLSCTX_INPROC_SERVER,
+            ctypes.byref(iid),
+            ctypes.byref(automation_ptr),
+        )
+        if hr != _S_OK or not automation_ptr:
+            return None
+        automation = automation_ptr
+        get_walker = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        )(_com_vtable(automation, _UIA_GET_RAW_VIEW_WALKER + 1)[_UIA_GET_RAW_VIEW_WALKER])
+        walker_ptr = ctypes.c_void_p()
+        hr = get_walker(automation, ctypes.byref(walker_ptr))
+        if hr == _S_OK and walker_ptr:
+            walker = walker_ptr
+        host_element = _resolve_scroll_host_element(automation, walker, scroll_host)
+        if host_element is None:
+            return None
+        try:
+            return _uia_element_xywh(host_element)
+        finally:
+            _com_release(host_element)
+    except Exception:
+        return None
+    finally:
+        _com_release(walker)
+        _com_release(automation)
+        if initialized_here:
+            try:
+                ole32.CoUninitialize()
+            except Exception:
+                pass
+
+
+def resolve_scroll_host_bbox(
+    scroll_host: dict[str, Any] | None,
+) -> tuple[int, int, int, int] | None:
+    """Resolve ``scroll_host`` and return its live screen ``(x, y, w, h)`` bbox."""
+    if not isinstance(scroll_host, dict) or not scroll_host:
+        return None
+    from src.recorder.uia_thread import uia_call
+
+    try:
+        return uia_call(
+            _resolve_scroll_host_bbox_impl,
+            scroll_host=scroll_host,
+            timeout_s=2.5,
+        )
+    except Exception:
+        return None
 
 
 def _scroll_host_for_point(
@@ -3833,8 +4056,11 @@ def _set_scroll_percents_impl(
                 if host_result[0]:
                     _log_scroll_host("scroll set via host")
                     return host_result
+                host_fail_reason = "set_rejected"
+            else:
+                host_fail_reason = "host_unresolved"
             _log_scroll_host(
-                "scroll host set failed; "
+                f"scroll host set failed ({host_fail_reason}); "
                 + (
                     "falling back to the pinned point"
                     if cursor_xy is not None

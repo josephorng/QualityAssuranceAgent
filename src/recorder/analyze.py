@@ -670,6 +670,64 @@ def instruction_for_scroll(
     return f"在{anchor}附近{action}"
 
 
+def scroll_host_instruction_from_signals(
+    signals_before: dict[str, Any] | None,
+    signals_after: dict[str, Any] | None,
+) -> str | None:
+    """Build ``在「…元件」滾動到…位置`` when signals have a ``scroll_host`` and scroll change."""
+    from src.recorder.scroll_host import (
+        normalize_scroll_host,
+        scroll_host_display_label,
+    )
+    from src.recorder.verify_signals import (
+        _scroll_changed_field,
+        recorded_scroll_axis_targets,
+        scroll_source_uses_absolute_value,
+    )
+
+    changed = _scroll_changed_field(signals_before, signals_after)
+    if changed is None:
+        return None
+    targets = recorded_scroll_axis_targets(changed)
+    if not targets:
+        return None
+    raw_host = None
+    if isinstance(signals_after, dict) and isinstance(signals_after.get("scroll_host"), dict):
+        raw_host = signals_after.get("scroll_host")
+    elif isinstance(signals_before, dict) and isinstance(signals_before.get("scroll_host"), dict):
+        raw_host = signals_before.get("scroll_host")
+    host = normalize_scroll_host(raw_host)
+    if host is None:
+        return None
+    source = None
+    if isinstance(signals_after, dict) and isinstance(signals_after.get("scroll_source"), str):
+        source = signals_after.get("scroll_source")
+    elif isinstance(signals_before, dict) and isinstance(signals_before.get("scroll_source"), str):
+        source = signals_before.get("scroll_source")
+    absolute = scroll_source_uses_absolute_value(source)
+    parts: list[str] = []
+    for axis, axis_zh in (("vertical", "垂直"), ("horizontal", "水平")):
+        if axis not in targets:
+            continue
+        val = float(targets[axis])
+        num = f"{int(round(val))}" if abs(val - round(val)) < 1e-6 else f"{val:.1f}"
+        parts.append(f"{axis_zh}值 {num}" if absolute else f"{axis_zh} {num}%")
+    if not parts:
+        return None
+    label = scroll_host_display_label(host)
+    return f"在「{label}」元件滾動到{'、'.join(parts)}位置"
+
+
+def is_scroll_host_instruction(instruction: str) -> bool:
+    """True for ``在「…」元件滾動到…位置`` after stripping vision mode and comments."""
+    from cua_mcp.instruction_offset import split_vision_mode
+    from src.common.nearby_side import strip_nearby_context_comments
+
+    _mode, body = split_vision_mode(str(instruction or "").strip())
+    cleaned = strip_nearby_context_comments(body).strip()
+    return bool(re.match(r"^在「.+?」元件滾動到.+?位置$", cleaned))
+
+
 def instruction_for_drag(
     vision: dict[str, Any],
     destination: dict[str, Any],
@@ -683,6 +741,10 @@ def instruction_for_drag(
     signals changed, the Chinese tokens are RangeValue raw ``值N`` or
     ScrollPattern ``%`` (same metric as ``window_verify``), not track-geometry
     percents.
+
+    When no scrollbar track was detected in vision, but UIA signals recorded a
+    ``scroll_host`` and a scroll change, emit a direct ``在「…」元件滾動到…位置``
+    instruction instead of a brittle pixel-offset drag.
     """
     start_track = scrollbar_track_percent_phrase(vision)
     end_track = scrollbar_track_percent_phrase(destination)
@@ -700,6 +762,13 @@ def instruction_for_drag(
         # Bare 滾動條 + 的N%處 → M%處; content labels go in nearby (...).
         end_percent = end_track[1:] if end_track.startswith("的") else end_track
         return f"從滾動條{start_track}拖到{end_percent}"
+
+    host_phrase = scroll_host_instruction_from_signals(
+        signals_before,
+        signals_after,
+    )
+    if host_phrase:
+        return host_phrase
 
     source_candidates = vision.get("candidates") or []
     dest_candidates = destination.get("candidates") or []
@@ -1126,6 +1195,8 @@ def rebuild_pointer_instruction(
         )
         if base is None:
             return None
+        if is_scroll_host_instruction(base):
+            return base
         if include_nearby:
             base = append_drag_nearby_context_comments(base, vision, dest)
         return _prefix_instruction_vision_mode(base, vision, dest, drag=True)
@@ -1288,6 +1359,8 @@ async def analyze_event_to_cache(
             signals_after=signals_after,
         )
         if drag_instruction is not None:
+            if is_scroll_host_instruction(drag_instruction):
+                return {"instruction": drag_instruction}
             return _instruction_result(drag_instruction, event, vision, destination)
 
     if event.kind in _CLICK_POINTER_KINDS:

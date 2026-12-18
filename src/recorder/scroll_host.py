@@ -149,6 +149,55 @@ def scroll_host_levels(host: dict[str, Any]) -> list[dict[str, Any]] | None:
     return [*parents_below_root, scroll_host_node(host)]
 
 
+def scroll_host_subroot_levels(
+    host: dict[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
+    """Sub-root spec and top-down levels for an incomplete chain (e.g. RootWebArea).
+
+    When ``chain_complete`` is False and the outermost recorded ancestor is a
+    ``document`` (or has ``automation_id == 'RootWebArea'``), replay can find
+    that sub-root and descend the recorded chain instead of running a full BFS.
+    """
+    if host.get("chain_complete"):
+        return None
+    chain = host.get("chain")
+    if not isinstance(chain, list) or not chain:
+        return None
+    outer = chain[-1]
+    if not isinstance(outer, dict):
+        return None
+    outer_type = _text(outer.get("control_type")).lower()
+    outer_aid = _text(outer.get("automation_id"))
+    if outer_type != "document" and outer_aid != "RootWebArea":
+        return None
+    parents_below_subroot = list(reversed(chain[:-1]))
+    return outer, [*parents_below_subroot, scroll_host_node(host)]
+
+
+def scroll_host_bbox_center(
+    host: dict[str, Any],
+    root_left: int,
+    root_top: int,
+) -> tuple[int, int] | None:
+    """Screen-space center of ``host['rel_bbox']`` mapped onto a live window."""
+    bbox = _normalize_bbox(host.get("rel_bbox"))
+    if bbox is None:
+        return None
+    rx, ry, rw, rh = bbox
+    return (int(root_left) + rx + rw // 2, int(root_top) + ry + rh // 2)
+
+
+def scroll_host_display_label(host: dict[str, Any]) -> str:
+    """Short human-readable label for a recorded ``scroll_host``."""
+    if not isinstance(host, dict):
+        return "滾動區域"
+    for key in ("name", "automation_id", "class_name", "control_type"):
+        val = _text(host.get(key))
+        if val:
+            return val[:SCROLL_HOST_NAME_MAX_CHARS]
+    return "滾動區域"
+
+
 def score_scroll_node(spec: dict[str, Any], candidate: dict[str, Any]) -> float | None:
     """How well ``candidate`` matches the recorded node ``spec``.
 

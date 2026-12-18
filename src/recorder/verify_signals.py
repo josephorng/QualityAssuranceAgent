@@ -1856,6 +1856,25 @@ def _uia_get_pattern(element: ctypes.c_void_p, pattern_id: int) -> ctypes.c_void
     return pattern
 
 
+def _uia_expand_state(element: ctypes.c_void_p) -> str | None:
+    expand = _uia_get_pattern(element, _UIA_EXPAND_COLLAPSE_PATTERN)
+    if expand:
+        try:
+            getter = ctypes.WINFUNCTYPE(
+                ctypes.HRESULT,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_int),
+            )(_com_vtable(expand, _UIA_EXPAND_GET_STATE + 1)[_UIA_EXPAND_GET_STATE])
+            state = ctypes.c_int()
+            if getter(expand, ctypes.byref(state)) == _S_OK:
+                if int(state.value) == _EXPAND_LEAF:
+                    return None
+                return _EXPAND_LABELS.get(int(state.value))
+        finally:
+            _com_release(expand)
+    return None
+
+
 def _uia_control_state(element: ctypes.c_void_p) -> str | None:
     selection = _uia_get_pattern(element, _UIA_SELECTION_ITEM_PATTERN)
     if selection:
@@ -1883,22 +1902,7 @@ def _uia_control_state(element: ctypes.c_void_p) -> str | None:
                 return _TOGGLE_LABELS.get(int(state.value))
         finally:
             _com_release(toggle)
-    expand = _uia_get_pattern(element, _UIA_EXPAND_COLLAPSE_PATTERN)
-    if expand:
-        try:
-            getter = ctypes.WINFUNCTYPE(
-                ctypes.HRESULT,
-                ctypes.c_void_p,
-                ctypes.POINTER(ctypes.c_int),
-            )(_com_vtable(expand, _UIA_EXPAND_GET_STATE + 1)[_UIA_EXPAND_GET_STATE])
-            state = ctypes.c_int()
-            if getter(expand, ctypes.byref(state)) == _S_OK:
-                if int(state.value) == _EXPAND_LEAF:
-                    return None
-                return _EXPAND_LABELS.get(int(state.value))
-        finally:
-            _com_release(expand)
-    return None
+    return _uia_expand_state(element)
 
 
 def _uia_value_pattern_current(element: ctypes.c_void_p) -> str | None:
@@ -3802,6 +3806,14 @@ def _read_uia_fields_impl(
             )
             if isinstance(state, str) and state:
                 fields["control_state"] = state
+            expand_state = _walk_for(
+                point_element,
+                walker,
+                _UIA_PARENT_WALK_CONTROL,
+                _uia_expand_state,
+            )
+            if isinstance(expand_state, str) and expand_state:
+                fields["expand_state"] = expand_state
         if want_scroll and (point_element is not None or use_scroll_host):
             # RangeValue.Value first (raw); else ScrollPattern percents.
             scroll_sampled_at = time.time()

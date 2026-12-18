@@ -170,6 +170,14 @@ _TOGGLE_STATE_NAMES = {
     1: "on",
     2: "indeterminate",
 }
+# IUIAutomationExpandCollapsePattern (UIA_ExpandCollapsePatternId).
+_UIA_EXPAND_COLLAPSE_PATTERN = 10005
+_UIA_EXPAND_GET_CURRENT_STATE = 5
+_EXPAND_STATE_NAMES = {
+    0: "collapsed",
+    1: "expanded",
+    2: "partial",
+}
 # IUIAutomationScrollItemPattern (UIA_ScrollItemPatternId).
 _UIA_SCROLL_ITEM_PATTERN = 10017
 _UIA_ITEM_CONTAINER_PATTERN = 10019
@@ -1745,6 +1753,38 @@ def _element_toggle_state(element: ctypes.c_void_p) -> str | None:
     return None
 
 
+def _element_expand_state(element: ctypes.c_void_p) -> str | None:
+    """Return ExpandCollapsePattern CurrentExpandCollapseState ('collapsed'/'expanded'/'partial') or None."""
+    getter = ctypes.WINFUNCTYPE(
+        ctypes.HRESULT,
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_void_p),
+    )(_com_vtable(element, _UIA_GET_CURRENT_PATTERN + 1)[_UIA_GET_CURRENT_PATTERN])
+    pattern = ctypes.c_void_p()
+    hr = getter(element, int(_UIA_EXPAND_COLLAPSE_PATTERN), ctypes.byref(pattern))
+    if hr != _S_OK or not pattern:
+        return None
+    try:
+        state_getter = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_int),
+        )(
+            _com_vtable(pattern, _UIA_EXPAND_GET_CURRENT_STATE + 1)[
+                _UIA_EXPAND_GET_CURRENT_STATE
+            ]
+        )
+        state = ctypes.c_int(-1)
+        if state_getter(pattern, ctypes.byref(state)) == _S_OK:
+            return _EXPAND_STATE_NAMES.get(int(state.value))
+    except Exception:
+        return None
+    finally:
+        _com_release(pattern)
+    return None
+
+
 def _element_label_parts(
     element: ctypes.c_void_p,
     *,
@@ -2930,8 +2970,16 @@ def _apply_efp_leaf_fields(
     element: ctypes.c_void_p,
     automation: ctypes.c_void_p | None = None,
 ) -> None:
-    """Write name/value/bbox/control_type/toggle_state/(parents) from ``element`` onto ``out``."""
-    for key in ("name", "value", "bbox", "control_type", "toggle_state", "parents"):
+    """Write name/value/bbox/control_type/toggle_state/expand_state/(parents) from ``element`` onto ``out``."""
+    for key in (
+        "name",
+        "value",
+        "bbox",
+        "control_type",
+        "toggle_state",
+        "expand_state",
+        "parents",
+    ):
         out.pop(key, None)
     _label, name, value = _element_label_parts(element)
     name = str(name or "").strip()
@@ -2952,6 +3000,9 @@ def _apply_efp_leaf_fields(
     toggle_state = _element_toggle_state(element)
     if toggle_state is not None:
         out["toggle_state"] = toggle_state
+    expand_state = _element_expand_state(element)
+    if expand_state is not None:
+        out["expand_state"] = expand_state
     if automation is not None:
         parents = _element_parents_chain(automation, element)
         if parents:

@@ -194,3 +194,123 @@ def test_verify_signals_expand_state_not_shadowed_by_selection(
 
     assert verify_signals._uia_control_state(fake_elem) == "selected"
     assert verify_signals._uia_expand_state(fake_elem) == expected
+
+
+def test_signal_verify_fields_emits_expand_state_changed_and_unchanged() -> None:
+    same_win = {"title": "App", "process_name": "app.exe", "class_name": "Win"}
+    # Changed: collapsed -> expanded
+    changed = verify_signals.signal_verify_fields(
+        {"point_window": same_win, "expand_state": "collapsed"},
+        {"point_window": same_win, "expand_state": "expanded"},
+        kind="click",
+    )
+    assert changed["expand_state"] == "expanded"
+
+    # Unchanged: expanded -> expanded (still asserted for replay initial-state drift)
+    unchanged = verify_signals.signal_verify_fields(
+        {"point_window": same_win, "expand_state": "expanded"},
+        {"point_window": same_win, "expand_state": "expanded"},
+        kind="hold",
+    )
+    assert unchanged["expand_state"] == "expanded"
+
+    # Flyout/window closed under cursor: click_window differs -> do not emit expand_state
+    other_win = {"title": "Other", "process_name": "other.exe", "class_name": "Other"}
+    dismissed = verify_signals.signal_verify_fields(
+        {"point_window": same_win, "expand_state": "expanded"},
+        {"point_window": other_win, "expand_state": "collapsed"},
+        kind="click",
+    )
+    assert "click_window" in dismissed
+    assert "expand_state" not in dismissed
+
+
+def test_signal_assertions_satisfied_expand_state() -> None:
+    recorded = {"expand_state": "expanded"}
+    assert verify_signals.predicate_has_signal_assertions(recorded) is True
+
+    ok, reason = verify_signals.signal_assertions_satisfied(
+        recorded, {"expand_state": "expanded"}
+    )
+    assert (ok, reason) == (True, "")
+
+    ok, reason = verify_signals.signal_assertions_satisfied(
+        recorded, {"expand_state": "collapsed"}
+    )
+    assert ok is False
+    assert reason == "window verify missed expand_state"
+
+    ok, reason = verify_signals.signal_assertions_satisfied(recorded, {})
+    assert ok is False
+    assert reason == "window verify missed expand_state"
+
+
+def test_apply_expand_state_set_invokes_expand_or_collapse_only_when_needed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_elem = ctypes.c_void_p(0x6000)
+    fake_exp_addr = 0x7000
+    state_box = [0]  # starts collapsed
+    calls: list[str] = []
+
+    action_fn_type = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p)
+    get_fn_type = ctypes.WINFUNCTYPE(
+        ctypes.HRESULT, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)
+    )
+
+    def _do_expand(_self: Any) -> int:
+        calls.append("expand")
+        state_box[0] = 1
+        return 0
+
+    def _do_collapse(_self: Any) -> int:
+        calls.append("collapse")
+        state_box[0] = 0
+        return 0
+
+    def _get_state(_self: Any, out_ptr: Any) -> int:
+        out_ptr[0] = state_box[0]
+        return 0
+
+    cb_exp = action_fn_type(_do_expand)
+    cb_col = action_fn_type(_do_collapse)
+    cb_get = get_fn_type(_get_state)
+
+    max_slot = max(
+        verify_signals._UIA_EXPAND_DO_EXPAND,
+        verify_signals._UIA_EXPAND_DO_COLLAPSE,
+        verify_signals._UIA_EXPAND_GET_STATE,
+    )
+    vt = (ctypes.c_void_p * (max_slot + 1))()
+    vt[verify_signals._UIA_EXPAND_DO_EXPAND] = ctypes.cast(cb_exp, ctypes.c_void_p).value
+    vt[verify_signals._UIA_EXPAND_DO_COLLAPSE] = ctypes.cast(cb_col, ctypes.c_void_p).value
+    vt[verify_signals._UIA_EXPAND_GET_STATE] = ctypes.cast(cb_get, ctypes.c_void_p).value
+
+    monkeypatch.setattr(
+        verify_signals,
+        "_uia_get_pattern",
+        lambda _e, pid: (
+            ctypes.c_void_p(fake_exp_addr)
+            if pid == verify_signals._UIA_EXPAND_COLLAPSE_PATTERN
+            else None
+        ),
+    )
+    monkeypatch.setattr(verify_signals, "_com_vtable", lambda _p, _c: vt)
+    monkeypatch.setattr(verify_signals, "_com_release", lambda _p: None)
+
+    # Already collapsed -> no COM action needed
+    assert verify_signals._apply_expand_state_set(fake_elem, "collapsed") is True
+    assert calls == []
+
+    # Collapsed -> expanded invokes Expand()
+    assert verify_signals._apply_expand_state_set(fake_elem, "expanded") is True
+    assert calls == ["expand"]
+
+    # Expanded -> collapsed invokes Collapse()
+    assert verify_signals._apply_expand_state_set(fake_elem, "collapsed") is True
+    assert calls == ["expand", "collapse"]
+
+    # LeafNode (3) -> returns False without invoking
+    state_box[0] = 3
+    assert verify_signals._apply_expand_state_set(fake_elem, "expanded") is False
+    assert calls == ["expand", "collapse"]

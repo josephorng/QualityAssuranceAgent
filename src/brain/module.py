@@ -75,6 +75,7 @@ from src.recorder.verify_signals import (
     predicate_has_signal_assertions,
     recorded_scroll_axis_targets,
     set_combo_value,
+    set_expand_state,
     set_scroll_percents,
     signal_assertions_satisfied,
     split_window_verify_ready,
@@ -137,6 +138,12 @@ def _scroll_host_rescue_eligible(recorded: dict[str, Any]) -> bool:
 def _reason_is_combo_value_miss(reason: str | None) -> bool:
     return isinstance(reason, str) and reason.startswith(
         "window verify missed combo_value"
+    )
+
+
+def _reason_is_expand_state_miss(reason: str | None) -> bool:
+    return isinstance(reason, str) and reason.startswith(
+        "window verify missed expand_state"
     )
 
 
@@ -2046,6 +2053,17 @@ class BrainModule:
                 deferred.recorded,
                 log_result=True,
             )
+        if miss is not None and _reason_is_expand_state_miss(miss.reason):
+            set_ok = await self._retry_set_recorded_expand(deferred.recorded)
+            self.manager.log_info(
+                f"Script step {script_step_index + 1} deferred expand_state UIA set "
+                f"{'ok' if set_ok else 'failed'}; re-checking verify"
+            )
+            miss, _windows_after = await self._window_verify_observation(
+                deferred.windows_before,
+                deferred.recorded,
+                log_result=True,
+            )
         if miss is not None:
             self.manager.log_info(
                 f"Script step {script_step_index + 1} deferred verify still unmet "
@@ -2560,6 +2578,25 @@ class BrainModule:
             self.manager.log_info(f"combo UIA set failed: {exc}")
             return False
 
+    async def _retry_set_recorded_expand(self, recorded: dict[str, Any]) -> bool:
+        """Set UIA ExpandCollapsePattern to the recorded after-state."""
+        target = recorded.get("expand_state")
+        if not isinstance(target, str) or target.strip().lower() not in (
+            "expanded",
+            "collapsed",
+        ):
+            return False
+        try:
+            return bool(
+                await asyncio.to_thread(
+                    set_expand_state,
+                    target_state=target.strip().lower(),
+                )
+            )
+        except Exception as exc:
+            self.manager.log_info(f"expand_state UIA set failed: {exc}")
+            return False
+
     async def _poll_window_verify(
         self,
         windows_before: list[WindowInfo] | None,
@@ -2617,6 +2654,7 @@ class BrainModule:
         last_miss: ScriptStepVerifyResult | None = None
         scroll_set_attempted = False
         combo_set_attempted = False
+        expand_set_attempted = False
         while True:
             miss, windows_after = await self._window_verify_observation(
                 windows_before,
@@ -2669,6 +2707,17 @@ class BrainModule:
                 set_ok = await self._retry_set_recorded_combo(recorded)
                 self.manager.log_info(
                     f"Script step {script_step_index + 1} combo UIA set "
+                    f"{'ok' if set_ok else 'failed'} after verify miss; "
+                    "continuing poll"
+                )
+            elif (
+                not expand_set_attempted
+                and _reason_is_expand_state_miss(miss.reason)
+            ):
+                expand_set_attempted = True
+                set_ok = await self._retry_set_recorded_expand(recorded)
+                self.manager.log_info(
+                    f"Script step {script_step_index + 1} expand_state UIA set "
                     f"{'ok' if set_ok else 'failed'} after verify miss; "
                     "continuing poll"
                 )

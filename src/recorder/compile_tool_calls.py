@@ -497,12 +497,41 @@ def _compile_click_family(
     return calls
 
 
+def _scroll_host_scrollbar_chain(scroll_host: Any) -> list[dict[str, Any]]:
+    """ScrollBar-first parent chain from a recorded ``scroll_host``, or ``[]``.
+
+    The top-level window (last ``chain`` entry) is dropped to match the depth
+    of press-EFP parent chains.
+    """
+    from src.recorder.scroll_host import normalize_scroll_host
+    from src.recorder.uia_probe import _normalize_parent_signature
+
+    host = normalize_scroll_host(scroll_host)
+    if host is None or str(host.get("control_type") or "").strip() != "scrollbar":
+        return []
+    bar = _normalize_parent_signature(host, keep_bbox=False)
+    if not bar.get("name"):
+        return []
+    raw_chain = host.get("chain") if isinstance(host.get("chain"), list) else []
+    if host.get("chain_complete") and raw_chain:
+        raw_chain = raw_chain[:-1]
+    ancestors = [
+        sig
+        for sig in (
+            _normalize_parent_signature(item, keep_bbox=False) for item in raw_chain
+        )
+        if sig
+    ]
+    return [bar, *ancestors]
+
+
 def _scrollbar_drag_start_identity(
     event: RecordedEvent,
     vision: dict[str, Any] | None,
     *,
     start_hints: list[Any],
     start_instruction: str,
+    scroll_host: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """UIA identity for a drag that starts on a scrollbar part (thumb/page).
 
@@ -512,8 +541,10 @@ def _scrollbar_drag_start_identity(
     ancestor, so Name and the parent chain are taken from that ScrollBar
     (chain starts at the ScrollBar to match live chains from track points).
 
-    Stamped only when the primary vision candidate is ``uia_efp``. Returns ``{}``
-    otherwise, including for the YOLO+OCR twin compile.
+    Stamped when the primary vision candidate is ``uia_efp``. When the press EFP
+    missed the ScrollBar (Win32 non-client bars hit-test as the host pane), a
+    ``（UIA）`` drag falls back to the recorded ``scroll_host`` identity. Returns
+    ``{}`` otherwise, including for the YOLO+OCR twin compile.
     """
     from src.recorder.uia_probe import (
         _efp_parent_signature_is_scrollbar,
@@ -521,23 +552,26 @@ def _scrollbar_drag_start_identity(
         efp_payload_is_scrollbar_part,
     )
 
-    if _hub_source_from_vision(vision) != "uia_efp":
-        return {}
+    hub_src = _hub_source_from_vision(vision)
     efp = event.element_from_point
-    if not isinstance(efp, dict) or not efp_payload_is_scrollbar_part(efp):
+    efp_is_sb = isinstance(efp, dict) and efp_payload_is_scrollbar_part(efp)
+    scroll_chain: list[dict[str, Any]] = []
+    if hub_src == "uia_efp" and efp_is_sb:
+        chain = _normalize_parents_chain(efp.get("parents"), keep_bbox=True)
+        start_idx = next(
+            (
+                idx
+                for idx, sig in enumerate(chain)
+                if _efp_parent_signature_is_scrollbar(sig)
+            ),
+            None,
+        )
+        if start_idx is not None:
+            scroll_chain = chain[start_idx:]
+    if not scroll_chain and split_vision_mode(start_instruction)[0] == "uia":
+        scroll_chain = _scroll_host_scrollbar_chain(scroll_host)
+    if not scroll_chain:
         return {}
-    chain = _normalize_parents_chain(efp.get("parents"), keep_bbox=True)
-    start_idx = next(
-        (
-            idx
-            for idx, sig in enumerate(chain)
-            if _efp_parent_signature_is_scrollbar(sig)
-        ),
-        None,
-    )
-    if start_idx is None:
-        return {}
-    scroll_chain = chain[start_idx:]
     scroll_bar = scroll_chain[0]
     out: dict[str, Any] = {
         "start_hub_source": "uia_efp",
@@ -602,6 +636,7 @@ def _compile_drag(
     instruction: str,
     *,
     vision: dict[str, Any] | None = None,
+    scroll_host: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]] | None:
     metric_click = event.kind == "click" and is_scrollbar_metric_drag_instruction(
         instruction
@@ -649,6 +684,7 @@ def _compile_drag(
             vision,
             start_hints=start_hints,
             start_instruction=start,
+            scroll_host=scroll_host,
         )
     )
     return [_call("drag", **args)]
@@ -826,6 +862,10 @@ def compile_tool_calls(
                 if compiled is not None:
                     return _validated(compiled)
 
+    window_verify = analysis.get("window_verify") if isinstance(analysis, dict) else None
+    recorded_scroll_host = (
+        window_verify.get("scroll_host") if isinstance(window_verify, dict) else None
+    )
     kind = event.kind
     if kind == "text_input":
         compiled = _compile_text_input(event, goal)
@@ -839,7 +879,9 @@ def compile_tool_calls(
         if is_scroll_host_instruction(goal):
             compiled = _compile_scroll_host(goal, analysis)
         else:
-            compiled = _compile_drag(event, goal, vision=resolved_vision)
+            compiled = _compile_drag(
+                event, goal, vision=resolved_vision, scroll_host=recorded_scroll_host
+            )
     elif kind == "scroll":
         compiled = _compile_scroll(event, goal, vision=resolved_vision)
     elif kind in _CLICK_POINTER_KINDS:
@@ -848,7 +890,9 @@ def compile_tool_calls(
             compiled = _compile_window_change(event, goal, analysis)
         elif is_scrollbar_metric_drag_instruction(goal):
             # Track click rewritten to 從滾動條…拖到…; kind stays click.
-            compiled = _compile_drag(event, goal, vision=resolved_vision)
+            compiled = _compile_drag(
+                event, goal, vision=resolved_vision, scroll_host=recorded_scroll_host
+            )
         else:
             compiled = _compile_click_family(
                 event, goal, vision=resolved_vision

@@ -9,7 +9,7 @@
 - Docker
 - GPU 推論：NVIDIA 驅動程式 + [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html)
 
-若未啟用 GPU 直通，Triton 仍會透過 CPU `instance_group` 提供兩個模型的服務。
+所有模型的 `instance_group` 僅設定 `KIND_GPU`；未啟用 GPU 直通時模型將無法載入（見下方「僅 CPU 模式」）。
 
 ## 連接埠
 
@@ -56,14 +56,14 @@ curl http://localhost:9000/v2/models/yolo_ui/stats
 
 ## 僅 CPU 模式
 
-移除或註解 `docker-compose.yml` 中的 `deploy.resources` GPU 區塊，然後：
+移除或註解 `docker-compose.yml` 中的 `deploy.resources` GPU 區塊，並將各模型 `config.pbtxt` 的 `instance_group` 改為 `kind: KIND_CPU`，然後：
 
 ```bash
 docker compose -f triton/docker-compose.yml up
 curl http://localhost:9000/v2/models/yolo_ui/ready
 ```
 
-模型會透過 CPU instance group 維持 `READY`。
+模型會透過 CPU instance group 進入 `READY`。
 
 ## Python 用戶端
 

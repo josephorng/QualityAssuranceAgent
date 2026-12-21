@@ -3394,6 +3394,66 @@ def test_parents_chains_agree_single_mismatch_with_strong_deeper_anchor() -> Non
     assert not parents_chains_agree(recorded_search, live_two_mismatches)
 
 
+def test_parents_chains_agree_tolerates_generic_list_row_after_agreed_parent() -> None:
+    from src.recorder.uia_probe import parents_chains_agree
+
+    recorded_header = [
+        {"control_type": "group", "name": "Column Headers"},
+        {"control_type": "tree_item", "name": "清單 row 1"},
+        {"automation_id": "grid_PC"},
+        {"control_type": "pane", "automation_id": "wmPanel_PC"},
+        {"control_type": "pane", "automation_id": "panel_PC"},
+    ]
+    live_header = [
+        {"control_type": "group", "name": "Column Headers"},
+        {"control_type": "tree_item", "name": "清單 row 5"},
+        {"automation_id": "grid_PC"},
+        {"control_type": "pane", "automation_id": "wmPanel_PC"},
+        {"control_type": "pane", "automation_id": "panel_PC"},
+    ]
+    # Full chain, 4-node chain, and truncated 2-node synth climb all agree.
+    assert parents_chains_agree(recorded_header, live_header)
+    assert parents_chains_agree(recorded_header, live_header[:4])
+    assert parents_chains_agree(recorded_header, live_header[:2])
+
+    # Immediate row parent (no agreed usable ancestor before it) must still reject.
+    assert not parents_chains_agree(
+        [
+            {"control_type": "tree_item", "name": "清單 row 1"},
+            {"automation_id": "grid_PC"},
+            {"control_type": "pane", "automation_id": "wmPanel_PC"},
+        ],
+        [
+            {"control_type": "tree_item", "name": "清單 row 5"},
+            {"automation_id": "grid_PC"},
+            {"control_type": "pane", "automation_id": "wmPanel_PC"},
+        ],
+    )
+
+    # Conflicting deeper automation_id after generic row mismatch must reject.
+    live_wrong_grid = [
+        {"control_type": "group", "name": "Column Headers"},
+        {"control_type": "tree_item", "name": "清單 row 5"},
+        {"automation_id": "grid_Other"},
+        {"control_type": "pane", "automation_id": "wmPanel_PC"},
+    ]
+    assert not parents_chains_agree(recorded_header, live_wrong_grid)
+
+    # Non-generic tree_item names must still reject even after Column Headers.
+    assert not parents_chains_agree(
+        [
+            {"control_type": "group", "name": "Column Headers"},
+            {"control_type": "tree_item", "name": "工程部 (12)"},
+            {"automation_id": "grid_PC"},
+        ],
+        [
+            {"control_type": "group", "name": "Column Headers"},
+            {"control_type": "tree_item", "name": "研發部 (0)"},
+            {"automation_id": "grid_PC"},
+        ],
+    )
+
+
 def test_parents_chain_and_leaf_meta_at_point_promote_weak_efp_host(
     monkeypatch,
 ) -> None:

@@ -2548,6 +2548,34 @@ _PARENTS_NO_MISMATCH_CONTROL_TYPES: frozenset[str] = frozenset(
     }
 )
 
+# Generic WinForms/UltraGrid row wrapper names (e.g. ``清單 row 1`` vs
+# ``清單 row 5``). UltraGrid can attach ``Column Headers`` under whichever row
+# is currently active/visible, so the row index shifts across scroll/refresh.
+_UIA_GENERIC_LIST_ROW_NAME_RE = re.compile(
+    r"^清單\s*row\s*\d+$",
+    re.IGNORECASE,
+)
+
+
+def _is_generic_list_row_mismatch(
+    rec: dict[str, Any], liv: dict[str, Any]
+) -> bool:
+    """True when both nodes are generic ``清單 row N`` row wrappers."""
+    rec_type = str(rec.get("control_type") or "").strip().lower()
+    live_type = str(liv.get("control_type") or "").strip().lower()
+    if not rec_type or rec_type != live_type:
+        return False
+    if rec_type not in ("tree_item", "list_item"):
+        return False
+    rec_name = canonicalize_uia_shell_status_label(str(rec.get("name") or ""))
+    live_name = canonicalize_uia_shell_status_label(str(liv.get("name") or ""))
+    if not rec_name or not live_name:
+        return False
+    return bool(
+        _UIA_GENERIC_LIST_ROW_NAME_RE.match(rec_name)
+        and _UIA_GENERIC_LIST_ROW_NAME_RE.match(live_name)
+    )
+
 
 def _is_strong_deeper_anchor_pair(
     rec: dict[str, Any], liv: dict[str, Any]
@@ -2622,7 +2650,9 @@ def parents_chains_agree(recorded: Any, live: Any) -> bool:
     if not rec_chain:
         return True
     live_i = 0
+    agreed_usable_before_mismatch = False
     tolerated_mismatch = False
+    tolerated_generic_row = False
     strong_anchor_after_mismatch = False
     for rec_i, rec in enumerate(rec_chain):
         if not parent_signature_usable(rec):
@@ -2630,6 +2660,17 @@ def parents_chains_agree(recorded: Any, live: Any) -> bool:
             if live_i < len(liv_chain) and not parent_signature_usable(
                 liv_chain[live_i]
             ):
+                if tolerated_generic_row:
+                    rec_aid = str(rec.get("automation_id") or "").strip()
+                    live_aid = str(
+                        liv_chain[live_i].get("automation_id") or ""
+                    ).strip()
+                    if (
+                        rec_aid
+                        and live_aid
+                        and rec_aid.casefold() != live_aid.casefold()
+                    ):
+                        return False
                 if tolerated_mismatch and _is_strong_deeper_anchor_pair(
                     rec, liv_chain[live_i]
                 ):
@@ -2639,7 +2680,7 @@ def parents_chains_agree(recorded: Any, live: Any) -> bool:
         if live_i >= len(liv_chain):
             # Non-empty live prefix: every returned node already agreed.
             if liv_chain:
-                if tolerated_mismatch:
+                if tolerated_mismatch and not tolerated_generic_row:
                     return strong_anchor_after_mismatch
                 return True
             # Empty climb: accept only a Desktop/shell-root tail.
@@ -2651,17 +2692,27 @@ def parents_chains_agree(recorded: Any, live: Any) -> bool:
             return True
         liv = liv_chain[live_i]
         if not parent_signatures_agree(rec, liv):
-            if tolerated_mismatch or not _can_tolerate_parent_mismatch(
-                rec, liv
+            if tolerated_mismatch:
+                return False
+            if (
+                agreed_usable_before_mismatch
+                and _is_generic_list_row_mismatch(rec, liv)
             ):
+                tolerated_mismatch = True
+                tolerated_generic_row = True
+                live_i += 1
+                continue
+            if not _can_tolerate_parent_mismatch(rec, liv):
                 return False
             tolerated_mismatch = True
             live_i += 1
             continue
+        if not tolerated_mismatch:
+            agreed_usable_before_mismatch = True
         if tolerated_mismatch and _is_strong_deeper_anchor_pair(rec, liv):
             strong_anchor_after_mismatch = True
         live_i += 1
-    if tolerated_mismatch:
+    if tolerated_mismatch and not tolerated_generic_row:
         return strong_anchor_after_mismatch
     return True
 

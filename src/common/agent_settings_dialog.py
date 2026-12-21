@@ -34,7 +34,9 @@ from src.common.settings import (
     preset_for_backend,
     preset_for_vision_backend,
     probe_llm_backend,
+    probe_llm_model_alive,
     probe_vision_backend,
+    probe_vision_model_alive,
     save_agent_settings_dict,
     validate_agent_settings_dict,
 )
@@ -191,8 +193,10 @@ def open_agent_settings_dialog(
     preset_box.pack(fill="x", pady=(0, 10))
     preset_inner = ctk.CTkFrame(preset_box, fg_color="transparent")
     preset_inner.pack(fill="x", padx=14, pady=12)
+    preset_info = ctk.CTkFrame(preset_inner, fg_color="transparent")
+    preset_info.pack(side="left", fill="x", expand=True)
     model_label = ctk.CTkLabel(
-        preset_inner,
+        preset_info,
         text="",
         font=ctk.CTkFont(size=13),
         anchor="w",
@@ -200,13 +204,15 @@ def open_agent_settings_dialog(
     )
     model_label.pack(anchor="w")
     host_label = ctk.CTkLabel(
-        preset_inner,
+        preset_info,
         text="",
         font=ctk.CTkFont(size=13),
         anchor="w",
         justify="left",
     )
     host_label.pack(anchor="w", pady=(4, 0))
+    llm_alive_btn = ctk.CTkButton(preset_inner, text="測試模型存活", width=130)
+    llm_alive_btn.pack(side="right", padx=(10, 0))
 
     def _sync_preset_labels() -> None:
         backend = _label_to_backend(backend_var.get())
@@ -235,8 +241,10 @@ def open_agent_settings_dialog(
     vision_preset_box.pack(fill="x", pady=(0, 10))
     vision_preset_inner = ctk.CTkFrame(vision_preset_box, fg_color="transparent")
     vision_preset_inner.pack(fill="x", padx=14, pady=12)
+    vision_preset_info = ctk.CTkFrame(vision_preset_inner, fg_color="transparent")
+    vision_preset_info.pack(side="left", fill="x", expand=True)
     vision_mode_label = ctk.CTkLabel(
-        vision_preset_inner,
+        vision_preset_info,
         text="",
         font=ctk.CTkFont(size=13),
         anchor="w",
@@ -244,13 +252,15 @@ def open_agent_settings_dialog(
     )
     vision_mode_label.pack(anchor="w")
     vision_host_label = ctk.CTkLabel(
-        vision_preset_inner,
+        vision_preset_info,
         text="",
         font=ctk.CTkFont(size=13),
         anchor="w",
         justify="left",
     )
     vision_host_label.pack(anchor="w", pady=(4, 0))
+    vision_alive_btn = ctk.CTkButton(vision_preset_inner, text="測試模型存活", width=130)
+    vision_alive_btn.pack(side="right", padx=(10, 0))
 
     def _sync_vision_preset_labels() -> None:
         backend = _label_to_vision_backend(vision_var.get())
@@ -597,6 +607,30 @@ def open_agent_settings_dialog(
 
     test_btn.configure(command=_test_llm_connection)
 
+    def _test_llm_model_alive() -> None:
+        backend = _label_to_backend(backend_var.get())
+        llm_alive_btn.configure(state="disabled", text="測試中…")
+
+        def _worker() -> None:
+            try:
+                ok, message = probe_llm_model_alive(backend)
+            except ValueError as e:
+                ok, message = False, str(e)
+            dialog.after(
+                0,
+                lambda: _on_probe_done(
+                    ok,
+                    message,
+                    title="測試 LLM 模型存活",
+                    button=llm_alive_btn,
+                    default_text="測試模型存活",
+                ),
+            )
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    llm_alive_btn.configure(command=_test_llm_model_alive)
+
     def _test_vision_connection() -> None:
         vision_backend = _label_to_vision_backend(vision_var.get())
         vision_test_btn.configure(state="disabled", text="測試中…")
@@ -620,6 +654,30 @@ def open_agent_settings_dialog(
         threading.Thread(target=_worker, daemon=True).start()
 
     vision_test_btn.configure(command=_test_vision_connection)
+
+    def _test_vision_model_alive() -> None:
+        vision_backend = _label_to_vision_backend(vision_var.get())
+        vision_alive_btn.configure(state="disabled", text="測試中…")
+
+        def _worker() -> None:
+            try:
+                ok, message = probe_vision_model_alive(vision_backend)
+            except ValueError as e:
+                ok, message = False, str(e)
+            dialog.after(
+                0,
+                lambda: _on_probe_done(
+                    ok,
+                    message,
+                    title="測試 Vision 模型存活",
+                    button=vision_alive_btn,
+                    default_text="測試模型存活",
+                ),
+            )
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    vision_alive_btn.configure(command=_test_vision_model_alive)
 
     ctk.CTkButton(btn_row, text="取消", width=100, command=_close).pack(side="right", padx=(8, 0))
     ctk.CTkButton(btn_row, text="儲存", width=100, command=_save).pack(side="right")

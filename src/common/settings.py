@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
 import sys
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -9,7 +12,11 @@ from typing import Any
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from src.common.io_utils import read_json, write_json
-from cua_mcp.vision_backend import normalize_triton_http_url
+from cua_mcp.vision_backend import (
+    normalize_triton_http_url,
+    triton_crnn_model_name,
+    triton_yolo_model_name,
+)
 
 AGENT_SETTINGS_KEYS = (
     "llm_backend",
@@ -176,6 +183,8 @@ _LEGACY_CONSTANTS_PATH = "constants.json"
 _AGENT_SETTINGS_FILENAME = "agent_settings.json"
 
 _LLM_PROBE_TIMEOUT_SECONDS = 2.5
+_LLM_MODEL_ALIVE_TIMEOUT_SECONDS = 15.0
+_VISION_MODEL_ALIVE_TIMEOUT_SECONDS = 5.0
 
 
 _USER_DATA_APP_NAME = "ComputerUseAgent"
@@ -692,6 +701,86 @@ def probe_llm_backend(backend: str) -> tuple[bool, str]:
     return False, f"無法連線至 vLLM\n主機：{host}"
 
 
+def probe_llm_model_alive(
+    backend: str,
+    *,
+    timeout_seconds: float = _LLM_MODEL_ALIVE_TIMEOUT_SECONDS,
+) -> tuple[bool, str]:
+    """Send a minimal chat completion to verify the configured LLM model is really alive."""
+    key = canonicalize_llm_backend(backend)
+    preset = preset_for_backend(key)
+    host = str(preset["ollama_host"]).strip().rstrip("/")
+    model = str(preset["brain_lm"]).strip()
+    if not host:
+        return False, "LLM 主機未設定"
+
+    url = f"{host}/v1/chat/completions"
+    payload = json.dumps(
+        {
+            "model": model,
+            "messages": [{"role": "user", "content": "Reply with OK."}],
+            "max_tokens": 16,
+            "temperature": 0,
+            "stream": False,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    started = time.perf_counter()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+            status = int(resp.status)
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            body_text = exc.read().decode("utf-8", errors="replace").strip()
+            if body_text:
+                detail = f"\n{body_text[:200]}"
+        except Exception:
+            pass
+        return (
+            False,
+            f"模型測試失敗（HTTP {exc.code}）\n主機：{host}\n模型：{model}{detail}",
+        )
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
+        return False, f"模型測試失敗\n主機：{host}\n模型：{model}\n{exc}"
+
+    elapsed = time.perf_counter() - started
+    if not (200 <= status < 300):
+        return False, f"模型測試失敗（HTTP {status}）\n主機：{host}\n模型：{model}"
+
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return False, f"模型回應格式錯誤（非 JSON）\n主機：{host}\n模型：{model}"
+
+    choices = body.get("choices") if isinstance(body, dict) else None
+    if not isinstance(choices, list) or not choices:
+        return False, f"模型未回傳任何回應（choices 為空）\n主機：{host}\n模型：{model}"
+
+    first = choices[0] if isinstance(choices[0], dict) else {}
+    msg = first.get("message") if isinstance(first.get("message"), dict) else {}
+    reply = str(
+        msg.get("content")
+        or msg.get("reasoning_content")
+        or msg.get("reasoning")
+        or ""
+    ).strip()
+    if not reply:
+        return False, f"模型回傳空白內容\n主機：{host}\n模型：{model}"
+
+    preview = reply.replace("\n", " ")[:80]
+    return (
+        True,
+        f"模型回應正常（{elapsed:.2f}s）\n主機：{host}\n模型：{model}\n回應：{preview}",
+    )
+
+
 def triton_health_responds(
     triton_http_url: str,
     *,
@@ -731,6 +820,66 @@ def probe_vision_backend(
     if triton_health_responds(triton_url):
         return True, f"Triton 連線成功\n主機：{triton_url}"
     return False, f"無法連線至 Triton\n主機：{triton_url}"
+
+
+def triton_model_ready(
+    triton_http_url: str,
+    model_name: str,
+    *,
+    timeout_seconds: float = _VISION_MODEL_ALIVE_TIMEOUT_SECONDS,
+) -> bool:
+    """Return True when Triton reports ``model_name`` ready at ``/v2/models/<name>/ready``."""
+    base = normalize_triton_http_url(triton_http_url)
+    if not base or not model_name.strip():
+        return False
+    encoded = urllib.parse.quote(model_name.strip(), safe="")
+    url = f"{base}/v2/models/{encoded}/ready"
+    req = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+            return 200 <= int(resp.status) < 300
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+        return False
+
+
+def probe_vision_model_alive(
+    vision_backend: str,
+    *,
+    triton_http_url: str | None = None,
+    timeout_seconds: float = _VISION_MODEL_ALIVE_TIMEOUT_SECONDS,
+) -> tuple[bool, str]:
+    """Verify that the configured Triton vision models (YOLO & CRNN) are loaded and ready."""
+    key = canonicalize_vision_backend(vision_backend)
+    if triton_http_url is None:
+        triton_url = normalize_triton_http_url(
+            preset_for_vision_backend(key)["triton_http_url"]
+        )
+    else:
+        triton_url = normalize_triton_http_url(triton_http_url)
+    if not triton_url:
+        return False, "Triton 主機未設定"
+
+    models = [triton_yolo_model_name(), triton_crnn_model_name()]
+    started = time.perf_counter()
+    results = [
+        (name, triton_model_ready(triton_url, name, timeout_seconds=timeout_seconds))
+        for name in models
+    ]
+    elapsed = time.perf_counter() - started
+    all_ready = all(ready for _, ready in results)
+    status_lines = [
+        f"• {name}：{'就緒' if ready else '未就緒'}" for name, ready in results
+    ]
+    if all_ready:
+        return (
+            True,
+            f"Vision 模型皆已就緒（{elapsed:.2f}s）\n主機：{triton_url}\n"
+            + "\n".join(status_lines),
+        )
+    return (
+        False,
+        f"Vision 模型未就緒\n主機：{triton_url}\n" + "\n".join(status_lines),
+    )
 
 
 def apply_startup_triton_probe() -> tuple[bool, str]:

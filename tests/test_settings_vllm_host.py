@@ -23,7 +23,9 @@ from src.common.settings import (
     findall_walk_settings,
     normalize_agent_settings_dict,
     probe_llm_backend,
+    probe_llm_model_alive,
     probe_vision_backend,
+    probe_vision_model_alive,
 )
 
 
@@ -498,3 +500,81 @@ def test_script_retry_wait_seconds_reads_saved_value(tmp_path: Path, monkeypatch
     )
     monkeypatch.setattr("src.common.settings.agent_settings_path", lambda: path)
     assert script_retry_wait_seconds() == 75
+
+
+def test_probe_llm_model_alive_success(monkeypatch) -> None:
+    import json
+
+    class _FakeResp:
+        status = 200
+
+        def read(self) -> bytes:
+            return json.dumps(
+                {"choices": [{"message": {"content": "OK"}}]}
+            ).encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(
+        "src.common.settings.urllib.request.urlopen",
+        lambda req, timeout=None: _FakeResp(),
+    )
+    ok, message = probe_llm_model_alive("vllm_server")
+    assert ok is True
+    assert "模型回應正常" in message
+    assert "OK" in message
+
+
+def test_probe_llm_model_alive_empty_reply(monkeypatch) -> None:
+    import json
+
+    class _FakeResp:
+        status = 200
+
+        def read(self) -> bytes:
+            return json.dumps({"choices": [{"message": {"content": ""}}]}).encode(
+                "utf-8"
+            )
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(
+        "src.common.settings.urllib.request.urlopen",
+        lambda req, timeout=None: _FakeResp(),
+    )
+    ok, message = probe_llm_model_alive("vllm_server")
+    assert ok is False
+    assert "空白" in message
+
+
+def test_probe_vision_model_alive_all_ready(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "src.common.settings.triton_model_ready",
+        lambda url, name, timeout_seconds=None: True,
+    )
+    ok, message = probe_vision_model_alive("triton_192_168_0_17")
+    assert ok is True
+    assert "皆已就緒" in message
+    assert "yolo_ui_small" in message
+    assert "crnn_ocr" in message
+
+
+def test_probe_vision_model_alive_partial_failure(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "src.common.settings.triton_model_ready",
+        lambda url, name, timeout_seconds=None: name == "yolo_ui_small",
+    )
+    ok, message = probe_vision_model_alive("triton_192_168_0_17")
+    assert ok is False
+    assert "未就緒" in message
+    assert "yolo_ui_small：就緒" in message
+    assert "crnn_ocr：未就緒" in message
+

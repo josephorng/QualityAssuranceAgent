@@ -97,7 +97,7 @@ _UIA_EXPAND_DO_COLLAPSE = 4
 _UIA_EXPAND_GET_STATE = 5
 # IUIAutomationLegacyIAccessiblePattern fallback (WM7Ldr.exe tree items).
 _UIA_LEGACY_IACCESSIBLE_PATTERN = 10018
-_UIA_LEGACY_DO_DEFAULT_ACTION = 5
+_UIA_LEGACY_DO_DEFAULT_ACTION = 4
 _UIA_LEGACY_GET_STATE = 11
 _STATE_SYSTEM_EXPANDED = 0x200
 _STATE_SYSTEM_COLLAPSED = 0x400
@@ -4630,24 +4630,13 @@ def _set_expand_state_impl(
         if hr != _S_OK or not automation_ptr:
             return False
         automation = automation_ptr
-        efp = ctypes.WINFUNCTYPE(
-            ctypes.HRESULT,
-            ctypes.c_void_p,
-            wintypes.POINT,
-            ctypes.POINTER(ctypes.c_void_p),
-        )(_com_vtable(automation, _UIA_ELEMENT_FROM_POINT + 1)[_UIA_ELEMENT_FROM_POINT])
-        pt_ptr = ctypes.c_void_p()
-        if (
-            efp(
-                automation,
-                wintypes.POINT(int(cursor_xy[0]), int(cursor_xy[1])),
-                ctypes.byref(pt_ptr),
-            )
-            != _S_OK
-            or not pt_ptr
-        ):
+        from src.recorder.uia_probe import _element_from_point
+
+        point_element = _element_from_point(
+            automation, int(cursor_xy[0]), int(cursor_xy[1])
+        )
+        if not point_element:
             return False
-        point_element = pt_ptr
         get_walker = ctypes.WINFUNCTYPE(
             ctypes.HRESULT,
             ctypes.c_void_p,

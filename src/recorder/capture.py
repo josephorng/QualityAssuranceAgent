@@ -57,6 +57,7 @@ from src.recorder.verify_signals import (
     read_combo_sample,
     read_scroll_percents,
     read_scroll_sample,
+    read_uia_fields,
     read_uia_for_kind,
     strip_combo_if_combolbox,
 )
@@ -1170,6 +1171,50 @@ def _without_scroll_fields(signals: dict[str, Any] | None) -> dict[str, Any] | N
     out.pop("scroll_source", None)
     out.pop("scroll_host", None)
     return out
+
+
+def _press_pin_xy_for_control_state(event: RecordedEvent | None) -> tuple[int, int] | None:
+    """Press point of a click/hold whose control/expand state is asserted."""
+    if event is None or event.kind not in (CLICK_KINDS | {"hold"}):
+        return None
+    cursor = event.cursor_xy
+    if (
+        isinstance(cursor, (list, tuple))
+        and len(cursor) >= 2
+        and cursor[0] is not None
+        and cursor[1] is not None
+    ):
+        return int(cursor[0]), int(cursor[1])
+    return None
+
+
+def _control_state_at_press_pin(
+    signals: dict[str, Any] | None,
+    pin: tuple[int, int],
+) -> dict[str, Any] | None:
+    """Replace ``control_state`` / ``expand_state`` with a read at ``pin``.
+
+    The next gesture's before-cache is read under the next pointer, so its
+    states belong to whatever element the pointer rests on there.
+    """
+    out = dict(signals) if isinstance(signals, dict) else {}
+    out.pop("control_state", None)
+    out.pop("expand_state", None)
+    try:
+        sample = read_uia_fields(
+            cursor_xy=pin,
+            want_control=True,
+            want_focused=False,
+            want_scroll=False,
+        )
+    except Exception:
+        sample = {}
+    if isinstance(sample, dict):
+        for key in ("control_state", "expand_state"):
+            value = sample.get(key)
+            if isinstance(value, str) and value:
+                out[key] = value
+    return out or None
 
 
 def _known_scroll_axes_for_event(event: Any) -> dict[str, float]:
@@ -3590,6 +3635,9 @@ class RecordingSession:
                 except Exception:
                     combo_sample = {}
                 seal_signals = _merge_combo_into_signals(seal_signals, combo_sample)
+            state_pin = _press_pin_xy_for_control_state(owner_event)
+            if state_pin is not None:
+                seal_signals = _control_state_at_press_pin(seal_signals, state_pin)
             # Next-before under an open ComboLBox must not poison prior after.
             seal_signals = (
                 strip_combo_if_combolbox(seal_signals)

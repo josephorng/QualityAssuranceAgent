@@ -1304,6 +1304,12 @@ async def analyze_event_to_cache(
     log_info: Any = None,
 ) -> dict[str, Any] | None:
     """Return a hub-script instruction for one recorded event, or None on failure."""
+    from src.recorder.combo_pick import combo_pick_marker, instruction_for_combo_pick
+
+    combo_pick = combo_pick_marker(event)
+    if combo_pick is not None:
+        return {"instruction": instruction_for_combo_pick(combo_pick)}
+
     if event.kind == "text_input":
         instruction = instruction_for_text_input(event.text or "")
         if instruction is not None:

@@ -27,6 +27,7 @@ from cua_mcp.tool_module import (
     _read_storage_text,
     _right_click,
     _scroll,
+    _set_combo_box_value,
     _store_image,
     _store_clipboard_text,
     _store_text,
@@ -106,6 +107,24 @@ def hotkey(
     "win,e", or "[win,e]".
     '''
     return _with_instruction(_hotkey(keys=keys), instruction)
+
+
+@mcp_server.tool()
+def set_combo_box_value(
+    combo_name: str,
+    value: str,
+    x: int,
+    y: int,
+    instruction: str = "",
+):
+    '''
+    Set a dropdown (combobox) to a value directly (將「X」下拉選單設為「Y」).
+    combo_name is the combobox UIA Name; (x, y) is a screen point on the combobox.
+    '''
+    return _with_instruction(
+        _set_combo_box_value(combo_name=combo_name, value=value, x=x, y=y),
+        instruction,
+    )
 
 
 @mcp_server.tool()
@@ -630,6 +649,7 @@ TOOL_FUNCTIONS: list[callable[..., Any]] = [
     type_text,
     press_key,
     hotkey,
+    set_combo_box_value,
     wait,
     store_text,
     store_clipboard_text,

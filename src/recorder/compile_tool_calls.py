@@ -808,6 +808,22 @@ def _vision_for_compile(
     return None
 
 
+def _compile_combo_pick(marker: dict[str, Any], goal: str) -> list[dict[str, Any]]:
+    x, y, w, h = (int(v) for v in marker["combo_bbox"])
+    return [
+        {
+            "name": "set_combo_box_value",
+            "arguments": {
+                "instruction": goal,
+                "combo_name": str(marker.get("combo_name") or ""),
+                "value": str(marker["value"]),
+                "x": x + w // 2,
+                "y": y + h // 2,
+            },
+        }
+    ]
+
+
 def compile_tool_calls(
     event: RecordedEvent,
     instruction: str,
@@ -823,6 +839,12 @@ def compile_tool_calls(
     goal = instruction.strip()
     if not goal:
         return None
+
+    from src.recorder.combo_pick import combo_pick_marker
+
+    combo_pick = combo_pick_marker(event)
+    if combo_pick is not None:
+        return _validated(_compile_combo_pick(combo_pick, goal))
 
     resolved_vision = _vision_for_compile(
         analysis,

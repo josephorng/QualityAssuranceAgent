@@ -73,6 +73,49 @@ def _type_text(text: str) -> dict[str, Any]:
     return hand_tools.type_text(text=text)
 
 
+def _combo_box_readback(combo_name: str, value: str, x: int, y: int) -> tuple[bool, dict[str, Any]]:
+    from src.recorder.verify_signals import focused_values_match, read_uia_fields
+
+    fields = read_uia_fields(
+        cursor_xy=(x, y),
+        want_control=False,
+        want_focused=True,
+        want_scroll=False,
+        want_combo=True,
+    )
+    focused = fields.get("focused") if isinstance(fields.get("focused"), dict) else {}
+    focused_ok = str(focused.get("name") or "") == combo_name and focused_values_match(
+        value, str(focused.get("value") or "")
+    )
+    combo_ok = focused_values_match(value, str(fields.get("combo_value") or ""))
+    readback = {
+        "focused_name": focused.get("name"),
+        "focused_value": focused.get("value"),
+        "combo_value": fields.get("combo_value"),
+    }
+    return focused_ok or combo_ok, readback
+
+
+def _set_combo_box_value(combo_name: str, value: str, x: int, y: int) -> dict[str, Any]:
+    """Focus the combobox at ``(x, y)`` and set its value; type it when SetValue misses."""
+    from src.recorder.verify_signals import set_combo_value
+
+    x, y = int(x), int(y)
+    set_combo_value(cursor_xy=(x, y), value=value, focus=True)
+    ok, readback = _combo_box_readback(combo_name, value, x, y)
+    if ok:
+        return {"combo_name": combo_name, "value": value, "method": "value_pattern"}
+    hand_tools.click(x=x, y=y, button="left")
+    hand_tools.hotkey(keys=["ctrl", "a"])
+    hand_tools.type_text(text=value)
+    ok, readback = _combo_box_readback(combo_name, value, x, y)
+    if not ok:
+        raise RuntimeError(
+            f"combobox {combo_name!r} did not take value {value!r}: {readback}"
+        )
+    return {"combo_name": combo_name, "value": value, "method": "typed"}
+
+
 def _press_key(key: str) -> dict[str, Any]:
     return hand_tools.hotkey(keys=key)
 

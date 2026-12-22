@@ -37,6 +37,11 @@ from src.recorder.coalesce import (
     retarget_ime_candidate_end_screenshots,
     text_contains_cjk,
 )
+from src.recorder.combo_pick import (
+    collapse_combo_dropdown_picks,
+    combo_pick_marker,
+    combo_pick_window_verify,
+)
 from src.recorder.scrollbar_drag import promote_scrollbar_holds_to_drags
 from src.recorder.text_choose import (
     apply_text_choice_hard_rules,
@@ -1072,6 +1077,16 @@ def _write_event_analysis(
         next_windows_before,
     )
     window_verify = omit_foreground_when_structural(window_verify)
+    combo_pick = combo_pick_marker(event)
+    if combo_pick is not None:
+        window_verify = {
+            **{
+                k: v
+                for k, v in (window_verify or {}).items()
+                if k not in ("focused", "combo_value")
+            },
+            **combo_pick_window_verify(combo_pick),
+        }
     disabled = _preserved_window_verify_disabled(analysis_path, window_verify)
     fallback_started = time.perf_counter()
     fallback = build_yolo_ocr_fallback_from_vision(
@@ -1385,23 +1400,26 @@ async def analyze_recording_session(
         if on_progress is not None:
             on_progress(0, 1, _analysis_phase_detail("coalesce"))
         with phase_timer.phase("coalesce"):
-            events = coalesce_consecutive_scrolls(
-                coalesce_consecutive_same_location_clicks(
-                    retarget_ime_candidate_end_screenshots(
-                        coalesce_consecutive_text_inputs(
-                            coalesce_text_inputs_bridged_by_edit_keys(
-                                reclassify_flyout_pick_drags_as_clicks(
-                                    promote_scrollbar_holds_to_drags(
-                                        reclassify_negligible_drags_as_clicks(
-                                            _load_events(run_dir)
-                                        ),
-                                        run_dir,
+            events = collapse_combo_dropdown_picks(
+                coalesce_consecutive_scrolls(
+                    coalesce_consecutive_same_location_clicks(
+                        retarget_ime_candidate_end_screenshots(
+                            coalesce_consecutive_text_inputs(
+                                coalesce_text_inputs_bridged_by_edit_keys(
+                                    reclassify_flyout_pick_drags_as_clicks(
+                                        promote_scrollbar_holds_to_drags(
+                                            reclassify_negligible_drags_as_clicks(
+                                                _load_events(run_dir)
+                                            ),
+                                            run_dir,
+                                        )
                                     )
                                 )
                             )
                         )
                     )
-                )
+                ),
+                run_dir,
             )
             events, _trailing_restore_end_utc = _drop_trailing_agent_restore(
                 events,

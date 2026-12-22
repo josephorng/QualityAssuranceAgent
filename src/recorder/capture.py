@@ -1890,6 +1890,10 @@ class RecordingSession:
         # UIA focused snapshot from the last gesture boundary; used to recover
         # typing when WH_KEYBOARD_LL silently stops delivering key callbacks.
         self._focus_baseline_signals: dict[str, Any] | None = None
+        # Name of the list_item under the latest left press (idle EFP). A pick
+        # rewrites the owning field's value without keystrokes.
+        self._last_press_list_item_name: str | None = None
+        self._focus_baseline_list_item_name: str | None = None
         self._keys_seen_since_last_gesture: bool = False
         self._last_key_callback_monotonic: float | None = None
         self._keyboard_restart_mono: float | None = None
@@ -2486,6 +2490,7 @@ class RecordingSession:
         """Remember focused UIA state at a gesture boundary for miss recovery."""
         with self._lock:
             self._focus_baseline_signals = dict(signals) if isinstance(signals, dict) else None
+            self._focus_baseline_list_item_name = self._last_press_list_item_name
             self._keys_seen_since_last_gesture = False
 
     def _maybe_recover_missed_text_input(
@@ -2507,6 +2512,7 @@ class RecordingSession:
                 else None
             )
             cursor_xy = self._last_pointer_cursor_xy
+            picked_item = self._focus_baseline_list_item_name
         if run_dir is None:
             self._update_focus_baseline(sealed_signals)
             return False
@@ -2515,6 +2521,18 @@ class RecordingSession:
             return False
 
         recovered, skip_reason = _missed_typing_from_uia_delta(baseline, sealed_signals)
+        new_value = _focused_signals_snapshot(sealed_signals)[1] if recovered else None
+        if recovered and picked_item and str(new_value or "").strip() == picked_item:
+            try:
+                self._log(
+                    run_dir,
+                    "key "
+                    f"action=uia_recover_skip_list_pick value={picked_item!r}",
+                )
+            except Exception:
+                pass
+            self._update_focus_baseline(sealed_signals)
+            return False
         if recovered:
             try:
                 self._log(
@@ -3791,6 +3809,12 @@ class RecordingSession:
             # Hook-safe memcpy of already-probed idle EFP (no live UIA here).
             idle = self._idle_efp_payload_near_press_locked(x, y)
             self._left_press_efp_idle[seq] = idle
+            self._last_press_list_item_name = (
+                str(idle.get("name") or "").strip() or None
+                if isinstance(idle, dict)
+                and str(idle.get("control_type") or "").strip().casefold() == "list_item"
+                else None
+            )
             # True drag-before scroll comes from idle LED probe, not post-release
             # pin re-read. Latch after sealing the prior after-cache.
             signals_before = _merge_idle_efp_scroll_into_signals(signals_before, idle)

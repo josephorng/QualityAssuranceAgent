@@ -6132,6 +6132,49 @@ def test_uia_recovers_missed_typing_between_clicks(tmp_path) -> None:
     assert "uia_focus_value_miss" in restarts
 
 
+def test_list_item_pick_value_is_not_recovered_as_typing(tmp_path) -> None:
+    """A dropdown pick rewrites the combobox text; that is not a missed keystroke."""
+    session = RecordingSession(runs_root=tmp_path)
+
+    with _default_capture_window_patches(), patch(
+        "src.recorder.capture._capture_screenshot_at_point",
+        side_effect=_mock_screenshot,
+    ), patch.object(RecordingSession, "_restart_keyboard_listener"):
+        run_dir = session.start()
+        try:
+            from pynput.mouse import Button
+
+            session._last_settle_signals = _focused_signals(
+                "保管人|ComboBox|txt_PC_Custodian", "USER_2"
+            )
+            session._idle_efp_payload = {
+                "control_type": "list_item",
+                "name": "粉塵老大",
+                "bbox": [90, 90, 40, 20],
+            }
+            session._idle_efp_cursor_xy = (100, 100)
+            session._on_mouse_click(100, 100, Button.left, True)
+            session._on_mouse_click(100, 100, Button.left, False)
+            time.sleep(_DOUBLE_CLICK_INTERVAL_S + 0.05)
+            session.wait_for_deferred_work()
+
+            session._last_settle_signals = _focused_signals(
+                "保管人|ComboBox|txt_PC_Custodian", "粉塵老大"
+            )
+            session._on_mouse_click(100, 140, Button.left, True)
+            session._on_mouse_click(100, 140, Button.left, False)
+            time.sleep(_DOUBLE_CLICK_INTERVAL_S + 0.05)
+            session.wait_for_deferred_work()
+        finally:
+            session.stop()
+
+    kinds = [
+        json.loads(p.read_text(encoding="utf-8"))["kind"]
+        for p in sorted((run_dir / "events").glob("event_*.json"))
+    ]
+    assert kinds == ["click", "click"]
+
+
 def test_recovered_missed_typing_keeps_settle_ready_focused(tmp_path) -> None:
     """UIA miss recovery must not adopt the following click's live focused button."""
     session = RecordingSession(runs_root=tmp_path)

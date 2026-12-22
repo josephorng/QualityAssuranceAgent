@@ -4306,6 +4306,7 @@ def _apply_combo_value_set(
     walker: ctypes.c_void_p | None,
     focused: ctypes.c_void_p | None,
     value: str,
+    focus: bool = False,
 ) -> bool:
     """Walk point/focus for a ComboBox and call ValuePattern.SetValue."""
     if point_element is not None:
@@ -4316,6 +4317,10 @@ def _apply_combo_value_set(
                 if current is None:
                     break
                 if _uia_control_type_id(current) == _UIA_COMBOBOX_CONTROL_TYPE_ID:
+                    if focus:
+                        from src.recorder.uia_probe import _element_set_focus
+
+                        _element_set_focus(current)
                     if _uia_value_pattern_set(current, value):
                         return True
                 parent = _uia_parent(walker, current) if walker is not None else None
@@ -4374,6 +4379,7 @@ def _set_combo_value_impl(
     value: str,
     list_item_name: str | None = None,
     select_only: bool = False,
+    focus: bool = False,
 ) -> bool:
     """ElementFromPoint + parent/focus walk, then ValuePattern.SetValue / Select."""
     if os.name != "nt":
@@ -4445,7 +4451,7 @@ def _set_combo_value_impl(
                 list_item_name
                 and _select_list_item_by_name(point_element, walker, str(list_item_name))
             )
-        if _apply_combo_value_set(point_element, walker, focused, value):
+        if _apply_combo_value_set(point_element, walker, focused, value, focus=focus):
             return True
         if list_item_name:
             return _select_list_item_by_name(
@@ -4472,13 +4478,14 @@ def set_combo_value(
     value: str | None = None,
     list_item_name: str | None = None,
     select_only: bool = False,
+    focus: bool = False,
 ) -> bool:
     """Set the owning ComboBox ValuePattern value (Select fallback).
 
     ``cursor_xy`` defaults to the last combo pin, then the current pointer.
     Prefers ValuePattern.SetValue on the ComboBox host; on failure tries
     SelectionItem.Select on a matching list_item under the pin when
-    ``list_item_name`` is provided.
+    ``list_item_name`` is provided. ``focus`` focuses the ComboBox first.
     """
     if value is None:
         return False
@@ -4498,6 +4505,7 @@ def set_combo_value(
             value=str(value),
             list_item_name=list_item_name,
             select_only=select_only,
+            focus=focus,
             timeout_s=2.5,
         )
     except Exception:

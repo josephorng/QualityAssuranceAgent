@@ -809,7 +809,22 @@ def _vision_for_compile(
 
 
 def _compile_combo_pick(marker: dict[str, Any], goal: str) -> list[dict[str, Any]]:
+    from src.recorder.date_pick import is_date_pick
+
     x, y, w, h = (int(v) for v in marker["combo_bbox"])
+    if is_date_pick(marker):
+        return [
+            {
+                "name": "set_date_input_value",
+                "arguments": {
+                    "instruction": goal,
+                    "input_name": str(marker.get("combo_name") or ""),
+                    "value": str(marker["value"]),
+                    "x": x + w // 2,
+                    "y": y + h // 2,
+                },
+            }
+        ]
     return [
         {
             "name": "set_combo_box_value",
@@ -819,6 +834,7 @@ def _compile_combo_pick(marker: dict[str, Any], goal: str) -> list[dict[str, Any
                 "value": str(marker["value"]),
                 "x": x + w // 2,
                 "y": y + h // 2,
+                "shown": str(marker.get("combo_shown") or ""),
             },
         }
     ]

@@ -37,6 +37,7 @@ from src.recorder.coalesce import (
     retarget_ime_candidate_end_screenshots,
     text_contains_cjk,
 )
+from src.recorder.date_pick import collapse_date_picker_picks
 from src.recorder.combo_pick import (
     collapse_combo_dropdown_picks,
     combo_pick_marker,
@@ -1400,7 +1401,7 @@ async def analyze_recording_session(
         if on_progress is not None:
             on_progress(0, 1, _analysis_phase_detail("coalesce"))
         with phase_timer.phase("coalesce"):
-            events = collapse_combo_dropdown_picks(
+            events = collapse_date_picker_picks(collapse_combo_dropdown_picks(
                 coalesce_consecutive_scrolls(
                     coalesce_consecutive_same_location_clicks(
                         retarget_ime_candidate_end_screenshots(
@@ -1420,7 +1421,7 @@ async def analyze_recording_session(
                     )
                 ),
                 run_dir,
-            )
+            ), run_dir)
             events, _trailing_restore_end_utc = _drop_trailing_agent_restore(
                 events,
                 run_dir=run_dir,

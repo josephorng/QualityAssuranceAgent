@@ -1120,6 +1120,7 @@ def _apply_next_before_to_debug(
     ``click_window`` still names the window that received this click.
     ``scroll`` / ``combo_value`` are kept from the settled after when the seal
     sample has none (stop/settle seals may omit those UIA fields).
+    ``opener_combo`` is this gesture's own popup-opener re-read and always stays.
     """
     if windows is not None:
         debug["windows_after"] = _windows_debug_list(list(windows))
@@ -1142,6 +1143,10 @@ def _apply_next_before_to_debug(
             merged["combo_value"] = existing["combo_value"]
         if "combo_name" not in merged and "combo_name" in existing:
             merged["combo_name"] = existing["combo_name"]
+        if "opener_combo" in existing:
+            merged["opener_combo"] = existing["opener_combo"]
+        if "opener_date" in existing:
+            merged["opener_date"] = existing["opener_date"]
     debug["signals_after"] = merged
 
 
@@ -1894,6 +1899,10 @@ class RecordingSession:
         # rewrites the owning field's value without keystrokes.
         self._last_press_list_item_name: str | None = None
         self._focus_baseline_list_item_name: str | None = None
+        # Cursor of the last combobox press, as seen by the window-step worker.
+        self._popup_opener_combo_xy: tuple[int, int] | None = None
+        # Cursor + Name of the last date-input press (its picker popup's opener).
+        self._popup_opener_date: tuple[tuple[int, int], str] | None = None
         self._keys_seen_since_last_gesture: bool = False
         self._last_key_callback_monotonic: float | None = None
         self._keyboard_restart_mono: float | None = None
@@ -2512,7 +2521,9 @@ class RecordingSession:
                 else None
             )
             cursor_xy = self._last_pointer_cursor_xy
-            picked_item = self._focus_baseline_list_item_name
+            # The current press latches before emit-time recovery, so prefer it
+            # over the name frozen with the baseline at the previous gesture.
+            picked_item = self._last_press_list_item_name or self._focus_baseline_list_item_name
         if run_dir is None:
             self._update_focus_baseline(sealed_signals)
             return False
@@ -2521,8 +2532,23 @@ class RecordingSession:
             return False
 
         recovered, skip_reason = _missed_typing_from_uia_delta(baseline, sealed_signals)
-        new_value = _focused_signals_snapshot(sealed_signals)[1] if recovered else None
-        if recovered and picked_item and str(new_value or "").strip() == picked_item:
+        new_name, new_value, _ = _focused_signals_snapshot(sealed_signals)
+        old_name = _focused_signals_snapshot(baseline)[0]
+        # A list pick rewrites the owning combobox without keystrokes. The delta
+        # is either the picked item itself (stop-time recovery) or the combobox's
+        # pre-pick value surfacing when focus moved to it from another field
+        # during the popup gestures (same caret hwnd, different focused name).
+        is_combo_text_delta = bool(
+            recovered
+            and picked_item
+            and new_name
+            and old_name
+            and new_name != old_name
+            and str(new_value or "").strip() == recovered.strip()
+        )
+        if recovered and picked_item and (
+            str(new_value or "").strip() == picked_item or is_combo_text_delta
+        ):
             try:
                 self._log(
                     run_dir,
@@ -7283,6 +7309,82 @@ class RecordingSession:
 
         return reader, timed_out
 
+    def _with_opener_combo(
+        self,
+        item: _QueuedEvent,
+        signals_after: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        """Add the opener combobox's live value after a press inside its popup.
+
+        Chrome can leave UIA focus on a stale popup option after a ``<select>``
+        pick, and the combobox under the pick point is a different one, so
+        neither ``focused`` nor ``combo_value`` carries the committed value.
+        Window-step items resolve in event order, so the last combobox press
+        seen here is the popup's opener.
+        """
+        if item.kind not in CLICK_KINDS or item.cursor_xy is None:
+            return signals_after
+        window = item.click_window
+        opener_xy = self._popup_opener_combo_xy
+        # Popup presses first: their EFP can be the combobox under the popup.
+        in_popup = window is not None and not str(window.title or "").strip()
+        if not in_popup:
+            efp = item.element_from_point if isinstance(item.element_from_point, dict) else {}
+            if str(efp.get("control_type") or "").strip().casefold() == "combo_box":
+                self._popup_opener_combo_xy = (int(item.cursor_xy[0]), int(item.cursor_xy[1]))
+            return signals_after
+        if opener_xy is None:
+            return signals_after
+        try:
+            sample = read_combo_sample(cursor_xy=opener_xy)
+        except Exception:
+            sample = {}
+        value = str((sample or {}).get("combo_value") or "").strip()
+        if not value:
+            return signals_after
+        out = dict(signals_after or {})
+        out["opener_combo"] = {"xy": list(opener_xy), "value": value}
+        return out
+
+    def _with_opener_date(
+        self,
+        item: _QueuedEvent,
+        signals_after: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        """Add the opener date input's live value after a press inside its picker.
+
+        UIA focus inside Chrome's picker is a day cell, so neither ``focused``
+        nor the press point carries the input's committed value.
+        """
+        if item.kind not in CLICK_KINDS or item.cursor_xy is None:
+            return signals_after
+        window = item.click_window
+        in_popup = window is not None and not str(window.title or "").strip()
+        if not in_popup:
+            efp = item.element_from_point if isinstance(item.element_from_point, dict) else {}
+            name = str(efp.get("name") or "").strip()
+            if (
+                str(efp.get("control_type") or "").strip().casefold() == "input"
+                and name
+            ):
+                self._popup_opener_date = (
+                    (int(item.cursor_xy[0]), int(item.cursor_xy[1])),
+                    name,
+                )
+            return signals_after
+        if self._popup_opener_date is None:
+            return signals_after
+        opener_xy, opener_name = self._popup_opener_date
+        from src.recorder.verify_signals import edit_value_at
+
+        sample = edit_value_at(cursor_xy=opener_xy)
+        value = str(sample.get("value") or "").strip()
+        if str(sample.get("name") or "").strip() != opener_name or not value:
+            return signals_after
+        out = dict(signals_after or {})
+        out["opener_date"] = {"xy": list(opener_xy), "name": opener_name, "value": value}
+        return out
+
     def _resolve_window_change(
         self,
         item: _QueuedEvent,
@@ -7389,6 +7491,8 @@ class RecordingSession:
                         item,
                         **self._after_read_limits(item, item.event_index),
                     ) or signals_after
+        signals_after = self._with_opener_combo(item, signals_after)
+        signals_after = self._with_opener_date(item, signals_after)
         change: dict[str, Any] | None = None
         title: str | None = None
         debug: dict[str, Any] = {}

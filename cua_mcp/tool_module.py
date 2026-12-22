@@ -96,15 +96,58 @@ def _combo_box_readback(combo_name: str, value: str, x: int, y: int) -> tuple[bo
     return focused_ok or combo_ok, readback
 
 
-def _set_combo_box_value(combo_name: str, value: str, x: int, y: int) -> dict[str, Any]:
+def _locate_combo_box(combo_name: str, shown: str, x: int, y: int) -> tuple[int, int]:
+    """Center of the live combobox matching ``combo_name`` (else ``shown`` text) nearest ``(x, y)``.
+
+    Web pages reflow between record and replay, so the recorded point can miss.
+    Falls back to ``(x, y)`` when nothing in the window under it matches.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    from src.recorder.uia_probe import find_uia_combo_boxes
+
+    name = str(combo_name or "").strip()
+    text = str(shown or "").strip()
+    if not (name or text):
+        return x, y
+    user32 = ctypes.windll.user32
+    user32.WindowFromPoint.restype = wintypes.HWND
+    user32.GetAncestor.restype = wintypes.HWND
+    hwnd = user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(x, y)), 2)
+    best: tuple[int, int] | None = None
+    best_d = 0
+    for (bx, by, bw, bh), live_name, live_value in find_uia_combo_boxes(int(hwnd or 0)):
+        if name:
+            if live_name.strip() != name:
+                continue
+        elif live_value.strip() != text:
+            continue
+        cx, cy = bx + bw // 2, by + bh // 2
+        d = (cx - x) ** 2 + (cy - y) ** 2
+        if best is None or d < best_d:
+            best, best_d = (cx, cy), d
+    return best or (x, y)
+
+
+def _set_combo_box_value(
+    combo_name: str, value: str, x: int, y: int, shown: str = ""
+) -> dict[str, Any]:
     """Focus the combobox at ``(x, y)`` and set its value; type it when SetValue misses."""
     from src.recorder.verify_signals import set_combo_value
 
-    x, y = int(x), int(y)
+    rx, ry = int(x), int(y)
+    x, y = _locate_combo_box(combo_name, shown, rx, ry)
     set_combo_value(cursor_xy=(x, y), value=value, focus=True)
     ok, readback = _combo_box_readback(combo_name, value, x, y)
     if ok:
         return {"combo_name": combo_name, "value": value, "method": "value_pattern"}
+    set_combo_value(
+        cursor_xy=(x, y), value=value, list_item_name=value, select_only=True, focus=True
+    )
+    ok, readback = _combo_box_readback(combo_name, value, x, y)
+    if ok:
+        return {"combo_name": combo_name, "value": value, "method": "selection_item"}
     hand_tools.click(x=x, y=y, button="left")
     hand_tools.hotkey(keys=["ctrl", "a"])
     hand_tools.type_text(text=value)
@@ -114,6 +157,214 @@ def _set_combo_box_value(combo_name: str, value: str, x: int, y: int) -> dict[st
             f"combobox {combo_name!r} did not take value {value!r}: {readback}"
         )
     return {"combo_name": combo_name, "value": value, "method": "typed"}
+
+
+def _locate_edit(input_name: str, x: int, y: int) -> tuple[int, int]:
+    """Center of the live Edit named ``input_name`` nearest ``(x, y)`` in the window under it."""
+    import ctypes
+    from ctypes import wintypes
+
+    from src.recorder.uia_probe import find_uia_edits
+
+    name = str(input_name or "").strip()
+    if not name:
+        return x, y
+    user32 = ctypes.windll.user32
+    user32.WindowFromPoint.restype = wintypes.HWND
+    user32.GetAncestor.restype = wintypes.HWND
+    hwnd = user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(x, y)), 2)
+    best: tuple[int, int] | None = None
+    best_d = 0
+    edits = find_uia_edits(int(hwnd or 0))
+    for (bx, by, bw, bh), live_name, _live_value in edits:
+        if live_name.strip() != name:
+            continue
+        cx, cy = bx + bw // 2, by + bh // 2
+        d = (cx - x) ** 2 + (cy - y) ** 2
+        if best is None or d < best_d:
+            best, best_d = (cx, cy), d
+    return best or (x, y)
+
+
+# Checked in order: 毫秒 before 秒, 分鐘 → 分, 小時 → 時.
+_DATE_SEGMENT_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("ampm", ("am/pm", "上午", "下午", "午前", "午後")),
+    ("millisecond", ("毫秒", "millisecond")),
+    ("second", ("秒", "second")),
+    ("minute", ("分", "minute")),
+    ("hour", ("時", "hour")),
+    ("year", ("年", "year")),
+    ("month", ("月", "month")),
+    ("day", ("日", "day")),
+)
+_PM_LABELS = frozenset({"下午", "午後", "pm", "p.m."})
+
+
+def _date_segment_kind(segment_name: str, input_name: str) -> str | None:
+    """Field kind of a Chrome date spinner Name such as ``年 結算時間``."""
+    label = str(segment_name or "")
+    if input_name:
+        label = label.replace(input_name, "")
+    label = label.strip().casefold()
+    for kind, keywords in _DATE_SEGMENT_KEYWORDS:
+        if any(k in label for k in keywords):
+            return kind
+    return None
+
+
+def _date_value_parts(value: str) -> dict[str, int]:
+    """``{year, month, day, hour, minute, second}`` present in an HTML date/time value."""
+    date_part, _, time_part = str(value or "").strip().partition("T")
+    if ":" in date_part:
+        date_part, time_part = "", date_part
+    parts: dict[str, int] = {}
+    if date_part:
+        pieces = date_part.split("-")
+        if any(not p.isdigit() for p in pieces):
+            raise ValueError(f"unsupported date input value {value!r}")
+        for key, piece in zip(("year", "month", "day"), pieces):
+            parts[key] = int(piece)
+    if time_part:
+        pieces = time_part.split(":")
+        for key, piece in zip(("hour", "minute", "second"), pieces):
+            parts[key] = int(float(piece))
+    return parts
+
+
+def _ime_alphanumeric_for_foreground() -> tuple[int, int, int] | None:
+    """Switch foreground CJK IME from native (中) to alphanumeric (英); return restore state."""
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        user32 = ctypes.windll.user32
+        imm32 = ctypes.windll.imm32
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        imm32.ImmGetDefaultIMEWnd.argtypes = [wintypes.HWND]
+        imm32.ImmGetDefaultIMEWnd.restype = wintypes.HWND
+        user32.SendMessageTimeoutW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        user32.SendMessageTimeoutW.restype = wintypes.LPARAM
+        fg = user32.GetForegroundWindow()
+        if not fg:
+            return None
+        hime = imm32.ImmGetDefaultIMEWnd(fg)
+        if not hime:
+            return None
+
+        def _ctrl(wparam: int, lparam: int = 0) -> int | None:
+            res = wintypes.DWORD()
+            ok = user32.SendMessageTimeoutW(
+                hime, 0x0283, wparam, lparam, 0x0002, 50, ctypes.byref(res)
+            )
+            return int(res.value) if ok else None
+
+        conv = _ctrl(0x0001)  # IMC_GETCONVERSIONMODE
+        opened = _ctrl(0x0005)  # IMC_GETOPENSTATUS
+        if conv is None or opened is None or not (opened and (conv & 0x0001)):
+            return None
+        _ctrl(0x0002, conv & ~0x0001)  # IMC_SETCONVERSIONMODE -> alphanumeric
+        _ctrl(0x0006, 0)  # IMC_SETOPENSTATUS -> closed
+        return int(hime), conv, opened
+    except Exception:
+        return None
+
+
+def _restore_ime_state(state: tuple[int, int, int] | None) -> None:
+    if state is None:
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    hime, conv, opened = state
+    try:
+        user32 = ctypes.windll.user32
+        res = wintypes.DWORD()
+        user32.SendMessageTimeoutW(hime, 0x0283, 0x0006, opened, 0x0002, 50, ctypes.byref(res))
+        user32.SendMessageTimeoutW(hime, 0x0283, 0x0002, conv, 0x0002, 50, ctypes.byref(res))
+    except Exception:
+        pass
+
+
+def _type_date_segments(
+    input_name: str, value: str, segments: list[dict[str, Any]]
+) -> list[str]:
+    """Click each spinner and type its digits; toggle AM/PM with Up. Returns kinds set."""
+    parts = _date_value_parts(value)
+    kinds = [_date_segment_kind(str(s.get("name") or ""), input_name) for s in segments]
+    twelve_hour = "ampm" in kinds
+    done: list[str] = []
+    ime_restore: tuple[int, int, int] | None = None
+    try:
+        for segment, kind in zip(segments, kinds):
+            x1, y1, x2, y2 = (int(v) for v in segment["bbox"])
+            if kind == "ampm" and "hour" in parts:
+                want_pm = parts["hour"] >= 12
+                is_pm = str(segment.get("value") or "").strip().casefold() in _PM_LABELS
+                if want_pm != is_pm:
+                    hand_tools.click(x=(x1 + x2) // 2, y=(y1 + y2) // 2, button="left")
+                    if ime_restore is None:
+                        ime_restore = _ime_alphanumeric_for_foreground()
+                    hand_tools.hotkey(keys=["up"])
+                done.append(kind)
+                continue
+            if kind is None or kind not in parts:
+                continue
+            number = parts[kind]
+            if kind == "hour" and twelve_hour:
+                number = number % 12 or 12
+            # No leading zeros: a lone "0" empties the input's value, and pages
+            # that parse it on every input event can throw on the empty string.
+            digits = str(number)
+            _click_res = hand_tools.click(x=(x1 + x2) // 2, y=(y1 + y2) // 2, button="left")
+            if ime_restore is None:
+                ime_restore = _ime_alphanumeric_for_foreground()
+            for ch in digits:
+                hand_tools.hotkey(keys=[ch])
+            done.append(kind)
+    finally:
+        _restore_ime_state(ime_restore)
+    return done
+
+
+def _date_values_match(want: str, live: str) -> bool:
+    """Equal, or ``live`` adds seconds to a minute-precision ``want``."""
+    want, live = str(want or "").strip(), str(live or "").strip()
+    return bool(want) and (live == want or live.startswith(want + ":"))
+
+
+def _set_date_input_value(input_name: str, value: str, x: int, y: int) -> dict[str, Any]:
+    """Set a date/time ``<input>`` at ``(x, y)``; type its spinner fields when SetValue is ignored.
+
+    Chrome returns S_OK from ValuePattern.SetValue on date inputs without
+    changing them, so the readback decides whether to fall back to typing.
+    """
+    from src.recorder.verify_signals import edit_value_at
+
+    name = str(input_name or "").strip()
+    rx, ry = int(x), int(y)
+    x, y = _locate_edit(name, rx, ry)
+    edit_value_at(cursor_xy=(x, y), value=value, focus=True)
+    readback = edit_value_at(cursor_xy=(x, y), segments=True)
+    method = "value_pattern"
+    if not _date_values_match(value, str(readback.get("value") or "")):
+        method = "typed_segments"
+        _type_date_segments(name, value, list(readback.get("segments") or []))
+        readback = edit_value_at(cursor_xy=(x, y))
+    live_name = str(readback.get("name") or "").strip()
+    live_value = str(readback.get("value") or "").strip()
+    if live_name != name or not _date_values_match(value, live_value):
+        raise RuntimeError(
+            f"date input {input_name!r} did not take value {value!r}: {readback}"
+        )
+    return {"input_name": input_name, "value": value, "method": method}
 
 
 def _press_key(key: str) -> dict[str, Any]:

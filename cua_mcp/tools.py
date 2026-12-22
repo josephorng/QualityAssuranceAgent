@@ -28,6 +28,7 @@ from cua_mcp.tool_module import (
     _right_click,
     _scroll,
     _set_combo_box_value,
+    _set_date_input_value,
     _store_image,
     _store_clipboard_text,
     _store_text,
@@ -115,14 +116,35 @@ def set_combo_box_value(
     value: str,
     x: int,
     y: int,
+    shown: str = "",
     instruction: str = "",
 ):
     '''
     Set a dropdown (combobox) to a value directly (將「X」下拉選單設為「Y」).
-    combo_name is the combobox UIA Name; (x, y) is a screen point on the combobox.
+    combo_name is the combobox UIA Name; (x, y) is a screen point on the combobox;
+    shown is the text the combobox displayed before the pick (identifies unnamed web selects).
     '''
     return _with_instruction(
-        _set_combo_box_value(combo_name=combo_name, value=value, x=x, y=y),
+        _set_combo_box_value(combo_name=combo_name, value=value, x=x, y=y, shown=shown),
+        instruction,
+    )
+
+
+@mcp_server.tool()
+def set_date_input_value(
+    input_name: str,
+    value: str,
+    x: int,
+    y: int,
+    instruction: str = "",
+):
+    '''
+    Set a date/time input to a value directly (將「X」日期欄位設為「Y」).
+    input_name is the input's UIA Name; (x, y) is a screen point on the input;
+    value uses the HTML input format (2027-01-07, 2027-01-07T15:58, 15:58, 2027-01, 2027-W01).
+    '''
+    return _with_instruction(
+        _set_date_input_value(input_name=input_name, value=value, x=x, y=y),
         instruction,
     )
 
@@ -650,6 +672,7 @@ TOOL_FUNCTIONS: list[callable[..., Any]] = [
     press_key,
     hotkey,
     set_combo_box_value,
+    set_date_input_value,
     wait,
     store_text,
     store_clipboard_text,

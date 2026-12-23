@@ -8,6 +8,7 @@ from cua_mcp.caption_buttons import relabel_caption_button_detections
 from cua_mcp.select_ui_element import UiDetection
 from cua_mcp.yolo_onnx import YOLO_CLASS_ELEMENT, YOLO_CLASS_TEXT
 from src.recorder.window_snapshot import WindowInfo
+from package_patch import patch_package_global
 
 
 def _detection_from_bbox(
@@ -189,11 +190,13 @@ def test_resolve_caption_button_clicks_confirmed_close(
         is_maximized=True,
         class_name="CabinetWClass",
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.find_matching_click_window",
         lambda _info: live,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.dwm_caption_button_bounds",
         lambda _win: (3700, 0, 3840, 32),
     )
@@ -210,7 +213,8 @@ def test_resolve_caption_button_clicks_confirmed_close(
             samples.append((x, 16, 20))
         return samples
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.sample_caption_nchittest",
         _sample,
     )
@@ -251,15 +255,18 @@ def test_resolve_caption_button_falls_back_without_close_hit(
         is_maximized=False,
         class_name="Chrome_WidgetWin_1",
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.find_matching_click_window",
         lambda _info: live,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.dwm_caption_button_bounds",
         lambda _win: (700, 0, 800, 32),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.sample_caption_nchittest",
         lambda *_a, **_k: [(720, 16, 1), (760, 16, 1)],
     )
@@ -310,18 +317,21 @@ def test_caption_button_cell_screen_rect_uses_dwm_without_hit_test(
         is_maximized=True,
         class_name="CabinetWClass",
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.find_matching_click_window",
         lambda _info: live,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.dwm_caption_button_bounds",
         lambda _win: (3693, -9, 3839, 21),
     )
     def _fail_hit_test(*_args, **_kwargs):
         raise AssertionError("hit-test not used for the caption ROI")
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.sample_caption_nchittest",
         _fail_hit_test,
     )

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -172,7 +171,7 @@ def test_build_vision_passes_click_window_as_ocr_roi(tmp_path: Path) -> None:
     ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_detect,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         return_value=None,
     ):
@@ -230,7 +229,7 @@ def test_build_vision_passes_live_hwnd_when_click_window_matches(tmp_path: Path)
     ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_detect,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         return_value=live,
     ):
@@ -280,7 +279,7 @@ def test_build_vision_live_hwnd_none_when_match_fails(tmp_path: Path) -> None:
     ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_detect,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         return_value=None,
     ):
@@ -371,7 +370,7 @@ def test_build_vision_passes_ocr_roi_when_click_window_maximized(tmp_path: Path)
     ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_detect,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         return_value=None,
     ):
@@ -428,7 +427,7 @@ def test_build_vision_converts_live_secondary_monitor_window(tmp_path: Path) -> 
     ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_detect,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         return_value=live,
     ):
@@ -2603,7 +2602,7 @@ async def test_drag_vision_uses_separate_click_windows(tmp_path) -> None:
     ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_build,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         return_value=None,
     ):
@@ -2674,7 +2673,7 @@ async def test_drag_end_live_window_uses_end_monitor_offset(tmp_path) -> None:
     ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_build,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         side_effect=fake_live,
     ):
@@ -3952,7 +3951,7 @@ def test_stored_unlabeled_tree_item_same_bbox_textbox_takes_uia_path(
     ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         return_value=[ocr],
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         return_value=None,
     ):
@@ -4055,7 +4054,7 @@ def test_build_vision_records_in_hub_twin_for_uia_primary(tmp_path: Path) -> Non
     ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         return_value=[far_line, label],
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         return_value=None,
     ):
@@ -4112,7 +4111,7 @@ def test_build_vision_marks_checked_without_in_hub_twin(tmp_path: Path) -> None:
     ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         return_value=[far_line],
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         return_value=None,
     ):

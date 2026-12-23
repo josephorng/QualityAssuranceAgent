@@ -254,7 +254,7 @@ def test_analysis_prefers_click_snapshot_over_live_hwnd(tmp_path: Path) -> None:
     ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_detect,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         return_value=live,
     ):

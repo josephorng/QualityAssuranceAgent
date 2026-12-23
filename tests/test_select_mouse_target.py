@@ -1581,11 +1581,13 @@ async def test_find_mouse_point_ensures_recorded_maximized_before_locate(
             {"selection_method": "test", "target_kind": "text", "target_text": "x"},
         ), None
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.ensure_recorded_click_window_on_screen",
         fake_on_screen,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.ensure_recorded_click_window_maximized",
         fake_ensure,
     )
@@ -5135,11 +5137,13 @@ def test_collect_skips_monitors_without_roi_when_another_has_one(
         "cua_mcp.select_mouse_target.active_monitor_offset",
         lambda idx: (0, 0) if idx == 1 else (1920, 0),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_ocr_roi_local",
         fake_roi,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_live_ocr_roi_local",
         fake_roi,
     )
@@ -5190,7 +5194,8 @@ def test_collect_uses_caption_button_cell_and_skips_other_monitor(
         "cua_mcp.select_mouse_target.active_monitor_offset",
         lambda idx: (0, 0) if idx == 1 else (1920, 0),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_ocr_roi_local",
         fail_window_roi,
     )
@@ -5240,11 +5245,13 @@ def test_collect_falls_back_to_window_roi_when_caption_cell_misses(
         "cua_mcp.select_mouse_target.active_monitor_offset",
         lambda idx: (0, 0),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_ocr_roi_local",
         lambda *_a, **_k: (0, 0, 80, 40),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_live_ocr_roi_local",
         lambda *_a, **_k: (0, 0, 80, 40),
     )
@@ -5282,19 +5289,23 @@ def test_collect_fails_when_no_live_click_window(
         "cua_mcp.select_mouse_target.active_monitor_offset",
         lambda idx: (0, 0) if idx == 1 else (1920, 0),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_ocr_roi_local",
         lambda *_a, **_k: (0, 0, 1920, 1080),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_live_ocr_roi_local",
         lambda *_a, **_k: None,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.find_matching_click_window",
         lambda *_a, **_k: None,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.sample_foreground_click_window",
         lambda: ClickWindowInfo(
             hwnd=99,
@@ -5405,7 +5416,8 @@ def test_collect_desktop_live_miss_scans_full_frame(
         "cua_mcp.select_mouse_target.active_monitor_offset",
         lambda _idx: (0, 0),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_live_ocr_roi_local",
         lambda *_a, **_k: None,
     )
@@ -5464,15 +5476,18 @@ def test_collect_crops_yolo_only_with_live_roi(
         "cua_mcp.select_mouse_target.active_monitor_offset",
         lambda _idx: (0, 0),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_ocr_roi_local",
         lambda *_a, **_k: (10, 20, 100, 80),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_live_ocr_roi_local",
         lambda *_a, **_k: None,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_recorded_ocr_roi_local",
         lambda *_a, **_k: (10, 20, 100, 80),
     )
@@ -5487,7 +5502,8 @@ def test_collect_crops_yolo_only_with_live_roi(
     assert seen == []
 
     seen.clear()
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_live_ocr_roi_local",
         lambda *_a, **_k: (12, 24, 90, 70),
     )
@@ -5538,7 +5554,8 @@ def test_collect_subtarget_hub_gates_ocr_but_yolo_uses_window(
         "cua_mcp.select_mouse_target.active_monitor_offset",
         lambda _idx: (0, 0),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_live_ocr_roi_local",
         lambda *_a, **_k: (10, 20, 120, 90),
     )
@@ -5597,15 +5614,18 @@ def test_collect_full_frame_when_landmarks_outside_recorded_window(
         "cua_mcp.select_mouse_target.active_monitor_offset",
         lambda _idx: (0, 0),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_ocr_roi_local",
         lambda *_a, **_k: (10, 20, 100, 80),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_live_ocr_roi_local",
         lambda *_a, **_k: (10, 20, 100, 80),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_recorded_ocr_roi_local",
         lambda *_a, **_k: (10, 20, 100, 80),
     )
@@ -6343,11 +6363,13 @@ async def test_find_mouse_point_efp_path_first_skips_constellation_yolo(
     monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
     monkeypatch.setattr(smt, "_try_uia_first_unique_select", fake_select)
     monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.ensure_recorded_click_window_on_screen",
         lambda _cw: {"status": "ok", "hwnd": 1},
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.ensure_recorded_click_window_maximized",
         lambda _cw: None,
     )
@@ -7704,7 +7726,8 @@ def test_extra_monitor_index_for_click_window_home_rules(
     assert smt._extra_monitor_index_for_click_window(None, [1]) is None
     assert smt._extra_monitor_index_for_click_window({"hwnd": 1}, [0]) is None
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.find_matching_click_window",
         lambda *_a, **_k: None,
     )
@@ -7722,7 +7745,8 @@ def test_extra_monitor_index_for_click_window_home_rules(
         is_taskbar=True,
         class_name="Shell_TrayWnd",
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.find_matching_click_window",
         lambda *_a, **_k: live,
     )
@@ -7742,7 +7766,8 @@ def test_extra_monitor_index_for_click_window_home_rules(
         is_maximized=True,
         class_name="AppWindow",
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.find_matching_click_window",
         lambda *_a, **_k: overhang,
     )
@@ -7789,7 +7814,8 @@ def test_grab_selected_monitors_appends_home_monitor(
         is_taskbar=True,
         class_name="Shell_TrayWnd",
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.find_matching_click_window",
         lambda *_a, **_k: live,
     )
@@ -11150,15 +11176,18 @@ async def test_uia_empty_constellation_desktop_uses_ocr_fallback(
         lambda *_a, **_k: (None, "landmark_efp_miss"),
     )
     monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.ensure_recorded_click_window_on_screen",
         lambda _cw: {"status": "skipped_desktop", "hwnd": 1},
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.ensure_recorded_click_window_maximized",
         lambda _cw: None,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_live_ocr_roi_local",
         lambda *_a, **_k: None,
     )
@@ -11221,15 +11250,18 @@ async def test_uia_empty_non_desktop_missing_window_still_raises(
     monkeypatch.setattr(smt, "_uia_only_detections_for_click_window", lambda *_a, **_k: [])
     monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
     monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.ensure_recorded_click_window_on_screen",
         lambda _cw: {"status": "skipped_no_match"},
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.ensure_recorded_click_window_maximized",
         lambda _cw: None,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_live_ocr_roi_local",
         lambda *_a, **_k: None,
     )
@@ -11298,15 +11330,18 @@ async def test_uia_empty_without_ocr_fallback_falls_through_to_yolo(
     monkeypatch.setattr(smt, "_uia_only_detections_for_click_window", lambda *_a, **_k: [])
     monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
     monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.ensure_recorded_click_window_on_screen",
         lambda _cw: {"status": "already_on_screen", "hwnd": 5},
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.ensure_recorded_click_window_maximized",
         lambda _cw: None,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_live_ocr_roi_local",
         lambda *_a, **_k: (0, 0, 100, 100),
     )
@@ -11359,11 +11394,13 @@ async def test_ui_change_retry_preserves_ocr_fallback_slot(
         lambda _cw: _ui_change_fingerprint(255),
     )
     monkeypatch.setattr(smt, "_ui_change_mad", lambda _a, _b: 0.2)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.ensure_recorded_click_window_on_screen",
         lambda _cw: None,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.ensure_recorded_click_window_maximized",
         lambda _cw: None,
     )

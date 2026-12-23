@@ -40,11 +40,12 @@ from src.recorder.window_snapshot import (
     window_at_point as _window_at_point_impl,
 )
 from package_patch import patch_package_global
+from package_patch import patch_package
 
 
 @pytest.fixture(autouse=True)
 def _no_live_window_at_point():
-    with patch("src.recorder.window_snapshot.window_at_point", return_value=None):
+    with patch_package("src.recorder.window_snapshot.window_at_point", return_value=None):
         yield
 
 
@@ -63,7 +64,7 @@ def test_window_at_point_reads_hwnd_without_full_scan() -> None:
             raise AssertionError("window_at_point enumerated every top-level window")
         return real_import(name, globals, locals, fromlist, level)
 
-    with patch("src.recorder.window_snapshot.ctypes.windll.user32", user32), patch(
+    with patch("ctypes.windll.user32", user32), patch_package(
         "src.recorder.window_snapshot._window_info_from_hwnd",
         return_value=info,
     ) as from_hwnd, patch("builtins.__import__", side_effect=_import):
@@ -108,10 +109,10 @@ def test_snapshot_top_level_windows_skips_library_scan_and_caption_query() -> No
             raise AssertionError("snapshot enumerated windows via pygetwindow")
         return real_import(name, globals, locals, fromlist, level)
 
-    with patch("src.recorder.window_snapshot.ctypes.windll.user32", user32), patch(
+    with patch("ctypes.windll.user32", user32), patch_package(
         "src.recorder.window_snapshot._window_info_from_hwnd",
         side_effect=_from_hwnd,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot._dwm_caption_button_bounds_screen",
         side_effect=_dwm,
     ), patch("builtins.__import__", side_effect=_import):
@@ -127,10 +128,10 @@ def test_caption_bounds_query_dwm_only_when_missing() -> None:
     from src.recorder.window_snapshot import caption_button_bounds_for_window
 
     missing = _win(5, "App", left=0, top=0, width=800, height=600)
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._hwnd_still_valid",
         return_value=True,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot._dwm_caption_button_bounds_screen",
         return_value=(700, 0, 800, 32),
     ) as dwm:
@@ -138,7 +139,7 @@ def test_caption_bounds_query_dwm_only_when_missing() -> None:
     dwm.assert_called_once_with(5, 0, 0)
 
     stored = _win(5, "App", caption_button_bounds=(1, 2, 3, 4))
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._dwm_caption_button_bounds_screen",
         side_effect=AssertionError("stored bounds should skip DWM"),
     ):
@@ -193,7 +194,8 @@ def test_attach_process_names_fills_executable_for_every_window(monkeypatch) -> 
         "src.recorder.verify_signals._process_names_by_pid",
         lambda: {42: "chrome.exe"},
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot._process_name_for_pid",
         lambda pid: "notepad.exe" if pid == 9 else None,
     )
@@ -397,7 +399,7 @@ def test_diff_title_bar_prefers_window_at_point_over_larger_window() -> None:
             is_minimized=True,
         ),
     ]
-    with patch("src.recorder.window_snapshot.window_at_point", return_value=chrome):
+    with patch_package("src.recorder.window_snapshot.window_at_point", return_value=chrome):
         change = diff_snapshots(before, after, click_xy=(1531, 46))
     assert change == WindowStateChange(action="minimize", title="Google Chrome", confidence="high")
 
@@ -465,7 +467,7 @@ def test_diff_close_does_not_pair_vanished_window_with_minimized_sibling() -> No
     before = [visible, already_minimized, behind]
     after = [already_minimized, behind]
     click_xy = (1898, 14)
-    with patch("src.recorder.window_snapshot.window_at_point", return_value=behind):
+    with patch_package("src.recorder.window_snapshot.window_at_point", return_value=behind):
         result = diff_snapshots_with_debug(before, after, click_xy=click_xy)
     assert result.change == WindowStateChange(
         action="close",
@@ -751,7 +753,7 @@ def test_diff_ignores_untitled_taskbar_strip_close_on_search_click() -> None:
         _win(66018, "Program Manager", left=0, top=-1, width=3840, height=1081),
     ]
     live = _win(65934, "", left=0, top=1032, width=1920, height=48, pid=15728)
-    with patch("src.recorder.window_snapshot.window_at_point", return_value=live):
+    with patch_package("src.recorder.window_snapshot.window_at_point", return_value=live):
         result = diff_snapshots_with_debug(before, after, click_xy=(558, 1070))
     assert result.change is None
     assert expected_outcome_for_window_change(
@@ -1159,10 +1161,10 @@ def test_caption_button_role_at_point_maps_nchittest_codes() -> None:
         height=600,
         caption_button_bounds=bounds,
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._nchittest_sender",
         return_value=object(),
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot._send_wm_nchittest",
         side_effect=lambda _send, _hwnd, x, _y: {
             720: HTMINBUTTON,
@@ -1184,10 +1186,10 @@ def test_caption_button_role_at_point_maps_nchittest_codes() -> None:
         is_maximized=True,
         caption_button_bounds=bounds,
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._nchittest_sender",
         return_value=object(),
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot._send_wm_nchittest",
         return_value=HTMAXBUTTON,
     ):
@@ -1208,10 +1210,10 @@ def test_caption_button_role_at_point_falls_back_to_strip_cell() -> None:
         height=600,
         caption_button_bounds=bounds,
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._nchittest_sender",
         return_value=object(),
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot._send_wm_nchittest",
         return_value=1,  # HTCLIENT — force geometric fallback
     ):
@@ -1229,7 +1231,7 @@ def test_caption_button_role_at_point_falls_back_to_strip_cell() -> None:
         is_maximized=True,
         caption_button_bounds=bounds,
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._nchittest_sender",
         return_value=None,
     ):
@@ -1262,10 +1264,10 @@ def test_caption_button_role_at_point_rejects_htclient_outside_tight_strip() -> 
     # Left of strip, at strip bottom + slack → was false-positive 最小化視窗
     click_left_of_strip = (951, 394 + _CAPTION_HIT_SLACK_PX)
     assert click_hits_caption_buttons(click_left_of_strip, win)
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._nchittest_sender",
         return_value=object(),
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot._send_wm_nchittest",
         return_value=1,  # HTCLIENT
     ):
@@ -1274,10 +1276,10 @@ def test_caption_button_role_at_point_rejects_htclient_outside_tight_strip() -> 
     # Below strip bottom, still in vertical slack, x inside minimize cell
     click_below_strip = (970, 394 + _CAPTION_HIT_SLACK_PX)
     assert click_hits_caption_buttons(click_below_strip, win)
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._nchittest_sender",
         return_value=object(),
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot._send_wm_nchittest",
         return_value=1,
     ):
@@ -1297,10 +1299,10 @@ def test_caption_button_role_at_point_rejects_flyout() -> None:
         height=200,
         caption_button_bounds=(150, 100, 300, 140),
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._nchittest_sender",
         return_value=object(),
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot._send_wm_nchittest",
         return_value=20,
     ):
@@ -1322,10 +1324,10 @@ def test_diff_snapshots_stores_caption_button_role() -> None:
         )
     ]
     after = list(before)
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._nchittest_sender",
         return_value=object(),
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot._send_wm_nchittest",
         return_value=HTCLOSE,
     ):
@@ -1357,7 +1359,7 @@ def test_resolve_ocr_roi_local_keeps_rect_when_maximized() -> None:
         "rect": [10, 10, 200, 150],
         "is_maximized": True,
     }
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         return_value=None,
     ):
@@ -1378,7 +1380,7 @@ def test_resolve_ocr_roi_local_keeps_rect_when_coverage_high() -> None:
         "rect": [0, 0, 950, 750],
         "is_maximized": False,
     }
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         return_value=None,
     ):
@@ -1399,7 +1401,7 @@ def test_resolve_ocr_roi_local_clips_maximized_window_to_image() -> None:
         "rect": [-8, -8, 1936, 1048],
         "is_maximized": True,
     }
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         return_value=None,
     ):
@@ -1421,7 +1423,7 @@ def test_resolve_ocr_roi_local_returns_clipped_rect_for_small_window() -> None:
         "is_maximized": False,
         "is_taskbar": True,
     }
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         return_value=None,
     ):
@@ -1449,7 +1451,7 @@ def test_resolve_ocr_roi_local_live_window_uses_monitor_offset() -> None:
         height=1048,
         is_maximized=True,
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         return_value=live,
     ):
@@ -1475,7 +1477,7 @@ def test_resolve_ocr_roi_local_none_on_other_monitor_offset() -> None:
         height=300,
         is_maximized=False,
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         return_value=info,
     ):
@@ -1504,7 +1506,7 @@ def test_resolve_live_ocr_roi_local_requires_live_match() -> None:
         "rect": [10, 20, 200, 150],
         "is_maximized": False,
     }
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         return_value=None,
     ):
@@ -1528,7 +1530,7 @@ def test_resolve_live_ocr_roi_local_requires_live_match() -> None:
         height=200,
         is_maximized=False,
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         return_value=live,
     ):
@@ -1571,7 +1573,7 @@ def test_ensure_recorded_click_window_maximized_noop_when_not_recorded_maximized
         height=600,
         is_maximized=False,
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot.find_matching_click_window"
     ) as match:
         assert ensure_recorded_click_window_maximized(recorded) is None
@@ -1625,10 +1627,10 @@ def test_ensure_recorded_click_window_maximized_skips_no_match() -> None:
         height=1056,
         is_maximized=True,
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._hwnd_still_valid",
         return_value=False,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         return_value=None,
     ):
@@ -1649,10 +1651,10 @@ def test_ensure_recorded_click_window_maximized_skips_weak_identity() -> None:
         height=1080,
         is_maximized=True,
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._hwnd_still_valid",
         return_value=False,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
     ) as match:
         assert ensure_recorded_click_window_maximized(recorded) == {
@@ -1682,13 +1684,13 @@ def test_ensure_recorded_click_window_maximized_already_zoomed() -> None:
         height=1056,
         is_maximized=True,
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot.find_matching_click_window",
         return_value=live,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot._is_zoomed",
         return_value=True,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot._show_window",
     ) as show:
         assert ensure_recorded_click_window_maximized(recorded) == {
@@ -1727,14 +1729,15 @@ def test_ensure_recorded_click_window_maximized_restores_then_maximizes(
         calls.append((hwnd, cmd))
         return True
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.find_matching_click_window",
         lambda _cw: live,
     )
-    monkeypatch.setattr("src.recorder.window_snapshot._is_zoomed", lambda _h: False)
-    monkeypatch.setattr("src.recorder.window_snapshot._is_iconic", lambda _h: True)
-    monkeypatch.setattr("src.recorder.window_snapshot._show_window", fake_show)
-    monkeypatch.setattr("src.recorder.window_snapshot.time.sleep", lambda _s: None)
+    patch_package_global(monkeypatch, "src.recorder.window_snapshot._is_zoomed", lambda _h: False)
+    patch_package_global(monkeypatch, "src.recorder.window_snapshot._is_iconic", lambda _h: True)
+    patch_package_global(monkeypatch, "src.recorder.window_snapshot._show_window", fake_show)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
 
     from src.recorder.window_snapshot import _SW_MAXIMIZE, _SW_RESTORE
 
@@ -1759,17 +1762,19 @@ def test_ensure_recorded_click_window_maximized_from_dict_restored_window(
         is_maximized=False,
     )
     calls: list[tuple[int, int]] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.find_matching_click_window",
         lambda _cw: live,
     )
-    monkeypatch.setattr("src.recorder.window_snapshot._is_zoomed", lambda _h: False)
-    monkeypatch.setattr("src.recorder.window_snapshot._is_iconic", lambda _h: False)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, "src.recorder.window_snapshot._is_zoomed", lambda _h: False)
+    patch_package_global(monkeypatch, "src.recorder.window_snapshot._is_iconic", lambda _h: False)
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot._show_window",
         lambda hwnd, cmd: calls.append((hwnd, cmd)) or True,
     )
-    monkeypatch.setattr("src.recorder.window_snapshot.time.sleep", lambda _s: None)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
 
     from src.recorder.window_snapshot import _SW_MAXIMIZE
 
@@ -1828,16 +1833,16 @@ def test_find_matching_click_window_foreground_when_enum_misses_search() -> None
         class_name="Notepad",
         process_name="notepad.exe",
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._hwnd_still_valid",
         return_value=True,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot._window_info_from_hwnd",
         return_value=stale,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.snapshot_top_level_windows",
         return_value=[other],
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.sample_foreground_click_window",
         return_value=foreground,
     ):
@@ -1872,13 +1877,13 @@ def test_find_matching_click_window_foreground_rejects_wrong_identity() -> None:
         is_maximized=False,
         class_name="Chrome_WidgetWin_1",
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._hwnd_still_valid",
         return_value=False,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.snapshot_top_level_windows",
         return_value=[],
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.sample_foreground_click_window",
         return_value=foreground,
     ):
@@ -1916,10 +1921,10 @@ def test_find_matching_click_window_untitled_uses_class_and_process() -> None:
         class_name="ComboLBox",
         process_name="WM7Ldr.exe",
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._hwnd_still_valid",
         return_value=False,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.snapshot_top_level_windows",
         return_value=[main, popup],
     ):
@@ -1971,13 +1976,13 @@ def test_find_matching_click_window_desktop_workerw_matches_progman() -> None:
         class_name="Progman",
         process_name="explorer.exe",
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._hwnd_still_valid",
         return_value=False,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.snapshot_top_level_windows",
         return_value=[progman],
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot._click_window_from_window_info",
         side_effect=lambda win: ClickWindowInfo(
             hwnd=win.hwnd,
@@ -2017,13 +2022,13 @@ def test_find_matching_click_window_desktop_progman_matches_workerw() -> None:
         class_name="WorkerW",
         process_name="explorer.exe",
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._hwnd_still_valid",
         return_value=False,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.snapshot_top_level_windows",
         return_value=[worker],
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot._click_window_from_window_info",
         side_effect=lambda win: ClickWindowInfo(
             hwnd=win.hwnd,
@@ -2071,16 +2076,16 @@ def test_find_matching_click_window_skips_hidden_or_zero_size_stale_hwnd() -> No
         class_name="WorkerW",
         process_name="explorer.exe",
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._hwnd_still_valid",
         return_value=True,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot._window_info_from_hwnd",
         return_value=hidden,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.snapshot_top_level_windows",
         return_value=[live],
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot._click_window_from_window_info",
         side_effect=lambda win: ClickWindowInfo(
             hwnd=win.hwnd,
@@ -2120,13 +2125,13 @@ def test_find_matching_click_window_fuzzy_title_matches_version_drift() -> None:
         class_name="WindowsForms10.Window.8.app.0.141b42a_r6_ad1",
         process_name="WM7Ldr.exe",
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._hwnd_still_valid",
         return_value=False,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.snapshot_top_level_windows",
         return_value=[live],
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot._click_window_from_window_info",
         side_effect=lambda win: ClickWindowInfo(
             hwnd=win.hwnd,
@@ -2173,13 +2178,13 @@ def test_find_matching_click_window_exact_title_beats_fuzzy_closer_area() -> Non
         class_name="MainWnd",
         process_name="myapp.exe",
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._hwnd_still_valid",
         return_value=False,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.snapshot_top_level_windows",
         return_value=[fuzzy_closer, exact_farther],
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot._click_window_from_window_info",
         side_effect=lambda win: ClickWindowInfo(
             hwnd=win.hwnd,
@@ -2218,10 +2223,10 @@ def test_find_matching_click_window_fuzzy_rejects_different_process() -> None:
         class_name="MainWnd",
         process_name="other.exe",
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._hwnd_still_valid",
         return_value=False,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.snapshot_top_level_windows",
         return_value=[other_proc],
     ):
@@ -2258,19 +2263,19 @@ def test_find_matching_click_window_fuzzy_rejects_short_or_low_similarity() -> N
         height=800,
         process_name="myapp.exe",
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._hwnd_still_valid",
         return_value=False,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.snapshot_top_level_windows",
         return_value=[short_live],
     ):
         assert find_matching_click_window(short_recorded) is None
 
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._hwnd_still_valid",
         return_value=False,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.snapshot_top_level_windows",
         return_value=[unrelated_live],
     ):
@@ -2313,17 +2318,17 @@ def test_find_matching_click_window_fuzzy_prefers_class_then_ratio_then_area() -
         class_name="MainWnd",
         process_name="myapp.exe",
     )
-    with patch(
+    with patch_package(
         "src.recorder.window_snapshot._hwnd_still_valid",
         return_value=False,
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot.snapshot_top_level_windows",
         return_value=[
             wrong_class_higher_ratio,
             right_class_lower_ratio,
             right_class_higher_ratio,
         ],
-    ), patch(
+    ), patch_package(
         "src.recorder.window_snapshot._click_window_from_window_info",
         side_effect=lambda win: ClickWindowInfo(
             hwnd=win.hwnd,
@@ -2359,30 +2364,35 @@ def test_sample_foreground_click_window_resolves_process(
         process_name=None,
     )
     monkeypatch.setattr(
-        "src.recorder.window_snapshot.os.name",
+        "os.name",
         "nt",
     )
     monkeypatch.setattr(
         "ctypes.windll.user32.GetForegroundWindow",
         lambda: 55,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot._window_info_from_hwnd",
         lambda hwnd: win if int(hwnd) == 55 else None,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot._process_name_for_pid",
         lambda pid: "app.exe" if int(pid) == 1234 else None,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot._window_class_name",
         lambda _hwnd: "AppWindow",
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot._is_taskbar_class",
         lambda _c: False,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot._is_flyout_window",
         lambda **_k: False,
     )
@@ -2418,20 +2428,23 @@ def test_ensure_recorded_click_window_on_screen_restores_minimized(
         is_maximized=False,
     )
     calls: list[tuple[int, int]] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.find_matching_click_window",
         lambda _cw: live,
     )
-    monkeypatch.setattr("src.recorder.window_snapshot._is_iconic", lambda _h: True)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, "src.recorder.window_snapshot._is_iconic", lambda _h: True)
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot._show_window",
         lambda hwnd, cmd: calls.append((hwnd, cmd)) or True,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot._bring_hwnd_foreground_best_effort",
         lambda _h: False,
     )
-    monkeypatch.setattr("src.recorder.window_snapshot.time.sleep", lambda _s: None)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
 
     from src.recorder.window_snapshot import _SW_RESTORE
 
@@ -2522,11 +2535,13 @@ def test_ensure_recorded_click_window_on_screen_skips_combolbox_without_foregrou
         class_name="ComboLBox",
     )
     foreground_calls: list[int] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot._bring_hwnd_foreground_best_effort",
         lambda hwnd: foreground_calls.append(int(hwnd)) or True,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.find_matching_click_window",
         lambda _cw: (_ for _ in ()).throw(AssertionError("must not match")),
     )
@@ -2564,11 +2579,13 @@ def test_ensure_recorded_click_window_on_screen_skips_live_combolbox_without_for
         class_name="ComboLBox",
     )
     foreground_calls: list[int] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.find_matching_click_window",
         lambda _cw: live,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot._bring_hwnd_foreground_best_effort",
         lambda hwnd: foreground_calls.append(int(hwnd)) or True,
     )
@@ -2602,16 +2619,18 @@ def test_ensure_recorded_click_window_on_screen_already_on_screen(
         height=700,
         is_maximized=False,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.find_matching_click_window",
         lambda _cw: live,
     )
-    monkeypatch.setattr("src.recorder.window_snapshot._is_iconic", lambda _h: False)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, "src.recorder.window_snapshot._is_iconic", lambda _h: False)
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot._bring_hwnd_foreground_best_effort",
         lambda _h: False,
     )
-    with patch("src.recorder.window_snapshot._show_window") as show:
+    with patch_package("src.recorder.window_snapshot._show_window") as show:
         assert ensure_recorded_click_window_on_screen(recorded) == {
             "status": "already_on_screen",
             "hwnd": 99,
@@ -2646,7 +2665,8 @@ def test_sample_caption_nchittest_stops_when_window_does_not_answer(
 
     from src.recorder.window_snapshot import sample_caption_nchittest
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot._nchittest_sender",
         lambda: object(),
     )
@@ -2658,7 +2678,8 @@ def test_sample_caption_nchittest_stops_when_window_does_not_answer(
             return None
         return 20
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot._send_wm_nchittest",
         _send,
     )

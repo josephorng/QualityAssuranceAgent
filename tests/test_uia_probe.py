@@ -2496,13 +2496,15 @@ def test_flyout_hwnd_at_point_uses_resolve_click_window(monkeypatch) -> None:
         )
 
     monkeypatch.setattr(os, "name", "nt")
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_click_window", fake_resolve
     )
     assert flyout_hwnd_at_point(923, 536) == 59642694
     assert calls == [(923, 536)]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.resolve_click_window",
         lambda *_a, **_k: ClickWindowInfo(
             hwnd=1,

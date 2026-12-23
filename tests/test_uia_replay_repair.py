@@ -781,7 +781,8 @@ def test_uia_walk_uses_live_hwnd_when_recorded_hwnd_is_stale(monkeypatch) -> Non
             "texts": [],
         }
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.find_matching_click_window", fake_match
     )
     patch_package_global(
@@ -1669,7 +1670,8 @@ def test_attempt_scrollbar_repair_keeps_track_percent(tmp_path: Path, monkeypatc
         is_maximized=False,
         class_name="App",
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.find_matching_click_window",
         lambda _cw: live,
     )
@@ -1885,7 +1887,8 @@ def test_attempt_icon_repair_hits_button_via_element_from_point(
         is_maximized=False,
         class_name="App",
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.find_matching_click_window",
         lambda _cw: live,
     )
@@ -2000,7 +2003,8 @@ def test_attempt_icon_miss_falls_back_to_input(tmp_path: Path, monkeypatch) -> N
         is_maximized=False,
         class_name="App",
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.find_matching_click_window",
         lambda _cw: live,
     )
@@ -2104,7 +2108,8 @@ def test_attempt_input_repair_keeps_class_and_nearby(tmp_path: Path, monkeypatch
         is_maximized=False,
         class_name="App",
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.window_snapshot.find_matching_click_window",
         lambda _cw: live,
     )

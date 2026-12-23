@@ -1805,6 +1805,9 @@ def window_verify_from_debug(
         )
         if ready:
             predicate["ready"] = ready
+    predicate = limit_state_to_step_windows(
+        predicate, _step_window_identities_from_debug(debug)
+    )
     if omit_structural_foreground:
         predicate = omit_foreground_when_structural(predicate)
     return omit_focused_value_unrelated_to_typed_text(predicate, typed_text)
@@ -1913,6 +1916,66 @@ def limit_disappeared_absent_from_next_before(
         trimmed["disappeared"] = kept
     else:
         trimmed.pop("disappeared", None)
+    return trimmed
+
+
+def _step_window_identities_from_debug(
+    debug: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Foreground / point-window identities sampled around one step."""
+    if not isinstance(debug, dict):
+        return []
+    found: list[dict[str, Any]] = []
+    for key in ("signals_before", "signals_after"):
+        signals = debug.get(key)
+        if not isinstance(signals, dict):
+            continue
+        for field in ("foreground", "point_window"):
+            identity = signals.get(field)
+            if isinstance(identity, dict) and identity:
+                found.append(identity)
+    return found
+
+
+def limit_state_to_step_windows(
+    predicate: dict[str, Any],
+    identities: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Drop minimized/maximized flips of windows unrelated to this step.
+
+    ``build_window_verify_predicate`` records every flag flip in the
+    before/after snapshots, including background apps restored or minimized
+    by unrelated churn (notifications, taskbar interactions) while the step
+    acted on another window. Such flips are not the step's outcome: at replay
+    they demand an absolute end state (and an exact volatile title) from a
+    window the step never touched. Keep a ``state`` entry only when its
+    class/process matches a step window identity (foreground or point window
+    at record time; recorded foreground or click window at replay load).
+    No identities means no judgement: keep every entry.
+    """
+    state = predicate.get("state")
+    if not isinstance(state, list) or not state or not identities:
+        return predicate
+    from src.recorder.verify_signals import identity_matches_recorded
+
+    kept: list[Any] = []
+    dropped = False
+    for item in state:
+        if not isinstance(item, dict):
+            continue
+        if any(
+            identity_matches_recorded(item, identity) for identity in identities
+        ):
+            kept.append(item)
+        else:
+            dropped = True
+    if not dropped:
+        return predicate
+    trimmed = dict(predicate)
+    if kept:
+        trimmed["state"] = kept
+    else:
+        trimmed.pop("state", None)
     return trimmed
 
 

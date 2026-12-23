@@ -3524,6 +3524,48 @@ def test_parents_chains_agree_tolerates_generic_list_row_after_agreed_parent() -
     )
 
 
+def test_parents_chains_agree_tolerates_top_level_window_app_suffix_match() -> None:
+    from src.recorder.uia_probe import parents_chains_agree
+
+    recorded_notepad = [
+        {"automation_id": "MenuBar"},
+        {"control_type": "pane"},
+        {"control_type": "pane"},
+        {"name": "*123456789下午 0150 20261223 - 記事本"},
+        {"control_type": "pane", "name": "桌面 1"},
+    ]
+    live_notepad = [
+        {"automation_id": "MenuBar"},
+        {"control_type": "pane"},
+        {"control_type": "pane"},
+        {"name": "*123456789下午 0154 20261223 - 記事本"},
+        {"control_type": "pane", "name": "桌面 1"},
+    ]
+    assert parents_chains_agree(recorded_notepad, live_notepad)
+
+    # Different app suffix must still reject.
+    live_other_app = [
+        {"automation_id": "MenuBar"},
+        {"control_type": "pane"},
+        {"control_type": "pane"},
+        {"name": "*123456789下午 0154 20261223 - Word"},
+        {"control_type": "pane", "name": "桌面 1"},
+    ]
+    assert not parents_chains_agree(recorded_notepad, live_other_app)
+
+    # Non-window node sharing a " - " suffix must still reject.
+    assert not parents_chains_agree(
+        [
+            {"control_type": "list_item", "name": "Item A - 記事本"},
+            {"control_type": "pane", "name": "桌面 1"},
+        ],
+        [
+            {"control_type": "list_item", "name": "Item B - 記事本"},
+            {"control_type": "pane", "name": "桌面 1"},
+        ],
+    )
+
+
 def test_parents_chain_and_leaf_meta_at_point_promote_weak_efp_host(
     monkeypatch,
 ) -> None:

@@ -2556,6 +2556,64 @@ _UIA_GENERIC_LIST_ROW_NAME_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Separator between document/tab title and application name in top-level
+# Windows window titles (e.g. ``*123456789下午 0150 20261223 - 記事本``).
+_UIA_WINDOW_TITLE_APP_SEP_RE = re.compile(r"\s+[-–—]\s+")
+
+
+def _window_title_app_suffix(name: str) -> str:
+    """Return the trailing app name from ``'<doc> - <App>'`` window titles."""
+    parts = _UIA_WINDOW_TITLE_APP_SEP_RE.split(name.strip())
+    if len(parts) < 2:
+        return ""
+    return parts[-1].strip()
+
+
+def _is_top_level_window_app_suffix_match(
+    rec: dict[str, Any],
+    liv: dict[str, Any],
+    *,
+    rec_chain: list[dict[str, Any]],
+    rec_i: int,
+    liv_chain: list[dict[str, Any]],
+    live_i: int,
+) -> bool:
+    """True when both nodes are top-level windows sharing the same app suffix.
+
+    Handles dynamic document titles (e.g. Notepad F5 timestamps
+    ``*123456789下午 0150 20261223 - 記事本`` vs
+    ``*123456789下午 0154 20261223 - 記事本``) without relaxing non-window
+    ancestors or cross-app mismatches.
+    """
+    rec_type = str(rec.get("control_type") or "").strip().lower()
+    live_type = str(liv.get("control_type") or "").strip().lower()
+    if rec_type not in ("", "window") or live_type not in ("", "window"):
+        return False
+    if rec_type and live_type and rec_type != live_type:
+        return False
+    rec_next_desktop = (
+        rec_i + 1 < len(rec_chain)
+        and is_uia_desktop_root_parent(rec_chain[rec_i + 1])
+    )
+    live_next_desktop = (
+        live_i + 1 < len(liv_chain)
+        and is_uia_desktop_root_parent(liv_chain[live_i + 1])
+    )
+    if not (
+        rec_next_desktop
+        or live_next_desktop
+        or rec_type == "window"
+        or live_type == "window"
+    ):
+        return False
+    rec_name = canonicalize_uia_shell_status_label(str(rec.get("name") or ""))
+    live_name = canonicalize_uia_shell_status_label(str(liv.get("name") or ""))
+    if not rec_name or not live_name:
+        return False
+    rec_app = _window_title_app_suffix(rec_name)
+    live_app = _window_title_app_suffix(live_name)
+    return bool(rec_app and live_app and rec_app.casefold() == live_app.casefold())
+
 
 def _is_generic_list_row_mismatch(
     rec: dict[str, Any], liv: dict[str, Any]
@@ -2701,6 +2759,18 @@ def parents_chains_agree(recorded: Any, live: Any) -> bool:
             return True
         liv = liv_chain[live_i]
         if not parent_signatures_agree(rec, liv):
+            if _is_top_level_window_app_suffix_match(
+                rec,
+                liv,
+                rec_chain=rec_chain,
+                rec_i=rec_i,
+                liv_chain=liv_chain,
+                live_i=live_i,
+            ):
+                if not tolerated_mismatch:
+                    agreed_usable_before_mismatch = True
+                live_i += 1
+                continue
             if tolerated_mismatch:
                 return False
             if (

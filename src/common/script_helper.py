@@ -15,7 +15,9 @@ from src.recorder.models import RecordedEvent
 from src.recorder.verify_signals import omit_focused_value_unrelated_to_typed_text
 from src.recorder.window_snapshot import (
     analysis_uses_chrome_window_tool,
+    click_window_identity_from_tool_calls,
     filter_disabled_window_verify,
+    limit_state_to_step_windows,
     omit_click_window_for_chrome_tools,
     omit_foreground_when_structural,
 )
@@ -441,6 +443,15 @@ def _window_verify_from_analysis(analysis: dict[str, Any]) -> dict[str, Any]:
     if "caret" in active:
         active = dict(active)
         active.pop("caret", None)
+    step_identities: list[dict[str, Any]] = []
+    for _candidate in (
+        active.get("foreground"),
+        active.get("click_window"),
+        click_window_identity_from_tool_calls(analysis.get("tool_calls")),
+    ):
+        if isinstance(_candidate, dict) and _candidate:
+            step_identities.append(_candidate)
+    active = limit_state_to_step_windows(active, step_identities)
     active = omit_foreground_when_structural(active)
     if analysis_uses_chrome_window_tool(analysis):
         active = omit_click_window_for_chrome_tools(active)

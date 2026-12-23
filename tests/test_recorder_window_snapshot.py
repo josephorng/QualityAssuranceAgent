@@ -3738,6 +3738,115 @@ def test_window_verify_omits_foreground_when_state_present() -> None:
     assert "foreground" not in predicate
 
 
+def test_window_verify_drops_state_flip_of_unrelated_background_window() -> None:
+    notepad = _win(
+        1, "記事本", class_name="Notepad", process_name="Notepad.exe"
+    )
+    flyout = _win(
+        2,
+        "快顯主機",
+        class_name="Microsoft.UI.Content.PopupWindowSiteBridge",
+        process_name="Notepad.exe",
+    )
+    telegram_before = _win(
+        3,
+        "大團隊 – (623)",
+        class_name="Qt6121QWindowIcon",
+        process_name="Telegram.exe",
+        is_minimized=True,
+        left=-32000,
+        top=-32000,
+        width=160,
+        height=28,
+    )
+    telegram_after = _win(
+        3,
+        "大團隊 – (623)",
+        class_name="Qt6121QWindowIcon",
+        process_name="Telegram.exe",
+        is_minimized=False,
+        left=100,
+        top=100,
+        width=1200,
+        height=800,
+    )
+    foreground = {
+        "class_name": "Notepad",
+        "title": "記事本",
+        "process_name": "Notepad.exe",
+    }
+    predicate = window_verify_from_debug(
+        {
+            "windows_before": [
+                notepad.to_dict(),
+                flyout.to_dict(),
+                telegram_before.to_dict(),
+            ],
+            "windows_after": [notepad.to_dict(), telegram_after.to_dict()],
+            "signals_before": {"foreground": foreground},
+            "signals_after": {"foreground": foreground},
+            "signal_kind": "click",
+        }
+    )
+    assert not predicate.get("state")
+    assert predicate.get("disappeared")
+
+
+def test_replay_load_drops_state_unrelated_to_click_window() -> None:
+    from src.common.script_helper import _window_verify_from_analysis
+
+    analysis = {
+        "window_verify": {
+            "disappeared": [
+                {
+                    "class_name": "Microsoft.UI.Content.PopupWindowSiteBridge",
+                    "title": "快顯主機",
+                    "process_name": "Notepad.exe",
+                }
+            ],
+            "state": [
+                {
+                    "class_name": "Qt6121QWindowIcon",
+                    "title": "大團隊 – (623)",
+                    "process_name": "Telegram.exe",
+                    "change": "restored",
+                }
+            ],
+        },
+        "tool_calls": [
+            {
+                "name": "move_mouse",
+                "arguments": {
+                    "click_window": {
+                        "title": "快顯主機",
+                        "process_name": "Notepad.exe",
+                        "class_name": "Microsoft.UI.Content.PopupWindowSiteBridge",
+                    }
+                },
+            }
+        ],
+    }
+    active = _window_verify_from_analysis(analysis)
+    assert "state" not in active
+    assert active.get("disappeared")
+
+
+def test_replay_load_keeps_state_matching_click_window() -> None:
+    from src.common.script_helper import _window_verify_from_analysis
+
+    win = {
+        "class_name": "Notepad",
+        "title": "記事本",
+        "process_name": "Notepad.exe",
+    }
+    analysis = {
+        "window_verify": {"state": [{**win, "change": "maximized"}]},
+        "tool_calls": [{"name": "click", "arguments": {"click_window": win}}],
+    }
+    active = _window_verify_from_analysis(analysis)
+    assert active.get("state") == [{**win, "change": "maximized"}]
+
+
 def test_window_verify_ignores_legacy_foreground_when_disappeared_present() -> None:
     """Old analyses that stored both still pass when only disappeared holds."""
     explorer = _win(1, "常用 - 檔案總管", class_name="CabinetWClass", process_name="explorer.exe")

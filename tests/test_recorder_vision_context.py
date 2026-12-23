@@ -57,6 +57,8 @@ from src.recorder.vision_context import (
     select_click_primary_candidate,
     list_nearby_landmark_options,
 )
+from package_patch import patch_package_global
+from package_patch import patch_package
 
 
 def _split_color_segment_result():
@@ -122,10 +124,10 @@ def test_build_vision_context_at_point_uses_run_dir_screenshot_fallback(tmp_path
     fake_detections = [
         _detection_from_bbox((0, 0, 20, 20), YOLO_CLASS_TEXT, text="搜尋"),
     ]
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((100, 100, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         return_value=fake_detections,
     ):
@@ -164,10 +166,10 @@ def test_build_vision_passes_click_window_as_ocr_roi(tmp_path: Path) -> None:
         seen["live_input_hwnd"] = kwargs.get("live_input_hwnd")
         return [_detection_from_bbox((25, 35, 20, 20), YOLO_CLASS_TEXT, text="A")]
 
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((400, 600, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_detect,
     ), patch(
@@ -222,10 +224,10 @@ def test_build_vision_passes_live_hwnd_when_click_window_matches(tmp_path: Path)
         seen.update(kwargs)
         return [_detection_from_bbox((25, 35, 20, 20), YOLO_CLASS_TEXT, text="A")]
 
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((400, 600, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_detect,
     ), patch(
@@ -272,10 +274,10 @@ def test_build_vision_live_hwnd_none_when_match_fails(tmp_path: Path) -> None:
         )
         return []
 
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((400, 600, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_detect,
     ), patch(
@@ -321,10 +323,10 @@ def test_build_vision_persists_debug_layers(tmp_path: Path) -> None:
             }
         return [_detection_from_bbox((1, 2, 3, 4), YOLO_CLASS_TEXT, text="x")]
 
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((100, 100, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_detect,
     ):
@@ -363,10 +365,10 @@ def test_build_vision_passes_ocr_roi_when_click_window_maximized(tmp_path: Path)
         seen["ocr_roi"] = kwargs.get("ocr_roi")
         return []
 
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((400, 600, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_detect,
     ), patch(
@@ -420,10 +422,10 @@ def test_build_vision_converts_live_secondary_monitor_window(tmp_path: Path) -> 
         seen["ocr_roi"] = kwargs.get("ocr_roi")
         return [_detection_from_bbox((691, 19, 16, 16), YOLO_CLASS_ELEMENT, text="+")]
 
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((1080, 1920, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_detect,
     ), patch(
@@ -1005,13 +1007,13 @@ def test_build_vision_context_at_point_passes_yolo_detections_to_segment(tmp_pat
         _detection_from_bbox((50, 10, 20, 20), YOLO_CLASS_TEXT, text="left"),
     ]
     segment_result = _split_color_segment_result()
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((100, 200, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         return_value=fake_detections,
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context.segment_image_by_color",
         return_value=segment_result,
     ) as mock_segment:
@@ -1213,13 +1215,13 @@ def test_build_vision_context_uses_parent_bbox_rank_and_skips_segmentation(
         _detection_from_bbox((150, 10, 20, 20), YOLO_CLASS_TEXT, text="outside"),
         _detection_from_bbox((60, 20, 20, 20), YOLO_CLASS_TEXT, text="inside"),
     ]
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((100, 200, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         return_value=fake_detections,
-    ), patch(
+    ), patch_package(
         # The YOLO/OCR fallback twin (no EFP) may still segment; the primary
         # ranking must not.
         "src.recorder.vision_context.segment_image_by_color",
@@ -2148,7 +2150,8 @@ def test_detect_recording_mouse_targets_findall_rich_without_efp_uses_yolo(
         yolo_calls.append("yolo")
         return [ocr]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         fake_detect,
     )
@@ -2185,7 +2188,8 @@ def test_detect_recording_mouse_targets_efp_hub_keeps_yolo_nearby(
     def fake_detect(*_a, **_k):
         return [ocr]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         fake_detect,
     )
@@ -2229,7 +2233,8 @@ def test_detect_recording_mouse_targets_dash_placeholder_list_item_opens_uia(
     def fake_detect(*_a, **_k):
         return [ocr]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         fake_detect,
     )
@@ -2269,7 +2274,8 @@ def test_detect_recording_mouse_targets_off_track_scrollbar_release_stays_uia(
     def fake_detect(*_a, **_k):
         return [ocr]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         fake_detect,
     )
@@ -2338,7 +2344,8 @@ def test_detect_recording_mouse_targets_finishes_ocr_when_uia_thin(
         assert kwargs.get("uia_prefetched") == thin_prefetched
         return [ocr]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         fake_detect,
     )
@@ -2376,7 +2383,8 @@ def test_detect_recording_empty_click_findall_hubs_without_efp_uses_yolo(
         assert kwargs.get("uia_prefetched") == empty_click_prefetched
         return [neighbor]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         fake_detect,
     )
@@ -2405,7 +2413,8 @@ def test_detect_recording_empty_click_no_uia_hubs_uses_yolo(
         assert kwargs.get("uia_prefetched") == empty_click_prefetched
         return [neighbor]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         fake_detect,
     )
@@ -2444,7 +2453,8 @@ def test_detect_recording_yolo_fallback_merges_uia_scrollbar(
             ),
         ]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         fake_detect,
     )
@@ -2479,7 +2489,7 @@ async def test_build_vision_context_formats_yolo_candidates(tmp_path) -> None:
         _detection_from_bbox((30, 0, 80, 20), YOLO_CLASS_TEXT, text="AWS"),
     ]
 
-    with patch("src.recorder.vision_context.imread_bgr", return_value=np.zeros((100, 100, 3), dtype=np.uint8)), patch(
+    with patch_package("src.recorder.vision_context.imread_bgr", return_value=np.zeros((100, 100, 3), dtype=np.uint8)), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         return_value=fake_detections,
     ):
@@ -2535,10 +2545,10 @@ async def test_build_vision_context_drag_includes_start_and_destination(tmp_path
     ]
     fake_imread, fake_build = _parallel_safe_drag_fakes(start_detections, end_detections)
 
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         side_effect=fake_imread,
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_build,
     ):
@@ -2587,10 +2597,10 @@ async def test_drag_vision_uses_separate_click_windows(tmp_path) -> None:
         text = "end" if int(bgr[0, 0, 0]) == 1 else "start"
         return [_detection_from_bbox((8, 8, 10, 10), YOLO_CLASS_TEXT, text=text)]
 
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         side_effect=fake_imread,
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_build,
     ), patch(
@@ -2658,10 +2668,10 @@ async def test_drag_end_live_window_uses_end_monitor_offset(tmp_path) -> None:
             hwnd = info.get("hwnd")
         return live if int(hwnd or 0) == 7 else None
 
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         side_effect=fake_imread,
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_build,
     ), patch(
@@ -2701,10 +2711,10 @@ async def test_drag_destination_keeps_nearest_candidates_without_exclusion(tmp_p
     ]
     fake_imread, fake_build = _parallel_safe_drag_fakes(start_detections, end_detections)
 
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         side_effect=fake_imread,
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_build,
     ):
@@ -2756,10 +2766,10 @@ async def test_drag_destination_lists_nearest_candidates_at_drop(tmp_path) -> No
     ]
     fake_imread, fake_build = _parallel_safe_drag_fakes(start_detections, end_detections)
 
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         side_effect=fake_imread,
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_build,
     ):
@@ -2797,10 +2807,10 @@ async def test_drag_destination_uses_nearest_when_drop_not_inside_text(tmp_path)
     ]
     fake_imread, fake_build = _parallel_safe_drag_fakes(start_detections, end_detections)
 
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         side_effect=fake_imread,
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_build,
     ):
@@ -2839,7 +2849,7 @@ def test_build_vision_context_at_point_uses_explicit_coords(tmp_path) -> None:
         _detection_from_bbox((8, 8, 10, 10), YOLO_CLASS_TEXT, text="你好"),
     ]
 
-    with patch("src.recorder.vision_context.imread_bgr", return_value=np.zeros((100, 100, 3), dtype=np.uint8)), patch(
+    with patch_package("src.recorder.vision_context.imread_bgr", return_value=np.zeros((100, 100, 3), dtype=np.uint8)), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         return_value=fake_detections,
     ):
@@ -3241,10 +3251,10 @@ async def test_drag_destination_uses_hit_target_when_drop_inside_text(tmp_path) 
     ]
     fake_imread, fake_build = _parallel_safe_drag_fakes(start_detections, end_detections)
 
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         side_effect=fake_imread,
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_build,
     ):
@@ -3287,10 +3297,10 @@ async def test_build_vision_context_drag_includes_destination_offset_hints(tmp_p
     ]
     fake_imread, fake_build = _parallel_safe_drag_fakes(start_detections, end_detections)
 
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         side_effect=fake_imread,
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_build,
     ):
@@ -3936,10 +3946,10 @@ def test_stored_unlabeled_tree_item_same_bbox_textbox_takes_uia_path(
     ocr = _detection_from_bbox(
         (10, 10, 40, 14), YOLO_CLASS_TEXT, text="附近OCR", source="ocr"
     )
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((800, 1700, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         return_value=[ocr],
     ), patch(
@@ -4039,10 +4049,10 @@ def test_build_vision_records_in_hub_twin_for_uia_primary(tmp_path: Path) -> Non
     label = _detection_from_bbox(
         (845, 621, 58, 16), YOLO_CLASS_TEXT, text="檔案總管", source="ocr"
     )
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((800, 1000, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         return_value=[far_line, label],
     ), patch(
@@ -4096,10 +4106,10 @@ def test_build_vision_marks_checked_without_in_hub_twin(tmp_path: Path) -> None:
     far_line = _detection_from_bbox(
         (526, 604, 60, 16), YOLO_CLASS_TEXT, text="LINE", source="ocr"
     )
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((800, 1000, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         return_value=[far_line],
     ), patch(

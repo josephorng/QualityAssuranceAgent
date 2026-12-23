@@ -121,7 +121,8 @@ def test_detect_uses_prefetched_snapshot_and_keeps_ocr_twin(
         yolo_calls.append("yolo")
         return [ocr]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         _fake_yolo,
     )
@@ -247,10 +248,10 @@ def test_analysis_prefers_click_snapshot_over_live_hwnd(tmp_path: Path) -> None:
         height=300,
         is_maximized=True,
     )
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((300, 400, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_detect,
     ), patch(

@@ -20,6 +20,7 @@ from src.recorder.text_resolve import (
 )
 from src.common.io_utils import imread_bgr
 from src.recorder.vision_context import extract_nearest_text
+from package_patch import patch_package
 
 
 def test_strip_ocr_caret_removes_trailing_pipe() -> None:
@@ -239,7 +240,7 @@ def test_extract_nearest_text_ocrs_input_bbox_when_no_text() -> None:
     detections = [
         _detection_from_bbox((5, 5, 40, 20), YOLO_CLASS_INPUT),
     ]
-    with patch(
+    with patch_package(
         "src.recorder.vision_context._ocr_boxes_on_bgr",
         return_value=[["你", "好"]],
     ):
@@ -253,7 +254,7 @@ def test_extract_nearest_text_prefers_input_ocr_over_nearby_page_text() -> None:
         _detection_from_bbox((5, 40, 80, 20), YOLO_CLASS_INPUT),
         _detection_from_bbox((10, 45, 60, 10), YOLO_CLASS_TEXT, text="Visible input"),
     ]
-    with patch(
+    with patch_package(
         "src.recorder.vision_context._ocr_boxes_on_bgr",
     ) as ocr_mock:
         assert extract_nearest_text(bgr, detections, 10, 10) == "Visible input"

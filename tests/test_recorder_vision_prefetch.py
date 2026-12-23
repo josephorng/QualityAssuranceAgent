@@ -21,6 +21,7 @@ from src.recorder.vision_context import (
     vision_source_fingerprint,
 )
 from src.recorder.vision_prefetch import VisionPrefetchWorker
+from package_patch import patch_package
 
 
 def _parallel_safe_drag_fakes(start_detections, end_detections):
@@ -94,10 +95,10 @@ async def test_try_rebuild_vision_from_cache_survives_late_focus_rect(
     fake_detections = [
         _detection_from_bbox((8, 8, 10, 10), YOLO_CLASS_TEXT, text="儲存"),
     ]
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((100, 100, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         return_value=fake_detections,
     ) as detect:
@@ -105,7 +106,7 @@ async def test_try_rebuild_vision_from_cache_survives_late_focus_rect(
         assert detect.call_count == 1
 
     patched = replace(event, focus_rect=(209, 78, 316, 102))
-    with patch(
+    with patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=AssertionError("should not call Triton"),
     ):
@@ -123,10 +124,10 @@ async def test_try_rebuild_vision_from_cache_round_trip_skips_triton(tmp_path: P
     fake_detections = [
         _detection_from_bbox((8, 8, 10, 10), YOLO_CLASS_TEXT, text="儲存"),
     ]
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((100, 100, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         return_value=fake_detections,
     ) as detect:
@@ -136,7 +137,7 @@ async def test_try_rebuild_vision_from_cache_round_trip_skips_triton(tmp_path: P
     payload = json.loads((tmp_path / "yolo_ocr" / "event_001.json").read_text(encoding="utf-8"))
     assert payload["source_fingerprint"] == vision_source_fingerprint(event)
 
-    with patch(
+    with patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=AssertionError("should not call Triton"),
     ):
@@ -155,10 +156,10 @@ async def test_try_rebuild_vision_from_cache_round_trip_skips_triton(tmp_path: P
 async def test_cache_rebuild_keeps_stored_vision_prefix(tmp_path: Path) -> None:
     (tmp_path / "yolo_ocr").mkdir()
     event = _click_event(tmp_path)
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((100, 100, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         return_value=[
             _detection_from_bbox((8, 8, 10, 10), YOLO_CLASS_TEXT, text="儲存"),
@@ -186,10 +187,10 @@ async def test_cache_rebuild_keeps_stored_vision_prefix(tmp_path: Path) -> None:
 async def test_try_rebuild_vision_from_cache_misses_stale_fingerprint(tmp_path: Path) -> None:
     (tmp_path / "yolo_ocr").mkdir()
     event = _click_event(tmp_path)
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((100, 100, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         return_value=[
             _detection_from_bbox((8, 8, 10, 10), YOLO_CLASS_TEXT, text="儲存"),
@@ -226,16 +227,16 @@ async def test_try_rebuild_drag_vision_from_cache(tmp_path: Path) -> None:
         _detection_from_bbox((200, 8, 40, 10), YOLO_CLASS_TEXT, text="100%"),
     ]
     fake_imread, fake_build = _parallel_safe_drag_fakes(start_detections, end_detections)
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         side_effect=fake_imread,
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=fake_build,
     ):
         original = await build_vision_context(event, run_dir=tmp_path, persist_debug=True)
 
-    with patch(
+    with patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=AssertionError("should not call Triton"),
     ):
@@ -269,10 +270,10 @@ async def test_try_rebuild_drag_vision_from_cache(tmp_path: Path) -> None:
 async def test_prepare_event_vision_uses_cache_hit(tmp_path: Path) -> None:
     (tmp_path / "yolo_ocr").mkdir()
     event = _click_event(tmp_path)
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((100, 100, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         return_value=[
             _detection_from_bbox((8, 8, 10, 10), YOLO_CLASS_TEXT, text="開啟"),
@@ -281,7 +282,7 @@ async def test_prepare_event_vision_uses_cache_hit(tmp_path: Path) -> None:
         await build_vision_context(event, run_dir=tmp_path, persist_debug=True)
 
     logs: list[str] = []
-    with patch(
+    with patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=AssertionError("should not call Triton"),
     ), patch(
@@ -302,10 +303,10 @@ async def test_prepare_event_vision_uses_cache_hit(tmp_path: Path) -> None:
 async def test_prepare_event_vision_recomputes_on_stale_cache(tmp_path: Path) -> None:
     (tmp_path / "yolo_ocr").mkdir()
     event = _click_event(tmp_path)
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((100, 100, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         return_value=[
             _detection_from_bbox((8, 8, 10, 10), YOLO_CLASS_TEXT, text="開啟"),
@@ -322,10 +323,10 @@ async def test_prepare_event_vision_recomputes_on_stale_cache(tmp_path: Path) ->
             _detection_from_bbox((8, 8, 10, 10), YOLO_CLASS_TEXT, text="開啟"),
         ]
 
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((100, 100, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         side_effect=_detect,
     ):
@@ -343,10 +344,10 @@ def test_vision_prefetch_worker_writes_yolo_ocr(tmp_path: Path) -> None:
     (tmp_path / "yolo_ocr").mkdir()
     event = _click_event(tmp_path)
     worker = VisionPrefetchWorker()
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((100, 100, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         return_value=[
             _detection_from_bbox((8, 8, 10, 10), YOLO_CLASS_TEXT, text="預取"),
@@ -372,10 +373,10 @@ def test_vision_prefetch_drain_reports_progress(tmp_path: Path) -> None:
     def on_progress(current: int, total: int) -> None:
         progress.append((current, total))
 
-    with patch(
+    with patch_package(
         "src.recorder.vision_context.imread_bgr",
         return_value=np.zeros((100, 100, 3), dtype=np.uint8),
-    ), patch(
+    ), patch_package(
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         return_value=[
             _detection_from_bbox((8, 8, 10, 10), YOLO_CLASS_TEXT, text="預取"),

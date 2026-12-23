@@ -8,6 +8,7 @@ from src.recorder.vision_context import (
     _efp_peer_detection_from_payload,
     select_click_primary_candidate,
 )
+from package_patch import patch_package_global
 
 
 def test_recorded_event_focused_element_roundtrip() -> None:
@@ -903,7 +904,8 @@ def test_position_thumb_with_covering_yolo_keeps_uia_path(monkeypatch) -> None:
     def fake_detect(*_a, **_k):
         return [yolo_track]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         fake_detect,
     )
@@ -959,7 +961,8 @@ def test_efp_data_item_before_gate_opens_uia_path_over_covering_scrollbar(
     def fake_detect(*_a, **_k):
         return []
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         fake_detect,
     )
@@ -1088,7 +1091,8 @@ def test_efp_event009_shape_efp_hub_ignores_findall_save(
     def fake_detect(*_a, **_k):
         return [yolo_save]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         fake_detect,
     )
@@ -1149,7 +1153,8 @@ def test_efp_data_item_beats_generic_list_row_hub(monkeypatch) -> None:
     def fake_detect(*_a, **_k):
         return []
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.vision_context._detect_mouse_targets_from_bgr",
         fake_detect,
     )

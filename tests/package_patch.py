@@ -48,10 +48,8 @@ def patch_package_global(
 def patch_package(target: str, *args: Any, **kwargs: Any) -> Iterator[Any]:
     """Like ``mock.patch("pkg.name", ...)``, installing the same mock in every submodule."""
     module_path, name = target.rsplit(".", 1)
-    package = importlib.import_module(module_path)
-    holders = _holders(package, name)
-    with mock.patch(target, *args, **kwargs) as patched, ExitStack() as stack:
-        for module in holders:
-            if module is not package:
-                stack.enter_context(mock.patch.object(module, name, patched))
+    first, *rest = _holders(importlib.import_module(module_path), name)
+    with mock.patch.object(first, name, *args, **kwargs) as patched, ExitStack() as stack:
+        for module in rest:
+            stack.enter_context(mock.patch.object(module, name, patched))
         yield patched

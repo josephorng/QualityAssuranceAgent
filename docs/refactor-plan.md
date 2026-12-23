@@ -21,10 +21,12 @@ submodules, **without changing behavior** and without breaking existing imports.
    Point patches at the submodule where the helper is *looked up*.
 5. **Green before and after.** Run the module's tests before the split
    (baseline) and after. Run the full suite before merging.
-6. **Verify the build.** `nuitka.bat` follows imports (no per-module
-   `--include-module` flags), so new packages should be picked up automatically.
-   Still, build once after the first split and once at the end, and smoke-test
-   the executable.
+6. **Verify the build with `nuitka-dev.bat`, not `nuitka.bat`.** The release
+   script bumps `VERSION` and writes the version log, so keep it for real
+   releases. Nuitka follows imports (no per-module `--include-module` flags),
+   so new packages should be picked up automatically. Still, build once after
+   the first split and once at the end, and smoke-test
+   `dist\main.dist\ComputerAgent.exe`.
 
 ## Inventory and order
 
@@ -70,9 +72,18 @@ surprises cheaply, then move to the high-risk ones.
 ## To-do list
 
 ### Phase 0: Preparation
-- [ ] Make sure the working tree is clean and create branch `refactor/split-large-modules`
-- [ ] Run the full test suite and save the baseline result (note pre-existing failures)
-- [ ] Build once with `nuitka.bat` and confirm the baseline executable runs
+- [x] Make sure the working tree is clean and create branch `refactor/split-large-modules`
+- [x] Run the full test suite and save the baseline result (note pre-existing failures)
+- [x] Build once with `nuitka-dev.bat` and confirm the baseline executable runs
+
+**Baseline (2026-12-23, commit `c7aa9b4`):**
+- Tests: 2,495 passed, 3 skipped, 1 failed in about 2 min 46 s. The failure,
+  `tests/test_recorder_capture.py::test_ime_zh_to_en_keeps_shift_typed_letters`,
+  is a known flaky test (it passed 2 of 3 runs in isolation), so ignore it when
+  comparing results unless it fails consistently.
+- Build: `nuitka-dev.bat` succeeded in 11 min 57 s (cold compile). The app
+  launched and was still running after 15 s, and the fault log held only the
+  normal `session_start` marker.
 
 ### Phase 1: Low-risk splits
 - [ ] 1. `src/recorder/stop_overlay.py` (first split: also validates the Nuitka build)

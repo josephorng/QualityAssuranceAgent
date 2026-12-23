@@ -18,6 +18,7 @@ from src.recorder.verify_signals import (
     _range_value_absolute_from_percent,
     recorded_scroll_axis_targets,
 )
+from package_patch import patch_package_global
 
 
 def _brain() -> BrainModule:
@@ -361,7 +362,8 @@ def test_set_scroll_percents_absolute_clicks_thumb(
         "uia_call",
         lambda fn, **kwargs: (True, (1732, 510), (1722, 494, 20, 356)),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         verify_signals,
         "_click_scroll_thumb_refresh",
         lambda xy: clicks.append((int(xy[0]), int(xy[1]))) or True,
@@ -392,7 +394,8 @@ def test_set_scroll_percents_percent_path_does_not_click(
         "uia_call",
         lambda fn, **kwargs: (True, (1732, 510), (1722, 494, 20, 356)),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         verify_signals,
         "_click_scroll_thumb_refresh",
         lambda xy: clicks.append((int(xy[0]), int(xy[1]))) or True,
@@ -423,7 +426,8 @@ def test_set_scroll_percents_failed_set_does_not_click(
         "uia_call",
         lambda fn, **kwargs: (False, None, None),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         verify_signals,
         "_click_scroll_thumb_refresh",
         lambda xy: clicks.append((int(xy[0]), int(xy[1]))) or True,
@@ -454,12 +458,14 @@ def test_set_scroll_percents_skips_click_when_thumb_unresolved(
         "uia_call",
         lambda fn, **kwargs: (True, None, None),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         verify_signals,
         "_resolve_absolute_set_thumb_click",
         lambda thumb_xy, track_xywh: None,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         verify_signals,
         "_click_scroll_thumb_refresh",
         lambda xy: clicks.append((int(xy[0]), int(xy[1]))) or True,
@@ -490,7 +496,8 @@ def test_drag_scrollbar_absolute_reports_thumb_refresh(
     )
     monkeypatch.setattr(hand_tools.pyautogui, "mouseDown", lambda **k: None)
     monkeypatch.setattr(hand_tools.pyautogui, "mouseUp", lambda **k: None)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals.read_scroll_percents",
         lambda cursor_xy=None: {"vertical": 13.0},
     )
@@ -499,11 +506,13 @@ def test_drag_scrollbar_absolute_reports_thumb_refresh(
         verify_signals.remember_scroll_thumb_refresh_xy((1732, 510))
         return True
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals.set_scroll_percents",
         _fake_set,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals.remember_scroll_pin",
         lambda _xy: None,
     )

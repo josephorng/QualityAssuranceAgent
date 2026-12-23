@@ -104,7 +104,7 @@ def _default_capture_window_patches():
         "src.recorder.capture.capture_step_signals",
         return_value={},
     ), patch(
-        "src.recorder.verify_signals.read_uia_for_kind",
+        "src.recorder.verify_signals.capture_signals.read_uia_for_kind",
         return_value={},
     ), patch(
         # Simulated clicks do not hold the real OS button; keep presses sticky
@@ -5998,7 +5998,7 @@ def test_missed_typing_recovers_text_typed_into_document_editor() -> None:
 
 def test_uia_focused_value_reports_control_type() -> None:
     """The focused signal carries the UIA control type the guard needs."""
-    from src.recorder import verify_signals
+    from src.recorder.verify_signals import uia_patterns as verify_signals
     from src.recorder.uia_probe import _UIA_DOCUMENT_CONTROL_TYPE_ID
 
     with patch.object(

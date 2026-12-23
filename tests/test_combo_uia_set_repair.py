@@ -26,6 +26,7 @@ from src.recorder.verify_signals import (
     signal_verify_fields,
     strip_combo_if_combolbox,
 )
+from package_patch import patch_package_global
 
 
 def _brain() -> BrainModule:
@@ -73,15 +74,18 @@ def test_capture_slow_signals_requests_want_combo(monkeypatch) -> None:
         calls.append(dict(kwargs))
         return {"combo_value": "Taipei", "focused": {"name": "", "value": "Taipei"}}
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals.read_uia_fields",
         _fake_read_uia_fields,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals._read_clipboard",
         lambda: None,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals._point_identity",
         lambda _xy: {
             "class_name": "Form",
@@ -105,15 +109,18 @@ def test_capture_slow_signals_requests_want_combo(monkeypatch) -> None:
 
 def test_capture_slow_signals_strips_combo_under_combolbox(monkeypatch) -> None:
     """Open ComboLBox settle must not keep hover combo_value."""
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals.read_uia_fields",
         lambda **_kwargs: {"combo_value": "HoveredRow", "combo_name": "x"},
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals._read_clipboard",
         lambda: None,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals._point_identity",
         lambda _xy: {
             "class_name": "ComboLBox",

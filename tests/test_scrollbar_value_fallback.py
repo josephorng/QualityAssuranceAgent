@@ -1,6 +1,7 @@
 """Scrollbar RangeValue instruction preserve + YOLO twin promotion."""
 
 from __future__ import annotations
+from package_patch import patch_package_global
 
 
 def test_ocr_fallback_keeps_scrollbar_metric_rejects_text_cursor_twin() -> None:
@@ -216,7 +217,7 @@ def test_read_uia_for_click_reads_scroll_like_the_before_sample(monkeypatch) -> 
         calls.append(dict(kwargs))
         return {}
 
-    monkeypatch.setattr("src.recorder.verify_signals.read_uia_fields", _fields)
+    patch_package_global(monkeypatch, "src.recorder.verify_signals.read_uia_fields", _fields)
     assert read_uia_for_kind("click", (1434, 180)) == {}
     assert calls[0]["want_scroll"] is True
     assert calls[0]["want_focused"] is True

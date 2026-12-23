@@ -16,6 +16,7 @@ from src.hand.module import (
     _sample_debug_focus_rect_after,
     _sample_debug_foreground_rect_after,
 )
+from package_patch import patch_package_global
 
 
 def test_sample_debug_focus_rect_after_formats_list(monkeypatch) -> None:
@@ -29,7 +30,8 @@ def test_sample_debug_focus_rect_after_formats_list(monkeypatch) -> None:
 
 
 def test_sample_debug_foreground_rect_after_formats_list(monkeypatch) -> None:
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals.sample_debug_foreground_rect",
         lambda: [1, 2, 300, 200],
     )

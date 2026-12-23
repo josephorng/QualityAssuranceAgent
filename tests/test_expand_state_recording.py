@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from src.recorder import compile_tool_calls, uia_probe, verify_signals
+from package_patch import patch_package_global
 
 
 def _make_fake_pattern_vtable(
@@ -188,9 +189,9 @@ def test_verify_signals_expand_state_not_shadowed_by_selection(
             return exp_vt
         raise AssertionError(f"Unexpected COM ptr {addr:#x}")
 
-    monkeypatch.setattr(verify_signals, "_uia_get_pattern", _fake_get_pattern)
-    monkeypatch.setattr(verify_signals, "_com_vtable", _fake_com_vtable)
-    monkeypatch.setattr(verify_signals, "_com_release", lambda _p: None)
+    patch_package_global(monkeypatch, verify_signals, "_uia_get_pattern", _fake_get_pattern)
+    patch_package_global(monkeypatch, verify_signals, "_com_vtable", _fake_com_vtable)
+    patch_package_global(monkeypatch, verify_signals, "_com_release", lambda _p: None)
 
     assert verify_signals._uia_control_state(fake_elem) == "selected"
     assert verify_signals._uia_expand_state(fake_elem) == expected
@@ -286,7 +287,8 @@ def test_apply_expand_state_set_invokes_expand_or_collapse_only_when_needed(
     vt[verify_signals._UIA_EXPAND_DO_COLLAPSE] = ctypes.cast(cb_col, ctypes.c_void_p).value
     vt[verify_signals._UIA_EXPAND_GET_STATE] = ctypes.cast(cb_get, ctypes.c_void_p).value
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         verify_signals,
         "_uia_get_pattern",
         lambda _e, pid: (
@@ -295,8 +297,8 @@ def test_apply_expand_state_set_invokes_expand_or_collapse_only_when_needed(
             else None
         ),
     )
-    monkeypatch.setattr(verify_signals, "_com_vtable", lambda _p, _c: vt)
-    monkeypatch.setattr(verify_signals, "_com_release", lambda _p: None)
+    patch_package_global(monkeypatch, verify_signals, "_com_vtable", lambda _p, _c: vt)
+    patch_package_global(monkeypatch, verify_signals, "_com_release", lambda _p: None)
 
     # Already collapsed -> no COM action needed
     assert verify_signals._apply_expand_state_set(fake_elem, "collapsed") is True
@@ -395,9 +397,9 @@ def test_verify_signals_legacy_expand_state_fallback(
             return leg_vt
         raise AssertionError(f"Unexpected COM ptr {addr:#x}")
 
-    monkeypatch.setattr(verify_signals, "_uia_get_pattern", _fake_get_pattern)
-    monkeypatch.setattr(verify_signals, "_com_vtable", _fake_com_vtable)
-    monkeypatch.setattr(verify_signals, "_com_release", lambda _p: None)
+    patch_package_global(monkeypatch, verify_signals, "_uia_get_pattern", _fake_get_pattern)
+    patch_package_global(monkeypatch, verify_signals, "_com_vtable", _fake_com_vtable)
+    patch_package_global(monkeypatch, verify_signals, "_com_release", lambda _p: None)
 
     assert verify_signals._uia_expand_state(fake_elem) == expected
 
@@ -446,9 +448,9 @@ def test_apply_expand_state_set_legacy_do_default_action(
             return ctypes.c_void_p(fake_leg_addr)
         return None
 
-    monkeypatch.setattr(verify_signals, "_uia_get_pattern", _fake_get_pattern)
-    monkeypatch.setattr(verify_signals, "_com_vtable", lambda _p, _c: vt)
-    monkeypatch.setattr(verify_signals, "_com_release", lambda _p: None)
+    patch_package_global(monkeypatch, verify_signals, "_uia_get_pattern", _fake_get_pattern)
+    patch_package_global(monkeypatch, verify_signals, "_com_vtable", lambda _p, _c: vt)
+    patch_package_global(monkeypatch, verify_signals, "_com_release", lambda _p: None)
 
     # Already collapsed -> no DoDefaultAction needed
     assert verify_signals._apply_expand_state_set(fake_elem, "collapsed") is True

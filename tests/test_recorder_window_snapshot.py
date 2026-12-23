@@ -39,6 +39,7 @@ from src.recorder.window_snapshot import (
     snapshot_top_level_windows,
     window_at_point as _window_at_point_impl,
 )
+from package_patch import patch_package_global
 
 
 @pytest.fixture(autouse=True)
@@ -187,7 +188,8 @@ def test_attach_process_names_fills_executable_for_every_window(monkeypatch) -> 
         pid=7,
         process_name="explorer.exe",
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals._process_names_by_pid",
         lambda: {42: "chrome.exe"},
     )
@@ -4171,7 +4173,7 @@ def test_replay_click_window_uses_press_time_window_not_the_settled_cursor(
     def _cursor_must_not_run() -> tuple[int, int]:
         raise AssertionError("settled cursor")
 
-    monkeypatch.setattr("src.recorder.verify_signals._cursor_xy", _cursor_must_not_run)
+    patch_package_global(monkeypatch, "src.recorder.verify_signals._cursor_xy", _cursor_must_not_run)
     search = {
         "class_name": "Windows.UI.Core.CoreWindow",
         "title": "搜尋",
@@ -4208,7 +4210,7 @@ def test_window_verify_uia_signals_only_when_the_step_changed_them(monkeypatch) 
     def _boom(**_kwargs: object) -> dict[str, object]:
         raise AssertionError("automation object")
 
-    monkeypatch.setattr("src.recorder.verify_signals.read_uia_fields", _boom)
+    patch_package_global(monkeypatch, "src.recorder.verify_signals.read_uia_fields", _boom)
     assert read_uia_for_kind("key_press", (1, 1)) == {}
 
     calls: list[str] = []
@@ -4611,7 +4613,7 @@ def test_click_records_focused_input_without_value(monkeypatch) -> None:
         calls.append(dict(kwargs))
         return {}
 
-    monkeypatch.setattr("src.recorder.verify_signals.read_uia_fields", _fields)
+    patch_package_global(monkeypatch, "src.recorder.verify_signals.read_uia_fields", _fields)
     assert read_uia_for_kind("click", (4, 8)) == {}
     assert calls and calls[0].get("want_focused") is True
     assert calls[0].get("want_control") is True
@@ -4629,7 +4631,8 @@ def test_click_records_focused_input_without_value(monkeypatch) -> None:
         class_name="XLMAIN",
         process_name="EXCEL.EXE",
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals.window_at_point",
         lambda _x, _y: excel,
     )
@@ -4643,7 +4646,7 @@ def test_click_records_focused_input_without_value(monkeypatch) -> None:
 
     from src.recorder.verify_signals import capture_slow_signals
 
-    monkeypatch.setattr("src.recorder.verify_signals._read_clipboard", lambda: None)
+    patch_package_global(monkeypatch, "src.recorder.verify_signals._read_clipboard", lambda: None)
     slow = capture_slow_signals((4, 8))
     assert slow["point_window_hwnd"] == 100
 
@@ -4789,12 +4792,13 @@ def test_focused_root_hwnd_walks_to_parent_handle(monkeypatch) -> None:
         "src.recorder.uia_probe._element_native_hwnd",
         lambda element: handles.get(element, 0),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals._uia_parent",
         lambda _walker, element: parent if element is child else None,
     )
-    monkeypatch.setattr("src.recorder.verify_signals._com_release", lambda _ptr: None)
-    monkeypatch.setattr("src.recorder.verify_signals._root_hwnd", lambda hwnd: int(hwnd or 0))
+    patch_package_global(monkeypatch, "src.recorder.verify_signals._com_release", lambda _ptr: None)
+    patch_package_global(monkeypatch, "src.recorder.verify_signals._root_hwnd", lambda hwnd: int(hwnd or 0))
 
     assert _uia_focused_root_hwnd(child, object()) == 100
     assert _uia_focused_root_hwnd(child, None) == 0

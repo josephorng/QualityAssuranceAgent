@@ -18,7 +18,11 @@ submodules, **without changing behavior** and without breaking existing imports.
 4. **Fix mock patch targets.** After a split, a function defined in
    `foo/scoring.py` looks up its helpers in `foo.scoring`, not `foo`. A test
    that does `patch("pkg.foo._helper")` then silently stops taking effect.
-   Point patches at the submodule where the helper is *looked up*.
+   Point patches at the submodule where the helper is *looked up*. When many
+   tests patch names used across several submodules, replace
+   `monkeypatch.setattr` with `patch_package_global` from
+   `tests/package_patch.py`: it sets the name on the package and on every
+   submodule that has it, which is exactly what one patch did on the old module.
 5. **Green before and after.** Run the module's tests before the split
    (baseline) and after. Run the full suite before merging.
 6. **Verify the build with `nuitka-dev.bat`, not `nuitka.bat`.** The release
@@ -99,7 +103,11 @@ surprises cheaply, then move to the high-risk ones.
   comparing results unless it fails consistently. A second flaky test,
   `tests/test_recorder_capture.py::test_right_hold_records_hold_event`, showed
   up later: a Windows "access denied" error while renaming a pending screenshot.
-  It also passed 2 of 3 runs in isolation.
+  It also passed 2 of 3 runs in isolation. More `RecordingSession` tests in
+  that file are timing-dependent too (for example
+  `test_text_input_reuses_pre_type_screenshot_from_prior_click` and
+  `test_stop_seals_last_event_windows_after`); on the pre-split code, 1 of 4
+  runs of the file failed.
 - Build: `nuitka-dev.bat` succeeded in 11 min 57 s (cold compile). The app
   launched and was still running after 15 s, and the fault log held only the
   normal `session_start` marker.
@@ -112,7 +120,7 @@ surprises cheaply, then move to the high-risk ones.
 - [x] 5. `app_main_hub.py` (keep a thin entry point; split large classes into mixins or helper modules)
 
 ### Phase 2: Medium-risk splits
-- [ ] 6. `src/recorder/verify_signals.py`
+- [x] 6. `src/recorder/verify_signals.py`
 - [ ] 7. `src/recorder/uia_probe.py`
 - [ ] 8. `src/recorder/vision_context.py`
 
@@ -149,3 +157,4 @@ surprises cheaply, then move to the high-risk ones.
 | 2026-12-23 | `src/common/session_html.py` | Split into 17 submodules (49 to 1,816 lines each). The CSS and JavaScript string constants (about 3,400 lines) went into `styles`, `page_scripts`, and `recording_script`, kept whole; `recording_script` is one 1,810-line JavaScript string. The three page writers share `pages` because they call each other; badge helpers moved to `summary_badges` to break a cycle. All 219 top-level statements moved unchanged. `__init__.py` still re-exports `recording_event_json_paths` (from `script_helper`) for `runs_report_server`. No test changes needed. A real session page (1.3 MB) and recording page (1.2 MB) rendered byte-identical with old and new code. Full suite: 2,496 passed, 3 skipped. |
 | 2026-12-23 | `app_main_hub.py` | Moved into `src/hub/` (16 modules, 51 to 856 lines each). `MainHub` (269 methods) is now `main_hub.py` (`__init__` and `run_main_hub`) plus 13 method-only mixins grouped by feature: `startup`, `script_editor`, `smart_mode`, `layout`, `queue_panel`, `step_picker`, `status`, `run_buttons`, `recording`, `recording_analysis`, `replay_overlay`, `replay_edit`, `worker_runs`. Constants, `hub_ui.json` helpers, and `_WorkerArgs` are in `state`. The lazy recorder loader is in `recorder_stack`; 7 methods now read `recorder_stack.RecordingSession` (and similar) instead of module globals. A method-level AST check found 262 methods identical and the other 7 differing only by that `recorder_stack.` prefix; all 26 other top-level statements moved unchanged. `app_main_hub.py` is a 14-line launcher re-exporting `MainHub`, `run_main_hub`, and the three `_MODE_TAB_*` names. Retargeted 3 `request_step_jump` monkeypatches in `test_rerecord_step.py` to `src.hub.replay_edit`. The real hub launches, finishes deferred startup, and closes with no callback errors. Full suite: 2,496 passed, 3 skipped. `nuitka-dev.bat` compiled all 16 `src.hub` modules in 10 min 3 s, and the exe opened the hub window. Side effect: `run.log` caller tags for hub lines change from `[app_main_hub]` to `[hub/<module>]`; nothing parses these tags. Pre-existing bugs left as-is (also in the original): in `_start_recording_finalize_worker` (`recording.py:373`) and `_analyze_recording_worker` (`recording_analysis.py:66`), a `lambda` scheduled with `self.after` uses `exc` after the `except` block has deleted it, so the error dialog raises `NameError` instead of showing. |
 | 2026-12-23 | `src/hub/recording.py`, `src/hub/recording_analysis.py` | Bug fix (separate commit, behavior change): the two error-dialog lambdas now bind `exc` as a default argument (`lambda e=exc: ...`), so recording-finalize and analysis failures show their dialog. Added `tests/test_hub_error_dialogs.py`; it fails without the fix. |
+| 2026-12-23 | `src/recorder/verify_signals.py` | Split into 19 submodules (102 to 876 lines each): `_constants`, `scroll_observations`, `identity`, `win32_reads`, `capture_signals`, `verify_fields`, `scroll_format`, `pins`, `assertions`, `uia_patterns`, `scroll_thumb`, `scroll_position`, `scroll_host`, `scroll_set`, `uia_read`, `combo_set`, `spin_edit`, `expand_set`, `samples` (the file had grown to 5,154 lines). Moved 5 helpers next to their users to break 3 import cycles. The `global` pin state stays in `pins`. All 262 top-level statements moved unchanged. `__init__.py` re-exports 113 names, including 50 private names used by tests and other modules. Added `tests/package_patch.py` (`patch_package_global`) and switched 99 `monkeypatch.setattr` calls in 8 test files to it; retargeted 1 `patch` string to `capture_signals` and pointed one test's alias at `uia_patterns`. Affected test files: 447 passed. Full suite: 2,495 passed, 3 skipped, 2 failed; the failures are timing-dependent recording tests in `test_recorder_capture.py` (see below) that pass when rerun. Side effect: `run.log` tags from the scroll-host and thumb-refresh log helpers now include the submodule name. |

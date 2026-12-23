@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.recorder import scroll_host as sh
+from package_patch import patch_package_global
 
 
 def _host(**extra: Any) -> dict[str, Any]:
@@ -207,12 +208,13 @@ def test_collect_scroll_position_host_reports_supplying_depth(
 
     leaf, pane, window = object(), object(), object()
     parents = {id(leaf): pane, id(pane): window, id(window): None}
-    monkeypatch.setattr(verify_signals, "_uia_parent", lambda _w, el: parents[id(el)])
-    monkeypatch.setattr(verify_signals, "_com_release", lambda _el: None)
-    monkeypatch.setattr(verify_signals, "_uia_range_value_axis_value", lambda _el: None)
-    monkeypatch.setattr(verify_signals, "_uia_range_value_raw", lambda _el: None)
-    monkeypatch.setattr(verify_signals, "_uia_value_pattern_axis_value", lambda _el: None)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, verify_signals, "_uia_parent", lambda _w, el: parents[id(el)])
+    patch_package_global(monkeypatch, verify_signals, "_com_release", lambda _el: None)
+    patch_package_global(monkeypatch, verify_signals, "_uia_range_value_axis_value", lambda _el: None)
+    patch_package_global(monkeypatch, verify_signals, "_uia_range_value_raw", lambda _el: None)
+    patch_package_global(monkeypatch, verify_signals, "_uia_value_pattern_axis_value", lambda _el: None)
+    patch_package_global(
+        monkeypatch,
         verify_signals,
         "_uia_scroll_pattern_percents",
         lambda el: {"vertical": 33.0} if el is pane else None,
@@ -239,25 +241,29 @@ def test_collect_scroll_position_ignores_slider_range_value(
 
     slider, pane = object(), object()
     parents = {id(slider): pane, id(pane): None}
-    monkeypatch.setattr(verify_signals, "_uia_parent", lambda _w, el: parents[id(el)])
-    monkeypatch.setattr(verify_signals, "_com_release", lambda _el: None)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, verify_signals, "_uia_parent", lambda _w, el: parents[id(el)])
+    patch_package_global(monkeypatch, verify_signals, "_com_release", lambda _el: None)
+    patch_package_global(
+        monkeypatch,
         verify_signals,
         "_uia_control_type_id",
         lambda el: 50015 if el is slider else 50033,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         verify_signals,
         "_uia_range_value_axis_value",
         lambda el: ("vertical", 0.0) if el is slider else None,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         verify_signals,
         "_uia_range_value_raw",
         lambda el: 0.0 if el is slider else None,
     )
-    monkeypatch.setattr(verify_signals, "_uia_value_pattern_axis_value", lambda _el: None)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, verify_signals, "_uia_value_pattern_axis_value", lambda _el: None)
+    patch_package_global(
+        monkeypatch,
         verify_signals,
         "_uia_scroll_pattern_percents",
         lambda el: {"vertical": 47.2} if el is pane else None,
@@ -303,10 +309,10 @@ def _install_fake_tree(
                 out.append((child, {"control_type": token, "sibling_index": index}, False))
         return out
 
-    monkeypatch.setattr(verify_signals, "_scroll_host_children", _children)
-    monkeypatch.setattr(verify_signals, "_com_release", lambda el: released.append(el))
-    monkeypatch.setattr(verify_signals, "_scroll_host_supports", lambda *_a: True)
-    monkeypatch.setattr(verify_signals, "_uia_element_xywh", lambda _el: None)
+    patch_package_global(monkeypatch, verify_signals, "_scroll_host_children", _children)
+    patch_package_global(monkeypatch, verify_signals, "_com_release", lambda el: released.append(el))
+    patch_package_global(monkeypatch, verify_signals, "_scroll_host_supports", lambda *_a: True)
+    patch_package_global(monkeypatch, verify_signals, "_uia_element_xywh", lambda _el: None)
     return released
 
 
@@ -371,8 +377,8 @@ def test_candidate_rows_skips_unsupported_and_ambiguous(
     from src.recorder import verify_signals
 
     released: list[Any] = []
-    monkeypatch.setattr(verify_signals, "_com_release", lambda el: released.append(el))
-    monkeypatch.setattr(verify_signals, "_uia_element_xywh", lambda _el: None)
+    patch_package_global(monkeypatch, verify_signals, "_com_release", lambda el: released.append(el))
+    patch_package_global(monkeypatch, verify_signals, "_uia_element_xywh", lambda _el: None)
     host = sh.normalize_scroll_host(_host(automation_id="", class_name=""))
     assert host is not None
     host.pop("automation_id", None)
@@ -381,14 +387,14 @@ def test_candidate_rows_skips_unsupported_and_ambiguous(
     a, b = object(), object()
     node = {"control_type": "pane", "sibling_index": 1}
     # Only one supports the recorded source: it wins.
-    monkeypatch.setattr(verify_signals, "_scroll_host_supports", lambda el, _h: el is a)
+    patch_package_global(monkeypatch, verify_signals, "_scroll_host_supports", lambda el, _h: el is a)
     assert verify_signals._scroll_host_candidate_rows(
         [(a, node, 0.0), (b, dict(node), 0.0)], None, host
     ) is a
     assert b in released
     # Both support and score the same: no clear winner, nothing returned.
     released.clear()
-    monkeypatch.setattr(verify_signals, "_scroll_host_supports", lambda *_a: True)
+    patch_package_global(monkeypatch, verify_signals, "_scroll_host_supports", lambda *_a: True)
     assert (
         verify_signals._scroll_host_candidate_rows(
             [(a, node, 0.0), (b, dict(node), 0.0)], None, host
@@ -412,9 +418,9 @@ def test_replay_after_signals_passes_recorded_host_only_when_present(
         calls.append(dict(kwargs))
         return {"scroll": {"vertical": 40.0}}
 
-    monkeypatch.setattr(verify_signals, "read_uia_fields", _fields)
-    monkeypatch.setattr(verify_signals, "_cursor_xy", lambda: (5, 6))
-    monkeypatch.setattr(verify_signals, "last_scroll_pin_xy", lambda: (7, 8))
+    patch_package_global(monkeypatch, verify_signals, "read_uia_fields", _fields)
+    patch_package_global(monkeypatch, verify_signals, "_cursor_xy", lambda: (5, 6))
+    patch_package_global(monkeypatch, verify_signals, "last_scroll_pin_xy", lambda: (7, 8))
 
     host = _host()
     sample = verify_signals.capture_replay_after_signals(
@@ -433,13 +439,15 @@ def test_scroll_assertion_snap_uses_host_then_pin(monkeypatch: pytest.MonkeyPatc
 
     set_calls: list[dict[str, Any]] = []
     read_calls: list[dict[str, Any]] = []
-    monkeypatch.setattr(verify_signals, "scroll_target_xy", lambda: None)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, verify_signals, "scroll_target_xy", lambda: None)
+    patch_package_global(
+        monkeypatch,
         verify_signals,
         "set_scroll_percents",
         lambda **kw: set_calls.append(dict(kw)) or True,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         verify_signals,
         "read_scroll_percents",
         lambda **kw: read_calls.append(dict(kw)) or {"vertical": 16.0},
@@ -477,8 +485,8 @@ def test_set_and_read_scroll_percents_forward_host(monkeypatch: pytest.MonkeyPat
         return (True, None, None) if fn.__name__.startswith("_set") else {"vertical": 5.0}
 
     monkeypatch.setattr(uia_thread, "uia_call", _call)
-    monkeypatch.setattr(verify_signals, "last_scroll_pin_xy", lambda: None)
-    monkeypatch.setattr(verify_signals, "_cursor_xy", lambda: None)
+    patch_package_global(monkeypatch, verify_signals, "last_scroll_pin_xy", lambda: None)
+    patch_package_global(monkeypatch, verify_signals, "_cursor_xy", lambda: None)
     host = _host()
 
     # No point at all: only a recorded host can still do the work.
@@ -537,15 +545,17 @@ def test_drag_settle_prefers_host_and_defaults_unchanged(
     monkeypatch.setattr(hand_tools.pyautogui, "mouseUp", lambda **k: None)
     reads: list[dict[str, Any]] = []
     sets: list[dict[str, Any]] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals.read_scroll_percents",
         lambda **kw: reads.append(dict(kw)) or {"vertical": 13.0},
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals.set_scroll_percents",
         lambda **kw: sets.append(dict(kw)) or True,
     )
-    monkeypatch.setattr("src.recorder.verify_signals.remember_scroll_pin", lambda _xy: None)
+    patch_package_global(monkeypatch, "src.recorder.verify_signals.remember_scroll_pin", lambda _xy: None)
 
     kwargs: dict[str, Any] = dict(
         track_bbox=(1722, 494, 20, 356),
@@ -668,12 +678,12 @@ def test_scroll_host_to_position_uia_success_and_wheel_fallback(
     scrolled: list[int] = []
     monkeypatch.setattr(hand_tools.pyautogui, "moveTo", lambda x, y, **k: moved.append((int(x), int(y))))
     monkeypatch.setattr(hand_tools.pyautogui, "scroll", lambda amt: scrolled.append(int(amt)))
-    monkeypatch.setattr("src.recorder.verify_signals.resolve_scroll_host_bbox", lambda _h: (1155, 221, 754, 660))
-    monkeypatch.setattr("src.recorder.verify_signals.remember_scroll_pin", lambda _xy: None)
+    patch_package_global(monkeypatch, "src.recorder.verify_signals.resolve_scroll_host_bbox", lambda _h: (1155, 221, 754, 660))
+    patch_package_global(monkeypatch, "src.recorder.verify_signals.remember_scroll_pin", lambda _xy: None)
 
     # 1) UIA SetScrollPercent succeeds directly.
-    monkeypatch.setattr("src.recorder.verify_signals.set_scroll_percents", lambda **kw: True)
-    monkeypatch.setattr("src.recorder.verify_signals.read_scroll_percents", lambda **kw: {"vertical": 78.0})
+    patch_package_global(monkeypatch, "src.recorder.verify_signals.set_scroll_percents", lambda **kw: True)
+    patch_package_global(monkeypatch, "src.recorder.verify_signals.read_scroll_percents", lambda **kw: {"vertical": 78.0})
     res_uia = hand_tools.scroll_host_to_position(
         scroll_host=host, vertical=78.0, scroll_source="scroll_pattern"
     )
@@ -683,9 +693,9 @@ def test_scroll_host_to_position_uia_success_and_wheel_fallback(
     assert scrolled == []
 
     # 2) UIA SetScrollPercent rejected -> falls back to closed-loop wheel scroll.
-    monkeypatch.setattr("src.recorder.verify_signals.set_scroll_percents", lambda **kw: False)
+    patch_package_global(monkeypatch, "src.recorder.verify_signals.set_scroll_percents", lambda **kw: False)
     readings = iter([{"vertical": 20.0}, {"vertical": 50.0}, {"vertical": 78.0}, {"vertical": 78.0}])
-    monkeypatch.setattr("src.recorder.verify_signals.read_scroll_percents", lambda **kw: next(readings))
+    patch_package_global(monkeypatch, "src.recorder.verify_signals.read_scroll_percents", lambda **kw: next(readings))
     res_wheel = hand_tools.scroll_host_to_position(
         scroll_host=host, vertical=78.0, scroll_source="scroll_pattern"
     )

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from package_patch import patch_package_global
 
 
 def test_format_and_scrollbar_drag_scroll_percent_instruction() -> None:
@@ -95,13 +96,15 @@ def test_scroll_assertion_accepts_discrete_snap_of_recorded(
     from src.recorder import verify_signals
     from src.recorder.window_snapshot import window_verify_satisfied
 
-    monkeypatch.setattr(verify_signals, "last_scroll_pin_xy", lambda: (100, 200))
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, verify_signals, "last_scroll_pin_xy", lambda: (100, 200))
+    patch_package_global(
+        monkeypatch,
         verify_signals,
         "set_scroll_percents",
         lambda **_kwargs: True,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         verify_signals,
         "read_scroll_percents",
         lambda **_kwargs: {"vertical": 16.0},
@@ -121,12 +124,14 @@ def test_canonicalize_scroll_percents_uses_set_readback(
     from src.recorder import verify_signals
 
     sets: list[dict] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         verify_signals,
         "set_scroll_percents",
         lambda **kwargs: sets.append(kwargs) or True,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         verify_signals,
         "read_scroll_percents",
         lambda **_kwargs: {"vertical": 16.0},
@@ -156,21 +161,25 @@ def test_collect_scroll_position_prefers_range_value_raw(
     from src.recorder import verify_signals
 
     element = object()
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         verify_signals,
         "_uia_range_value_axis_value",
         lambda _el: ("vertical", 470.0),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         verify_signals, "_uia_is_scrollbar_control", lambda _el: True
     )
-    monkeypatch.setattr(verify_signals, "_uia_range_value_raw", lambda _el: 470.0)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, verify_signals, "_uia_range_value_raw", lambda _el: 470.0)
+    patch_package_global(
+        monkeypatch,
         verify_signals,
         "_uia_value_pattern_axis_value",
         lambda _el: ("vertical", 42.0),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         verify_signals, "_uia_scroll_pattern_percents", lambda _el: {"vertical": 12.0}
     )
     axes, source = verify_signals._collect_scroll_position(element, None, 1)
@@ -184,19 +193,23 @@ def test_collect_scroll_position_uses_value_pattern_when_no_range_value(
     from src.recorder import verify_signals
 
     element = object()
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         verify_signals, "_uia_range_value_axis_value", lambda _el: None
     )
-    monkeypatch.setattr(verify_signals, "_uia_range_value_raw", lambda _el: None)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, verify_signals, "_uia_range_value_raw", lambda _el: None)
+    patch_package_global(
+        monkeypatch,
         verify_signals, "_uia_is_scrollbar_control", lambda _el: True
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         verify_signals,
         "_uia_value_pattern_axis_value",
         lambda _el: ("vertical", 42.0),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         verify_signals, "_uia_scroll_pattern_percents", lambda _el: {"vertical": 12.0}
     )
     axes, source = verify_signals._collect_scroll_position(element, None, 1)
@@ -295,15 +308,18 @@ def test_drag_scrollbar_to_scroll_percent_stops_on_cross(
         "mouseUp",
         lambda button="left": ups.append(button),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals.read_scroll_percents",
         lambda cursor_xy=None: next(reads, {"vertical": 22.2}),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals.set_scroll_percents",
         lambda **kwargs: sets.append(kwargs) or True,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals.remember_scroll_pin",
         lambda xy: None,
     )
@@ -350,15 +366,18 @@ def test_drag_scrollbar_direction_follows_live_not_recorded_start(
     )
     monkeypatch.setattr(hand_tools.pyautogui, "mouseDown", lambda button="left": None)
     monkeypatch.setattr(hand_tools.pyautogui, "mouseUp", lambda button="left": None)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals.read_scroll_percents",
         lambda cursor_xy=None: next(reads, {"vertical": 80.0}),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals.set_scroll_percents",
         lambda **_kwargs: True,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals.remember_scroll_pin",
         lambda _xy: None,
     )
@@ -400,15 +419,18 @@ def test_drag_scrollbar_direction_falls_back_to_recorded_start(
     )
     monkeypatch.setattr(hand_tools.pyautogui, "mouseDown", lambda button="left": None)
     monkeypatch.setattr(hand_tools.pyautogui, "mouseUp", lambda button="left": None)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals.read_scroll_percents",
         lambda cursor_xy=None: next(reads, {"vertical": 20.0}),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals.set_scroll_percents",
         lambda **_kwargs: True,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.verify_signals.remember_scroll_pin",
         lambda _xy: None,
     )

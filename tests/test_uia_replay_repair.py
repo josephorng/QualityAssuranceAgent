@@ -789,7 +789,7 @@ def test_uia_walk_uses_live_hwnd_when_recorded_hwnd_is_stale(monkeypatch) -> Non
         monkeypatch,
         "src.recorder.uia_probe.snapshot_uia_screen", fake_snapshot
     )
-    monkeypatch.setattr(smt, "active_monitor_offset", lambda _index: (0, 0))
+    patch_package_global(monkeypatch, smt, "active_monitor_offset", lambda _index: (0, 0))
     bgr = np.zeros((80, 80, 3), dtype=np.uint8)
     found = smt._uia_only_detections_for_click_window(
         [(1, bgr)],

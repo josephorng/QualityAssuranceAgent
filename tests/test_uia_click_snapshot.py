@@ -172,11 +172,13 @@ def test_detect_without_snapshot_returns_only_yolo_ocr(
     xyxy = np.asarray([[10, 10, 40, 30]], dtype=np.float32)
     scores = np.asarray([0.9], dtype=np.float32)
     class_ids = np.asarray([YOLO_CLASS_TEXT], dtype=np.int32)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.run_yolo_onnx_end2end",
         lambda *_a, **_k: (xyxy, scores, class_ids),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
         lambda *_a, **_k: [],
     )
@@ -185,11 +187,13 @@ def test_detect_without_snapshot_returns_only_yolo_ocr(
         "src.recorder.uia_probe.list_uia_input_and_scrollbar_boxes_image_local",
         lambda *_a, **_k: ([], [], []),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._recognize_ocr_boxes",
         lambda *_a, **_k: ([["舊"]], 0, 1),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._retry_empty_unknown_icon_ocr",
         lambda _bgr, cands: cands,
     )

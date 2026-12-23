@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from package_patch import patch_package_global
 
 
 @pytest.mark.asyncio
@@ -108,7 +109,7 @@ async def test_resolve_mouse_point_raises_when_find_returns_none(
     async def fake_find(instruction: str, nearby_objects: list[str] | None = None, **_kwargs):
         return None
 
-    monkeypatch.setattr(select_mouse_target, "find_mouse_point", fake_find)
+    patch_package_global(monkeypatch, select_mouse_target, "find_mouse_point", fake_find)
 
     with pytest.raises(ValueError, match="No mouse target matched"):
         await select_mouse_target.resolve_mouse_point("「不存在」文字")

@@ -26,6 +26,7 @@ from src.common.run_control import (
     reset_run_control,
     set_pointer_target_callback,
 )
+from package_patch import patch_package_global
 
 
 def test_replay_vision_path_label_maps_uia_and_yolo() -> None:
@@ -42,11 +43,13 @@ def test_notify_replay_phase_publishes_vision_path(monkeypatch) -> None:
     """Select phases under UIA / YOLO+OCR publish the amber path row immediately."""
     phases: list[str] = []
     paths: list[str] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.notify_step_progress",
         phases.append,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.notify_step_vision_path",
         paths.append,
     )
@@ -70,15 +73,18 @@ def test_finish_deferred_ocr_keeps_uia_path_on_amber_badge(monkeypatch) -> None:
 
     phases: list[str] = []
     paths: list[str] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.notify_step_progress",
         phases.append,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.notify_step_vision_path",
         paths.append,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._finish_mouse_ocr_pending",
         lambda *_a, **_k: [],
     )

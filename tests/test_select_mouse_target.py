@@ -112,7 +112,8 @@ def test_detect_skips_element_ocr_when_plan_is_text_only(
     scores = np.asarray([0.9, 0.9], dtype=np.float32)
     class_ids = np.asarray([YOLO_CLASS_TEXT, YOLO_CLASS_ELEMENT], dtype=np.int32)
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.run_yolo_onnx_end2end",
         lambda *_a, **_k: (xyxy, scores, class_ids),
     )
@@ -123,37 +124,45 @@ def test_detect_skips_element_ocr_when_plan_is_text_only(
         ocr_calls.append(list(boxes))
         return [["類型"] for _ in boxes]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._ocr_boxes_on_bgr",
         fake_ocr,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
         lambda *a, **k: (_ for _ in ()).throw(AssertionError("line refine should skip")),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._retry_empty_unknown_icon_ocr",
         lambda bgr_img, candidates: (_ for _ in ()).throw(
             AssertionError("icon OCR retry should skip")
         ),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.fit_scrollbar_bboxes_to_arrow_controls",
         lambda cands, **_k: cands,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.create_scrollbars_from_arrow_pairs",
         lambda cands, **_k: cands,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.drop_scrollbars_without_arrow_ends",
         lambda cands, **_k: cands,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.merge_overlapping_scrollbars",
         lambda cands, **_k: cands,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.relabel_caption_button_detections",
         lambda cands, **_k: cands,
     )
@@ -256,11 +265,13 @@ def _install_cached_detect_fakes(
         ocr_calls.append(copied)
         return [[labels["text"]] for _ in copied]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.run_yolo_onnx_end2end",
         fake_yolo,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._ocr_boxes_on_bgr",
         fake_ocr,
     )
@@ -299,11 +310,13 @@ def test_detect_reuses_ocr_when_box_shifts_one_pixel(
         class_ids = np.full((len(xyxy),), YOLO_CLASS_TEXT, dtype=np.int32)
         return xyxy, scores, class_ids
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.run_yolo_onnx_end2end",
         fake_yolo,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._ocr_boxes_on_bgr",
         fake_ocr,
     )
@@ -381,7 +394,7 @@ def test_recognize_ocr_boxes_keeps_entries_outside_this_frame(
         calls.append(copied)
         return [["A"] if box[1] < 40 else ["B"] for box in copied]
 
-    monkeypatch.setattr("cua_mcp.select_mouse_target._ocr_boxes_on_bgr", fake_ocr)
+    patch_package_global(monkeypatch, "cua_mcp.select_mouse_target._ocr_boxes_on_bgr", fake_ocr)
 
     first, reused, fresh = _recognize_ocr_boxes(
         image, [box_a, box_b], ["text", "text"], cache_key=7
@@ -424,7 +437,7 @@ def test_recognize_ocr_boxes_drops_entry_when_pixels_change_off_request(
         calls.append(copied)
         return [["A"] if box[1] < 40 else ["B"] for box in copied]
 
-    monkeypatch.setattr("cua_mcp.select_mouse_target._ocr_boxes_on_bgr", fake_ocr)
+    patch_package_global(monkeypatch, "cua_mcp.select_mouse_target._ocr_boxes_on_bgr", fake_ocr)
 
     _recognize_ocr_boxes(image, [box_a, box_b], ["text", "text"], cache_key=8)
     _recognize_ocr_boxes(changed, [box_b], ["text"], cache_key=8)
@@ -452,7 +465,7 @@ def test_recognize_ocr_boxes_empty_request_keeps_unchanged_entries(
         calls.append(len(boxes))
         return [["Keep"] for _ in boxes]
 
-    monkeypatch.setattr("cua_mcp.select_mouse_target._ocr_boxes_on_bgr", fake_ocr)
+    patch_package_global(monkeypatch, "cua_mcp.select_mouse_target._ocr_boxes_on_bgr", fake_ocr)
 
     _recognize_ocr_boxes(image, [box], ["text"], cache_key=9)
     empty, reused, fresh = _recognize_ocr_boxes(image, [], [], cache_key=9)
@@ -493,8 +506,8 @@ def test_detect_roi_capture_keeps_ocr_cache_outside_roi(
         calls.append(copied)
         return [["Upper"] if box[1] < 40 else ["Lower"] for box in copied]
 
-    monkeypatch.setattr("cua_mcp.select_mouse_target.run_yolo_onnx_end2end", fake_yolo)
-    monkeypatch.setattr("cua_mcp.select_mouse_target._ocr_boxes_on_bgr", fake_ocr)
+    patch_package_global(monkeypatch, "cua_mcp.select_mouse_target.run_yolo_onnx_end2end", fake_yolo)
+    patch_package_global(monkeypatch, "cua_mcp.select_mouse_target._ocr_boxes_on_bgr", fake_ocr)
     common = {
         "ocr_class_ids": frozenset({YOLO_CLASS_TEXT}),
         "refine_with_uia": False,
@@ -539,8 +552,8 @@ def test_detect_empty_frame_keeps_ocr_cache(
         calls.append(len(boxes))
         return [["Keep"] for _ in boxes]
 
-    monkeypatch.setattr("cua_mcp.select_mouse_target.run_yolo_onnx_end2end", fake_yolo)
-    monkeypatch.setattr("cua_mcp.select_mouse_target._ocr_boxes_on_bgr", fake_ocr)
+    patch_package_global(monkeypatch, "cua_mcp.select_mouse_target.run_yolo_onnx_end2end", fake_yolo)
+    patch_package_global(monkeypatch, "cua_mcp.select_mouse_target._ocr_boxes_on_bgr", fake_ocr)
     common = {
         "ocr_class_ids": frozenset({YOLO_CLASS_TEXT}),
         "refine_with_uia": False,
@@ -571,7 +584,8 @@ def test_detect_ocr_roi_passes_enhance_roi_and_drops_outside_text(
         yolo_kwargs.update(kwargs)
         return xyxy, scores, class_ids
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.run_yolo_onnx_end2end",
         fake_yolo,
     )
@@ -581,7 +595,7 @@ def test_detect_ocr_roi_passes_enhance_roi_and_drops_outside_text(
         ocr_calls.append(list(boxes))
         return [["內"] for _ in boxes]
 
-    monkeypatch.setattr("cua_mcp.select_mouse_target._ocr_boxes_on_bgr", fake_ocr)
+    patch_package_global(monkeypatch, "cua_mcp.select_mouse_target._ocr_boxes_on_bgr", fake_ocr)
     for name in (
         "merge_yolo_inputs_with_line_rectangles",
         "_retry_empty_unknown_icon_ocr",
@@ -705,19 +719,23 @@ def test_capture_and_detect_keeps_ocr_reuse_counts(
         def log_info(*_args: object, **_kwargs: object) -> None:
             return None
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._run_manager",
         lambda: _Manager(),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.selected_eye_monitor_indices",
         lambda: [1],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.grab_monitor_bgr",
         lambda _index: (1, np.zeros((4, 4, 3), dtype=np.uint8)),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.imwrite_bgr",
         lambda *_args, **_kwargs: True,
     )
@@ -736,7 +754,8 @@ def test_capture_and_detect_keeps_ocr_reuse_counts(
         )
         return []
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._collect_monitor_detections",
         fake_collect,
     )
@@ -784,7 +803,8 @@ def test_detect_refine_inputs_only_inside_ocr_roi(
     )
     scores = np.asarray([0.9, 0.9], dtype=np.float32)
     class_ids = np.asarray([YOLO_CLASS_INPUT, YOLO_CLASS_INPUT], dtype=np.int32)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.run_yolo_onnx_end2end",
         lambda *_a, **_k: (xyxy, scores, class_ids),
     )
@@ -794,7 +814,8 @@ def test_detect_refine_inputs_only_inside_ocr_roi(
         merge_calls.append(list(inputs))
         return list(inputs)
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
         fake_merge,
     )
@@ -850,12 +871,14 @@ def test_detect_no_live_hwnd_uses_hough(
     xyxy = np.asarray([[10, 10, 40, 30]], dtype=np.float32)
     scores = np.asarray([0.9], dtype=np.float32)
     class_ids = np.asarray([YOLO_CLASS_INPUT], dtype=np.int32)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.run_yolo_onnx_end2end",
         lambda *_a, **_k: (xyxy, scores, class_ids),
     )
     merge_calls: list[object] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
         lambda _bgr, inputs, **_k: merge_calls.append(list(inputs)) or list(inputs),
     )
@@ -885,11 +908,13 @@ def test_detect_refine_inputs_false_skips_uia_and_hough(
     xyxy = np.asarray([[10, 10, 40, 30]], dtype=np.float32)
     scores = np.asarray([0.9], dtype=np.float32)
     class_ids = np.asarray([YOLO_CLASS_INPUT], dtype=np.int32)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.run_yolo_onnx_end2end",
         lambda *_a, **_k: (xyxy, scores, class_ids),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
         lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("hough")),
     )
@@ -917,11 +942,13 @@ def test_detect_empty_uia_scrollbars_keeps_yolo_arrow_pipeline(
     xyxy = np.asarray([[180, 10, 195, 90]], dtype=np.float32)
     scores = np.asarray([0.9], dtype=np.float32)
     class_ids = np.asarray([YOLO_CLASS_SCROLLBAR], dtype=np.int32)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.run_yolo_onnx_end2end",
         lambda *_a, **_k: (xyxy, scores, class_ids),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
         lambda *_a, **_k: [],
     )
@@ -932,23 +959,28 @@ def test_detect_empty_uia_scrollbars_keeps_yolo_arrow_pipeline(
     )
     create_calls: list[object] = []
     drop_calls: list[object] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.fit_scrollbar_bboxes_to_arrow_controls",
         lambda cands, **_k: cands,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.create_scrollbars_from_arrow_pairs",
         lambda cands, **_k: create_calls.append("create") or cands,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.drop_scrollbars_without_arrow_ends",
         lambda cands, **_k: drop_calls.append("drop") or cands,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.merge_overlapping_scrollbars",
         lambda cands, **_k: cands,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.relabel_caption_button_detections",
         lambda cands, **_k: cands,
     )
@@ -981,33 +1013,40 @@ def test_detect_uia_scrollbar_prefer_replace_skips_arrow_drop(
     scores = np.asarray([0.9], dtype=np.float32)
     class_ids = np.asarray([YOLO_CLASS_SCROLLBAR], dtype=np.int32)
     uia_bar = (178, 8, 18, 100)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.run_yolo_onnx_end2end",
         lambda *_a, **_k: (xyxy, scores, class_ids),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
         lambda *_a, **_k: [],
     )
     create_calls: list[object] = []
     drop_calls: list[object] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.fit_scrollbar_bboxes_to_arrow_controls",
         lambda cands, **_k: cands,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.create_scrollbars_from_arrow_pairs",
         lambda cands, **_k: create_calls.append("create") or cands,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.drop_scrollbars_without_arrow_ends",
         lambda cands, **_k: drop_calls.append("drop") or cands,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.merge_overlapping_scrollbars",
         lambda cands, **_k: cands,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.relabel_caption_button_detections",
         lambda cands, **_k: cands,
     )
@@ -1038,11 +1077,13 @@ def test_detect_live_hwnd_uia_scrollbar_prefer_replace(
     scores = np.asarray([0.9], dtype=np.float32)
     class_ids = np.asarray([YOLO_CLASS_SCROLLBAR], dtype=np.int32)
     uia_bar = (178, 8, 18, 100)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.run_yolo_onnx_end2end",
         lambda *_a, **_k: (xyxy, scores, class_ids),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
         lambda *_a, **_k: [],
     )
@@ -1053,23 +1094,28 @@ def test_detect_live_hwnd_uia_scrollbar_prefer_replace(
     )
     create_calls: list[object] = []
     drop_calls: list[object] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.fit_scrollbar_bboxes_to_arrow_controls",
         lambda cands, **_k: cands,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.create_scrollbars_from_arrow_pairs",
         lambda cands, **_k: create_calls.append("create") or cands,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.drop_scrollbars_without_arrow_ends",
         lambda cands, **_k: drop_calls.append("drop") or cands,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.merge_overlapping_scrollbars",
         lambda cands, **_k: cands,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.relabel_caption_button_detections",
         lambda cands, **_k: cands,
     )
@@ -1102,11 +1148,13 @@ def test_detect_uia_inputs_prefer_replace_skips_hough(
     scores = np.asarray([0.9], dtype=np.float32)
     class_ids = np.asarray([YOLO_CLASS_INPUT], dtype=np.int32)
     uia_input = (8, 8, 40, 28)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.run_yolo_onnx_end2end",
         lambda *_a, **_k: (xyxy, scores, class_ids),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
         lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("hough")),
     )
@@ -1159,11 +1207,13 @@ def test_detect_yolo_and_findall_overlap_prefer_replace(
         time.sleep(0.05)
         return [uia_input], [], []
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.run_yolo_onnx_end2end",
         fake_yolo,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
         lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("hough")),
     )
@@ -1203,15 +1253,18 @@ def test_detect_persists_debug_layers_yolo_and_uia(
     xyxy = np.asarray([[10, 10, 90, 30]], dtype=np.float32)
     scores = np.asarray([0.9], dtype=np.float32)
     class_ids = np.asarray([YOLO_CLASS_TEXT], dtype=np.int32)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.run_yolo_onnx_end2end",
         lambda *_a, **_k: (xyxy, scores, class_ids),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
         lambda *_a, **_k: [],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._recognize_ocr_boxes",
         lambda _b, boxes, modes, **_k: ([""] * len(boxes), 0, len(boxes)),
     )
@@ -1369,23 +1422,28 @@ async def test_resolve_mouse_point_merges_nearby_objects(monkeypatch: pytest.Mon
         captured_nearby["labels"] = list(nearby)
         return [detections[0]], []
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.parse_mouse_target_instruction",
         fake_parse,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.selected_eye_monitor_indices",
         lambda: [1],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.grab_monitor_bgr",
         lambda *_args, **_kwargs: (1, np.zeros((10, 10, 3), dtype=np.uint8)),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.imwrite_bgr",
         lambda *_args, **_kwargs: True,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._collect_monitor_detections",
         lambda *_args, **_kwargs: [
             _detection_from_bbox(
@@ -1395,11 +1453,13 @@ async def test_resolve_mouse_point_merges_nearby_objects(monkeypatch: pytest.Mon
             )
         ],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._filter_mouse_candidates",
         fake_filter,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._run_manager",
         lambda: type(
             "M",
@@ -1463,19 +1523,23 @@ async def test_find_mouse_point_parses_sync_before_vision(
         assert detections and detections[0].text == "目標"
         return [detections[0]], []
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.parse_mouse_target_instruction",
         fake_parse,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._capture_and_detect_mouse_candidates",
         fake_capture_detect,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._filter_mouse_candidates",
         fake_filter,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._run_manager",
         lambda: type(
             "M",
@@ -1514,11 +1578,13 @@ async def test_find_mouse_point_skips_vision_for_caption_button(
     def fail_vision(*_args, **_kwargs):
         raise AssertionError("caption button click should skip vision")
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._capture_and_detect_mouse_candidates",
         fail_vision,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.resolve_caption_button_mouse_point",
         lambda _instruction, _click_window: (
             3815,
@@ -1591,7 +1657,7 @@ async def test_find_mouse_point_ensures_recorded_maximized_before_locate(
         "src.recorder.window_snapshot.ensure_recorded_click_window_maximized",
         fake_ensure,
     )
-    monkeypatch.setattr(smt, "_find_mouse_point_attempt", fake_attempt)
+    patch_package_global(monkeypatch, smt, "_find_mouse_point_attempt", fake_attempt)
 
     found = await smt.find_mouse_point("移到目標", click_window=click_window)
     assert found is not None
@@ -1636,15 +1702,18 @@ async def test_find_mouse_point_uses_vision_when_caption_hit_misses(
         }
         return [1], ["shot.png"], [(1, np.zeros((10, 10, 3), dtype=np.uint8))], [det], timing
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.parse_mouse_target_instruction",
         fake_parse,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._capture_and_detect_mouse_candidates",
         fake_capture_detect,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._grab_selected_monitors",
         lambda *_a, **_k: (
             [1],
@@ -1653,19 +1722,23 @@ async def test_find_mouse_point_uses_vision_when_caption_hit_misses(
             0.01,
         ),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._uia_only_detections_for_click_window",
         lambda *_a, **_k: [],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._finish_captured_mouse_candidates",
         fake_capture_detect,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.resolve_caption_button_mouse_point",
         lambda *_a, **_k: None,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._filter_mouse_candidates",
         lambda detections, _anchor, _nearby, recorded_anchor=False, **_k: (
             [detections[0]],
@@ -1879,11 +1952,13 @@ def test_write_indexed_bbox_overlay_images(tmp_path, monkeypatch: pytest.MonkeyP
     blank = np.zeros((120, 200, 3), dtype=np.uint8)
     assert imwrite_bgr(src, blank)
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._monitor_geometry",
         lambda _idx: (1000, 0, 200, 120),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._log_info",
         lambda *_a, **_k: None,
     )
@@ -2070,7 +2145,8 @@ def test_retry_empty_unknown_icon_ocr_upgrades_known_pua(
         captured["margin"] = margin
         return [["\ue002"] for _ in boxes]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._ocr_boxes_on_bgr",
         fake_ocr,
     )
@@ -2109,7 +2185,8 @@ def test_retry_empty_unknown_uses_later_variant_when_first_empty(
         assert len(boxes) == len(_UNKNOWN_ICON_RETRY_SIDE_MARGINS)
         return responses
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._ocr_boxes_on_bgr",
         fake_ocr,
     )
@@ -2132,7 +2209,8 @@ def test_retry_empty_unknown_rejects_multi_pua_variants(
 
     unknown = _detection_from_bbox((10, 10, 12, 12), PICKER_CLASS_UNKNOWN)
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._ocr_boxes_on_bgr",
         lambda *_a, **_k: [["\ue002\ue075"] for _ in range(5)],
     )
@@ -2158,7 +2236,8 @@ def test_retry_empty_unknown_skips_unknown_with_text(
         called["n"] += 1
         return []
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._ocr_boxes_on_bgr",
         fake_ocr,
     )
@@ -2183,7 +2262,8 @@ def test_retry_empty_unknown_leaves_plain_text_as_unknown(
 
     unknown = _detection_from_bbox((10, 10, 12, 12), PICKER_CLASS_UNKNOWN)
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._ocr_boxes_on_bgr",
         lambda *_a, **_k: [["搜"] for _ in range(5)],
     )
@@ -2240,7 +2320,8 @@ def test_split_multi_icon_element_two_pua_spans(monkeypatch: pytest.MonkeyPatch)
         CharSpan(char=pua_a, t_start=0, t_end=0, x_start=0.0, x_end=48.0),
         CharSpan(char=pua_b, t_start=1, t_end=1, x_start=48.0, x_end=96.0),
     ]
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.ocr_box_with_spans",
         lambda *_args, **_kwargs: (text, spans),
     )
@@ -2264,7 +2345,8 @@ def test_split_multi_icon_element_span_ocr_failure_returns_none(
     from cua_mcp.select_mouse_target import _split_multi_icon_element_detection
 
     text = "\ue000\ue001"
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.ocr_box_with_spans",
         lambda *_args, **_kwargs: ("", []),
     )
@@ -3761,7 +3843,8 @@ def test_filter_mouse_candidates_empty_similarity_returns_not_found(
         def log_info(self, message: str) -> None:
             return None
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._run_manager",
         lambda: _FakeRunManager(),
     )
@@ -4584,7 +4667,7 @@ async def test_find_mouse_point_replay_continues_with_partial_nearby_landmarks(
         _detection_from_bbox((96, 493, 8, 13), YOLO_CLASS_TEXT, text="僅一附近"),
     ]
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
 
     with smt.require_similarity_match():
         found = await smt.find_mouse_point(
@@ -4613,7 +4696,7 @@ async def test_find_mouse_point_replay_continues_with_three_landmarks(
         _detection_from_bbox((10, 110, 20, 12), YOLO_CLASS_TEXT, text="取消"),
     ]
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
 
     with smt.require_similarity_match():
         found = await smt.find_mouse_point(
@@ -4642,7 +4725,7 @@ async def test_find_mouse_point_replay_continues_with_unmatched_short_hints(
         _detection_from_bbox((55, 334, 28, 14), YOLO_CLASS_TEXT, text="圖片"),
     ]
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
 
     with smt.require_similarity_match():
         found = await smt.find_mouse_point(
@@ -4667,7 +4750,7 @@ async def test_find_mouse_point_replay_without_nearby_hints_unchanged(
 
     target = _detection_from_bbox((54, 302, 30, 14), YOLO_CLASS_TEXT, text="文件")
     _install_find_mouse_point_fakes(monkeypatch, [target], pick=fake_pick)
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
 
     with smt.require_similarity_match():
         found = await smt.find_mouse_point("「文件」文字")
@@ -4690,8 +4773,8 @@ async def test_find_mouse_point_live_move_ignores_landmark_minimum(
     target = _detection_from_bbox((54, 302, 30, 14), YOLO_CLASS_TEXT, text="文件")
     stray = _detection_from_bbox((10, 10, 20, 12), YOLO_CLASS_TEXT, text="圖片")
     _install_find_mouse_point_fakes(monkeypatch, [target, stray], pick=fake_pick)
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
-    monkeypatch.setattr(smt, "_select_center_with_llm", fake_pick)
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "_select_center_with_llm", fake_pick)
 
     found = await smt.find_mouse_point(
         "「文件」文字",
@@ -4752,43 +4835,53 @@ async def test_resolve_mouse_point_nearby_prefilter_skips_ollama(
     async def fail_repick(*_args, **_kwargs):
         raise AssertionError("similar_function_describe should not run on move_mouse")
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.parse_mouse_target_instruction",
         fake_parse,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.selected_eye_monitor_indices",
         lambda: [1],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.grab_monitor_bgr",
         lambda *_args, **_kwargs: (1, np.zeros((10, 10, 3), dtype=np.uint8)),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.imwrite_bgr",
         lambda *_args, **_kwargs: True,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._collect_monitor_detections",
         lambda *_args, **_kwargs: [wrong, correct, landmark_mu, landmark_img],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._filter_mouse_candidates",
         fake_filter,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._select_center_with_llm",
         fail_ollama,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._describe_ui_candidate_functions",
         fail_describe,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._select_center_with_functions",
         fail_repick,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._run_manager",
         lambda: type(
             "M",
@@ -4841,43 +4934,53 @@ async def test_resolve_mouse_point_does_not_run_function_describe(
     async def fail_repick(*_args, **_kwargs):
         raise AssertionError("re-pick should not run on move_mouse")
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.parse_mouse_target_instruction",
         fake_parse,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.selected_eye_monitor_indices",
         lambda: [1],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.grab_monitor_bgr",
         lambda *_args, **_kwargs: (1, np.zeros((10, 10, 3), dtype=np.uint8)),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.imwrite_bgr",
         lambda *_args, **_kwargs: True,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._collect_monitor_detections",
         lambda *_args, **_kwargs: [outlook, taskbar, other],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._filter_mouse_candidates",
         fake_filter,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._select_center_with_llm",
         fake_ollama,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._describe_ui_candidate_functions",
         fail_describe,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._select_center_with_functions",
         fail_repick,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._run_manager",
         lambda: type(
             "M",
@@ -4924,39 +5027,48 @@ async def test_resolve_mouse_point_skips_describe_when_unique(
     async def fail_repick(*_args, **_kwargs):
         raise AssertionError("re-pick should not run for unique labels")
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.parse_mouse_target_instruction",
         fake_parse,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.selected_eye_monitor_indices",
         lambda: [1],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.grab_monitor_bgr",
         lambda *_args, **_kwargs: (1, np.zeros((10, 10, 3), dtype=np.uint8)),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.imwrite_bgr",
         lambda *_args, **_kwargs: True,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._collect_monitor_detections",
         lambda *_args, **_kwargs: [only, other],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._filter_mouse_candidates",
         fake_filter,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._describe_ui_candidate_functions",
         fail_describe,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._select_center_with_functions",
         fail_repick,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._run_manager",
         lambda: type(
             "M",
@@ -5077,11 +5189,13 @@ def test_collect_monitor_detections_preserves_order_and_offsets(
             )
         ]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._detect_mouse_targets_from_bgr",
         fake_build,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.active_monitor_offset",
         lambda idx: (100 * idx, 10 * idx),
     )
@@ -5129,11 +5243,13 @@ def test_collect_skips_monitors_without_roi_when_another_has_one(
             return (0, 1000, image_w, 40)
         return None
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._detect_mouse_targets_from_bgr",
         fake_build,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.active_monitor_offset",
         lambda idx: (0, 0) if idx == 1 else (1920, 0),
     )
@@ -5186,11 +5302,13 @@ def test_collect_uses_caption_button_cell_and_skips_other_monitor(
     def fail_window_roi(*_args, **_kwargs):
         raise AssertionError("caption cell roi should replace the window roi")
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._detect_mouse_targets_from_bgr",
         fake_build,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.active_monitor_offset",
         lambda idx: (0, 0) if idx == 1 else (1920, 0),
     )
@@ -5237,11 +5355,13 @@ def test_collect_falls_back_to_window_roi_when_caption_cell_misses(
             )
         ]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._detect_mouse_targets_from_bgr",
         fake_build,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.active_monitor_offset",
         lambda idx: (0, 0),
     )
@@ -5281,11 +5401,13 @@ def test_collect_fails_when_no_live_click_window(
         raise AssertionError("missing live click_window must not search other windows")
 
     logs: list[str] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._detect_mouse_targets_from_bgr",
         fake_build,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.active_monitor_offset",
         lambda idx: (0, 0) if idx == 1 else (1920, 0),
     )
@@ -5318,7 +5440,8 @@ def test_collect_fails_when_no_live_click_window(
             is_maximized=False,
         ),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._log_info",
         logs.append,
     )
@@ -5408,11 +5531,13 @@ def test_collect_desktop_live_miss_scans_full_frame(
             )
         ]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._detect_mouse_targets_from_bgr",
         fake_build,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.active_monitor_offset",
         lambda _idx: (0, 0),
     )
@@ -5468,11 +5593,13 @@ def test_collect_crops_yolo_only_with_live_roi(
             )
         ]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._detect_mouse_targets_from_bgr",
         fake_build,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.active_monitor_offset",
         lambda _idx: (0, 0),
     )
@@ -5546,11 +5673,13 @@ def test_collect_subtarget_hub_gates_ocr_but_yolo_uses_window(
             )
         ]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._detect_mouse_targets_from_bgr",
         fake_build,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.active_monitor_offset",
         lambda _idx: (0, 0),
     )
@@ -5606,11 +5735,13 @@ def test_collect_full_frame_when_landmarks_outside_recorded_window(
             )
         ]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._detect_mouse_targets_from_bgr",
         fake_build,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.active_monitor_offset",
         lambda _idx: (0, 0),
     )
@@ -5658,11 +5789,13 @@ def test_detect_yolo_crop_roi_runs_on_crop_and_offsets_boxes(
         class_ids = np.asarray([YOLO_CLASS_TEXT], dtype=np.int32)
         return xyxy, scores, class_ids
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.run_yolo_onnx_end2end",
         fake_yolo,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._ocr_boxes_on_bgr",
         lambda _bgr, boxes, **_k: [["x"] for _ in boxes],
     )
@@ -5728,39 +5861,48 @@ async def test_resolve_mouse_point_char_target_uses_span_center(
             CharSpan(char="尋", t_start=1, t_end=1, x_start=20.0, x_end=40.0),
         ]
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.parse_mouse_target_instruction",
         fake_parse,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.selected_eye_monitor_indices",
         lambda: [1],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.grab_monitor_bgr",
         lambda *_args, **_kwargs: (1, np.zeros((100, 100, 3), dtype=np.uint8)),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.imwrite_bgr",
         lambda *_args, **_kwargs: True,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._collect_monitor_detections",
         lambda *_args, **_kwargs: [det],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._filter_mouse_candidates",
         fake_filter,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.ocr_box_with_spans",
         fake_ocr_with_spans,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.active_monitor_offset",
         lambda _idx: (0, 0),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._run_manager",
         lambda: type(
             "M",
@@ -5799,31 +5941,38 @@ async def test_resolve_mouse_point_scrollbar_track_percent(
     def fake_filter(detections, anchor, nearby, recorded_anchor=False, **_kwargs):
         return [detections[0]], []
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.parse_mouse_target_instruction",
         fake_parse,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.selected_eye_monitor_indices",
         lambda: [1],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.grab_monitor_bgr",
         lambda *_args, **_kwargs: (1, np.zeros((200, 200, 3), dtype=np.uint8)),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.imwrite_bgr",
         lambda *_args, **_kwargs: True,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._collect_monitor_detections",
         lambda *_args, **_kwargs: [det],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._filter_mouse_candidates",
         fake_filter,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._run_manager",
         lambda: type(
             "M",
@@ -5857,21 +6006,23 @@ def _install_find_mouse_point_fakes(
     def fake_parse(instruction: str):
         return ("「網格檢視」圖示", 0, 0, [], None, 0, None)
 
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
-    monkeypatch.setattr(smt, "selected_eye_monitor_indices", lambda: [1])
-    monkeypatch.setattr(smt, "active_monitor_offset", lambda *_a, **_k: (0, 0))
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "selected_eye_monitor_indices", lambda: [1])
+    patch_package_global(monkeypatch, smt, "active_monitor_offset", lambda *_a, **_k: (0, 0))
+    patch_package_global(
+        monkeypatch,
         smt,
         "grab_monitor_bgr",
         lambda *_a, **_k: (1, np.zeros((500, 500, 3), dtype=np.uint8)),
     )
-    monkeypatch.setattr(smt, "imwrite_bgr", lambda *_a, **_k: True)
-    monkeypatch.setattr(smt, "_collect_monitor_detections", lambda *_a, **_k: detections)
+    patch_package_global(monkeypatch, smt, "imwrite_bgr", lambda *_a, **_k: True)
+    patch_package_global(monkeypatch, smt, "_collect_monitor_detections", lambda *_a, **_k: detections)
     monkeypatch.setattr(
         "cua_mcp.gemma_roi_refine.pick_candidate_with_gemma",
         pick,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_run_manager",
         lambda: type(
@@ -6013,8 +6164,8 @@ async def test_find_mouse_point_hit_skips_ui_change_compare(
         calls["fresh"] += 1
         return _ui_change_fingerprint(255)
 
-    monkeypatch.setattr(smt, "_find_mouse_point_attempt", fake_attempt)
-    monkeypatch.setattr(smt, "_fresh_fingerprint_for_compare", fake_fresh)
+    patch_package_global(monkeypatch, smt, "_find_mouse_point_attempt", fake_attempt)
+    patch_package_global(monkeypatch, smt, "_fresh_fingerprint_for_compare", fake_fresh)
     found = await smt.find_mouse_point("將滑鼠移到「目標」文字")
     assert found == (10, 20, {"timing": {}})
     assert calls["attempt"] == 1
@@ -6037,9 +6188,9 @@ async def test_find_mouse_point_ui_change_retry_skipped_when_unchanged(
         calls["fresh"] += 1
         return _ui_change_fingerprint(0)
 
-    monkeypatch.setattr(smt, "_find_mouse_point_attempt", fake_attempt)
-    monkeypatch.setattr(smt, "_fresh_fingerprint_for_compare", fake_fresh)
-    monkeypatch.setattr(smt, "_ui_change_mad", lambda _a, _b: 0.01)
+    patch_package_global(monkeypatch, smt, "_find_mouse_point_attempt", fake_attempt)
+    patch_package_global(monkeypatch, smt, "_fresh_fingerprint_for_compare", fake_fresh)
+    patch_package_global(monkeypatch, smt, "_ui_change_mad", lambda _a, _b: 0.01)
     found = await smt.find_mouse_point("將滑鼠移到「目標」文字")
     assert found is None
     assert calls["attempt"] == 1
@@ -6060,13 +6211,14 @@ async def test_find_mouse_point_ui_change_retries_once_when_changed(
             return None, _ui_change_fingerprint(0)
         return (30, 40, {"timing": {"select_phase": "select"}}), None
 
-    monkeypatch.setattr(smt, "_find_mouse_point_attempt", fake_attempt)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_find_mouse_point_attempt", fake_attempt)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_fresh_fingerprint_for_compare",
         lambda _cw: _ui_change_fingerprint(255),
     )
-    monkeypatch.setattr(smt, "_ui_change_mad", lambda _a, _b: 0.2)
+    patch_package_global(monkeypatch, smt, "_ui_change_mad", lambda _a, _b: 0.2)
     found = await smt.find_mouse_point("將滑鼠移到「目標」文字")
     assert calls["attempt"] == 2
     assert found is not None
@@ -6088,13 +6240,14 @@ async def test_find_mouse_point_ui_change_never_retries_twice(
         calls["attempt"] += 1
         return None, _ui_change_fingerprint(0)
 
-    monkeypatch.setattr(smt, "_find_mouse_point_attempt", fake_attempt)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_find_mouse_point_attempt", fake_attempt)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_fresh_fingerprint_for_compare",
         lambda _cw: _ui_change_fingerprint(255),
     )
-    monkeypatch.setattr(smt, "_ui_change_mad", lambda _a, _b: 0.9)
+    patch_package_global(monkeypatch, smt, "_ui_change_mad", lambda _a, _b: 0.9)
     found = await smt.find_mouse_point("將滑鼠移到「目標」文字")
     assert found is None
     assert calls["attempt"] == 2
@@ -6359,10 +6512,10 @@ async def test_find_mouse_point_efp_path_first_skips_constellation_yolo(
             return uia_bar, "efp_path_hit"
         raise AssertionError("second select with YOLO pool must not run")
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(smt, "_try_uia_first_unique_select", fake_select)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(monkeypatch, smt, "_try_uia_first_unique_select", fake_select)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
     patch_package_global(
         monkeypatch,
         "src.recorder.window_snapshot.ensure_recorded_click_window_on_screen",
@@ -6411,7 +6564,7 @@ async def test_find_mouse_point_replay_geometry_refuses_bare_synth_when_target_m
 
     detections = _geometry_landmark_scene(include_target=False)
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
 
     with smt.require_similarity_match():
         found = await smt.find_mouse_point(
@@ -6453,10 +6606,11 @@ async def test_find_mouse_point_replay_geometry_picks_near_synth(
     far = _detection_from_bbox((400, 400, 16, 16), YOLO_CLASS_INPUT, text="")
     detections.extend([near, far])
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
     # Class-only 「輸入欄」 normally matches every input via similarity; force a
     # soft miss so constellation pick can choose the near box.
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_filter_mouse_candidates",
         lambda dets, _anchor, _nearby, **_kw: (
@@ -6494,8 +6648,9 @@ async def test_find_mouse_point_replay_geometry_refuses_bare_synth_when_peers_fa
         _detection_from_bbox((400, 400, 20, 20), YOLO_CLASS_INPUT, text="")
     )
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_filter_mouse_candidates",
         lambda dets, _anchor, _nearby, **_kw: (
@@ -6534,7 +6689,7 @@ async def test_find_mouse_point_input_hub_efp_miss_commits_geometry(
     far = _detection_from_bbox((400, 400, 16, 16), YOLO_CLASS_INPUT, text="")
     detections.extend([near, far])
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
     patch_package_global(
         monkeypatch,
         "src.recorder.uia_probe.uia_text_element_at_point",
@@ -6595,14 +6750,15 @@ async def test_find_mouse_point_soft_hub_rejects_out_of_bounds_synth(
         "landmark_to_landmark": list(geom.get("landmark_to_landmark") or []),
     }
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
     patch_package_global(
         monkeypatch,
         "src.recorder.uia_probe.uia_text_element_at_point",
         probe_miss,
     )
     # Force synth to a known off-screen point regardless of geometry math.
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_resolve_with_landmark_geometry",
         lambda *_a, **_k: (None, (-1122, 75), "landmark_geometry_synth"),
@@ -6656,14 +6812,15 @@ async def test_find_mouse_point_input_hub_efp_hit_prefers_matching_box(
         return ("label", (0, 0, 1, 1), "text", "其他", "")
 
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
     patch_package_global(
         monkeypatch,
         "src.recorder.uia_probe.uia_text_element_at_point",
         probe,
     )
     # Keep both inputs in the shortlist so EFP can prefer the far Name match.
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_prefilter_anchors_by_nearby",
         lambda anchors, *_a, **_k: list(anchors),
@@ -6717,13 +6874,14 @@ async def test_find_mouse_point_efp_leaf_snap_appends_detection(
         return ("label", (0, 0, 1, 1), "text", "其他", "")
 
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
     patch_package_global(
         monkeypatch,
         "src.recorder.uia_probe.uia_text_element_at_point",
         probe,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_prefilter_anchors_by_nearby",
         lambda anchors, *_a, **_k: list(anchors),
@@ -6772,7 +6930,7 @@ async def test_find_mouse_point_text_hub_efp_miss_still_hard_fails(
         _detection_from_bbox((200, 40, 40, 16), YOLO_CLASS_TEXT, text="下載"),
     ]
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
     patch_package_global(
         monkeypatch,
         "src.recorder.uia_probe.uia_text_element_at_point",
@@ -6805,7 +6963,7 @@ async def test_find_mouse_point_replay_text_miss_fails_without_constellation(
 
     detections = _geometry_landmark_scene(include_target=False)
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
 
     with smt.require_similarity_match():
         found = await smt.find_mouse_point(
@@ -6885,7 +7043,7 @@ async def test_find_mouse_point_replay_text_radius_similarity_prefers_linux_suff
     far_b = _detection_from_bbox((400, 220, 30, 11), YOLO_CLASS_TEXT, text="Linux")
     detections.extend([near_suffix, far_a, far_b])
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
 
     with smt.require_similarity_match():
         found = await smt.find_mouse_point(
@@ -6919,8 +7077,9 @@ async def test_find_mouse_point_replay_text_radius_weak_labels_fall_through_no_s
         _detection_from_bbox((50, 50, 20, 14), YOLO_CLASS_TEXT, text="工程部")
     )
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_filter_mouse_candidates",
         lambda dets, _anchor, _nearby, **_kw: ([], []),
@@ -6955,7 +7114,7 @@ async def test_find_mouse_point_replay_text_radius_exact_beats_suffix_in_circle(
     suffix = _detection_from_bbox((45, 54, 40, 12), YOLO_CLASS_TEXT, text="Linux (5)")
     detections.extend([suffix, exact])
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
 
     with smt.require_similarity_match():
         found = await smt.find_mouse_point(
@@ -7040,10 +7199,11 @@ async def test_find_mouse_point_replay_replaces_llm_pick_with_constellation(
     right = _detection_from_bbox((52, 52, 20, 20), YOLO_CLASS_INPUT, text="")
     detections = _geometry_landmark_scene(include_target=False) + [wrong, right]
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
-    monkeypatch.setattr(smt, "_select_center_with_llm", fake_llm)
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "_select_center_with_llm", fake_llm)
     # Keep both class-matched inputs so constellation chooses among them.
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_prefilter_anchors_by_nearby",
         lambda anchors, *_a, **_k: list(anchors),
@@ -7163,7 +7323,7 @@ async def test_find_mouse_point_replay_offset_uses_constellation_not_pixels(
         _detection_from_bbox((0, 100, 20, 20), YOLO_CLASS_TEXT, text="Ln1"),
     ]
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
 
     with smt.require_similarity_match():
         found = await smt.find_mouse_point(
@@ -7198,11 +7358,13 @@ def test_detect_defer_ocr_skips_recognize_until_finish(
     )
     scores = np.asarray([0.9, 0.9], dtype=np.float32)
     class_ids = np.asarray([YOLO_CLASS_TEXT, YOLO_CLASS_TEXT], dtype=np.int32)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.run_yolo_onnx_end2end",
         lambda *_a, **_k: (xyxy, scores, class_ids),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
         lambda *_a, **_k: [],
     )
@@ -7217,11 +7379,13 @@ def test_detect_defer_ocr_skips_recognize_until_finish(
         ocr_calls.append(list(boxes))
         return [["剩"], ["餘"]][: len(boxes)], 0, len(boxes)
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._recognize_ocr_boxes",
         fake_ocr,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._retry_empty_unknown_icon_ocr",
         lambda _bgr, cands: cands,
     )
@@ -7270,11 +7434,13 @@ def test_detect_defer_ocr_without_pending_out_still_recognizes(
     xyxy = np.asarray([[100, 10, 160, 30]], dtype=np.float32)
     scores = np.asarray([0.9], dtype=np.float32)
     class_ids = np.asarray([YOLO_CLASS_TEXT], dtype=np.int32)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.run_yolo_onnx_end2end",
         lambda *_a, **_k: (xyxy, scores, class_ids),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
         lambda *_a, **_k: [],
     )
@@ -7284,11 +7450,13 @@ def test_detect_defer_ocr_without_pending_out_still_recognizes(
         ocr_calls.append(list(boxes))
         return [["Console"]][: len(boxes)], 0, len(boxes)
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._recognize_ocr_boxes",
         fake_ocr,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._retry_empty_unknown_icon_ocr",
         lambda _bgr, cands: cands,
     )
@@ -7318,7 +7486,7 @@ def test_anchor_suffix_and_uia_control_type_filter(
     )
 
     logs: list[str] = []
-    monkeypatch.setattr(smt, "_log_info", logs.append)
+    patch_package_global(monkeypatch, smt, "_log_info", logs.append)
     from cua_mcp.yolo_onnx import YOLO_CLASS_TEXT
     from src.common.nearby_side import normalize_nearby_hints
 
@@ -7634,7 +7802,7 @@ def test_pick_captured_monitor_for_window_prefers_center(
     def _offset(monitor_index: int | None = None) -> tuple[int, int]:
         return {1: (0, 0), 2: (1920, 0)}.get(int(monitor_index or 1), (0, 0))
 
-    monkeypatch.setattr(smt, "active_monitor_offset", _offset)
+    patch_package_global(monkeypatch, smt, "active_monitor_offset", _offset)
 
     live = type(
         "Live",
@@ -7673,7 +7841,7 @@ def test_pick_captured_monitor_for_window_returns_none_when_off_capture(
     def _offset(monitor_index: int | None = None) -> tuple[int, int]:
         return {1: (1920, -1)}.get(int(monitor_index or 1), (1920, -1))
 
-    monkeypatch.setattr(smt, "active_monitor_offset", _offset)
+    patch_package_global(monkeypatch, smt, "active_monitor_offset", _offset)
 
     live = type(
         "Live",
@@ -7705,7 +7873,7 @@ def test_detections_from_live_uia_snapshot_empty_when_window_misses_capture(
         {"left": 0, "top": 1032, "width": 1920, "height": 48},
     )()
 
-    monkeypatch.setattr(smt, "_pick_captured_monitor_for_window", lambda *_a, **_k: None)
+    patch_package_global(monkeypatch, smt, "_pick_captured_monitor_for_window", lambda *_a, **_k: None)
     assert smt._detections_from_live_uia_snapshot(captured, live, {"texts": []}) == []
 
 
@@ -7721,7 +7889,7 @@ def test_extra_monitor_index_for_click_window_home_rules(
         {"index": 1, "left": 0, "top": 0, "width": 1920, "height": 1080},
         {"index": 2, "left": 1920, "top": 0, "width": 1920, "height": 1080},
     ]
-    monkeypatch.setattr(smt, "monitor_details", lambda: details)
+    patch_package_global(monkeypatch, smt, "monitor_details", lambda: details)
 
     assert smt._extra_monitor_index_for_click_window(None, [1]) is None
     assert smt._extra_monitor_index_for_click_window({"hwnd": 1}, [0]) is None
@@ -7789,11 +7957,12 @@ def test_grab_selected_monitors_appends_home_monitor(
         grabbed.append(int(monitor_index))
         return int(monitor_index), np.zeros((10, 10, 3), dtype=np.uint8)
 
-    monkeypatch.setattr(smt, "selected_eye_monitor_indices", lambda: [1])
-    monkeypatch.setattr(smt, "grab_monitor_bgr", fake_grab)
-    monkeypatch.setattr(smt, "imwrite_bgr", lambda *_a, **_k: True)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "selected_eye_monitor_indices", lambda: [1])
+    patch_package_global(monkeypatch, smt, "grab_monitor_bgr", fake_grab)
+    patch_package_global(monkeypatch, smt, "imwrite_bgr", lambda *_a, **_k: True)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(
+        monkeypatch,
         smt,
         "monitor_details",
         lambda: [
@@ -7894,19 +8063,22 @@ async def test_find_mouse_point_uia_first_hit_skips_ocr(
         finish_calls.append("finish")
         raise AssertionError("soft UIA hit must not finish leftover OCR")
 
-    monkeypatch.setattr(smt, "_capture_and_detect_mouse_candidates", fake_capture)
-    monkeypatch.setattr(smt, "_finish_deferred_ocr_pendings", fake_finish)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_capture_and_detect_mouse_candidates", fake_capture)
+    patch_package_global(monkeypatch, smt, "_finish_deferred_ocr_pendings", fake_finish)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (uia_det, "efp_path_hit"),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "parse_mouse_target_instruction",
         lambda _i: ("「記事本」文字", 0, 0, [], None, 0, None),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_run_manager",
         lambda: type(
@@ -8017,13 +8189,14 @@ async def test_find_mouse_point_uia_first_miss_runs_ocr_then_select(
         gemma_calls.append("gemma")
         raise AssertionError("must not jump to Gemma before OCR fallthrough select")
 
-    monkeypatch.setattr(smt, "_capture_and_detect_mouse_candidates", fake_capture)
-    monkeypatch.setattr(smt, "_finish_deferred_ocr_pendings", fake_finish)
+    patch_package_global(monkeypatch, smt, "_capture_and_detect_mouse_candidates", fake_capture)
+    patch_package_global(monkeypatch, smt, "_finish_deferred_ocr_pendings", fake_finish)
     monkeypatch.setattr(
         "cua_mcp.gemma_roi_refine.pick_candidate_with_gemma",
         fake_gemma,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "parse_mouse_target_instruction",
         lambda _i: (
@@ -8040,8 +8213,9 @@ async def test_find_mouse_point_uia_first_miss_runs_ocr_then_select(
     async def fake_llm(*_a, **_k):
         return 0, "記事本"
 
-    monkeypatch.setattr(smt, "_select_center_with_llm", fake_llm)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_select_center_with_llm", fake_llm)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_run_manager",
         lambda: type(
@@ -8055,7 +8229,7 @@ async def test_find_mouse_point_uia_first_miss_runs_ocr_then_select(
             },
         )(),
     )
-    monkeypatch.setattr(smt, "_write_yolo_ocr_sidecars", lambda *_a, **_k: None)
+    patch_package_global(monkeypatch, smt, "_write_yolo_ocr_sidecars", lambda *_a, **_k: None)
 
     found = await smt.find_mouse_point(
         "將滑鼠移到「記事本」文字（在「Docker」文字的下面）",
@@ -8082,11 +8256,13 @@ def test_detect_defer_ocr_icon_retry_only_on_finish(
     xyxy = np.asarray([[10, 10, 30, 30]], dtype=np.float32)
     scores = np.asarray([0.9], dtype=np.float32)
     class_ids = np.asarray([YOLO_CLASS_ELEMENT], dtype=np.int32)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.run_yolo_onnx_end2end",
         lambda *_a, **_k: (xyxy, scores, class_ids),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
         lambda *_a, **_k: [],
     )
@@ -8095,7 +8271,8 @@ def test_detect_defer_ocr_icon_retry_only_on_finish(
         "src.recorder.uia_probe.list_uia_input_and_scrollbar_boxes_image_local",
         lambda *_a, **_k: ([], [], []),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._recognize_ocr_boxes",
         lambda _b, boxes, modes, **_k: ([""] * len(boxes), 0, len(boxes)),
     )
@@ -8105,7 +8282,8 @@ def test_detect_defer_ocr_icon_retry_only_on_finish(
         retry_calls.append("retry")
         return cands
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._retry_empty_unknown_icon_ocr",
         fake_retry,
     )
@@ -8186,9 +8364,9 @@ async def test_yolo_ocr_replay_uses_efp_repair_without_findall_walk(
             "selection_method": "uia_replay_repair",
         }
 
-    monkeypatch.setattr(smt, "_live_uia_snapshot_for_click_window", fake_snapshot)
-    monkeypatch.setattr(smt, "_capture_and_detect_mouse_candidates", fake_capture)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_live_uia_snapshot_for_click_window", fake_snapshot)
+    patch_package_global(monkeypatch, smt, "_capture_and_detect_mouse_candidates", fake_capture)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
     monkeypatch.setattr(
         "src.recorder.uia_replay_repair.attempt_uia_replay_repair",
         fake_attempt,
@@ -8255,18 +8433,20 @@ async def test_uia_instruction_does_not_replay_repair(
         repair_calls.append("repair")
         return 1, 2, {"selection_method": "uia_replay_repair"}
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [target, *extras],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (target, None),
     )
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
     monkeypatch.setattr(
         "src.recorder.uia_replay_repair.attempt_uia_replay_repair",
         fake_attempt,
@@ -8328,7 +8508,7 @@ def test_yolo_subtargets_inside_uia_filters_and_matches() -> None:
     assert matched == [icon_in]
 
 
-def test_soft_efp_miss_for_painted_icon_scrolling_region() -> None:
+def test_soft_efp_miss_for_painted_icon_scrolling_region(monkeypatch) -> None:
     """Unique checkbox under empty live EFP + Scrolling Region soft-continues."""
     from cua_mcp import select_mouse_target as smt
 
@@ -8348,24 +8528,21 @@ def test_soft_efp_miss_for_painted_icon_scrolling_region() -> None:
     def _patched(x, y, *, point_probe_fn=None):
         return original(x, y, point_probe_fn=monkey_probe)
 
-    smt._probe_efp_leaf_at = _patched  # type: ignore[method-assign]
-    try:
-        assert smt._soft_efp_miss_for_painted_icon(
-            instruction="（YOLO+OCR）「已勾選方框」圖示",
-            anchor="「已勾選方框」圖示",
-            control_type_token="icon",
-            recorded_efp_name="Scrolling Region",
-            anchor_matches=[icon],
-        )
-        assert not smt._soft_efp_miss_for_painted_icon(
-            instruction="（YOLO+OCR）「已勾選方框」圖示",
-            anchor="「已勾選方框」圖示",
-            control_type_token="icon",
-            recorded_efp_name="確定",
-            anchor_matches=[icon],
-        )
-    finally:
-        smt._probe_efp_leaf_at = original  # type: ignore[method-assign]
+    patch_package_global(monkeypatch, smt, "_probe_efp_leaf_at", _patched)
+    assert smt._soft_efp_miss_for_painted_icon(
+        instruction="（YOLO+OCR）「已勾選方框」圖示",
+        anchor="「已勾選方框」圖示",
+        control_type_token="icon",
+        recorded_efp_name="Scrolling Region",
+        anchor_matches=[icon],
+    )
+    assert not smt._soft_efp_miss_for_painted_icon(
+        instruction="（YOLO+OCR）「已勾選方框」圖示",
+        anchor="「已勾選方框」圖示",
+        control_type_token="icon",
+        recorded_efp_name="確定",
+        anchor_matches=[icon],
+    )
 
 
 def test_yolo_subtargets_inside_uia_prefers_exact_hhmm_lookalikes() -> None:
@@ -8528,25 +8705,28 @@ async def test_uia_hit_input_hub_no_unique_twin_keeps_hub(
         }
         return [1], ["shot.png"], [(1, frame)], [], timing
 
-    monkeypatch.setattr(smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_input],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (uia_input, "efp_path_hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_verify_geometry_candidates_with_efp",
         lambda *_a, **_k: (None, None, "miss"),
     )
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction="（YOLO+OCR）將滑鼠移到「Intel」文字，並點擊滑鼠一下。",
@@ -8630,31 +8810,35 @@ async def test_uia_efp_named_input_lone_glyph_keeps_hub_center(
             {**timing_base, "ocr_s": 0.02},
         )
 
-    monkeypatch.setattr(smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_input],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (uia_input, "efp_path_hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(smt, "_finish_deferred_ocr_pendings", fake_finish_ocr)
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(monkeypatch, smt, "_finish_deferred_ocr_pendings", fake_finish_ocr)
     # Every glyph inside the field probes back to the same Edit leaf.
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_verify_geometry_candidates_with_efp",
         lambda *_a, **_k: (glyph_det, (glyph_det.cx, glyph_det.cy), "hit"),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt, "_probe_efp_leaf_at", lambda x, y: ("資料編輯列", "", hub_bbox)
     )
-    monkeypatch.setattr(smt, "_parents_agree_at_point", lambda *_a, **_k: True)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_parents_agree_at_point", lambda *_a, **_k: True)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction="（YOLO+OCR）將滑鼠移到「=SUM(A1:A3)」文字，並點擊滑鼠一下。",
@@ -8731,20 +8915,23 @@ async def test_uia_efp_input_explorer_name_cell_clicks_ocr_twin(
         }
         return [1], ["shot.png"], [(1, frame)], [], timing
 
-    monkeypatch.setattr(smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_input],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (uia_input, "efp_path_hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_finish_deferred_ocr_pendings",
         lambda pendings, *, timing_base, **_k: (
@@ -8756,18 +8943,20 @@ async def test_uia_efp_input_explorer_name_cell_clicks_ocr_twin(
             {**timing_base, "ocr_s": 0.02},
         ),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_verify_geometry_candidates_with_efp",
         lambda *_a, **_k: (filename_det, (filename_det.cx, filename_det.cy), "hit"),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_probe_efp_leaf_at",
         lambda x, y: ("名稱", "活頁簿1.xlsx", hub_bbox),
     )
-    monkeypatch.setattr(smt, "_parents_agree_at_point", lambda *_a, **_k: True)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_parents_agree_at_point", lambda *_a, **_k: True)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction="（YOLO+OCR）將滑鼠移到「活頁簿1.xix」文字，並點擊滑鼠一下。",
@@ -8823,19 +9012,21 @@ async def test_uia_hit_empty_efp_relative_offset_skips_yolo_subtarget(
             "empty-EFP relative-offset must not enter uia_yolo_subtarget YOLO"
         )
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_quote],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (uia_quote, "hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", boom_finish)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", boom_finish)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction=(
@@ -8914,25 +9105,28 @@ async def test_uia_hit_offset_efp_synth_when_in_hub_pool_empty(
             return "文件1", ""
         return "", ""
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_quote],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (uia_quote, "hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(smt, "_probe_efp_name_value_at", fake_probe)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(monkeypatch, smt, "_probe_efp_name_value_at", fake_probe)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_verify_geometry_candidates_with_efp",
         lambda *_a, **_k: (None, (synth_x, synth_y), "synth_hit"),
     )
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction=(
@@ -8997,19 +9191,21 @@ async def test_landmark_efp_synth_hit_commits_not_ocr_scrollbar_twin(
             "EFP synth hit must not enter uia_yolo_subtarget / OCR twin YOLO"
         )
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_scrollbar],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (synth_det, "landmark_efp_synth_hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", boom_finish)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", boom_finish)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction=(
@@ -9072,19 +9268,21 @@ async def test_landmark_efp_neighbor_hit_commits_not_ocr_scrollbar_twin(
             "EFP neighbor hit must not enter uia_yolo_subtarget / OCR twin YOLO"
         )
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_scrollbar],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (neighbor_det, "landmark_efp_neighbor_hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", boom_finish)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", boom_finish)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction=(
@@ -9152,19 +9350,21 @@ async def test_uia_data_item_name_hit_commits_not_ocr_scrollbar_twin(
             "DataItem Name hit must not enter uia_yolo_subtarget / OCR twin YOLO"
         )
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_scrollbar],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (name_det, "uia_data_item_name_hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", boom_finish)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", boom_finish)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction=(
@@ -9241,20 +9441,22 @@ async def test_uia_hit_with_fallback_unique_element_skips_ocr(
         deferred_calls.append("finish_deferred")
         raise AssertionError("unique in-box element must skip OCR")
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_row],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (uia_row, "hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(smt, "_finish_deferred_ocr_pendings", fake_finish_deferred)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(monkeypatch, smt, "_finish_deferred_ocr_pendings", fake_finish_deferred)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction="（YOLO+OCR）將滑鼠移到「資料夾」圖示，並點擊滑鼠一下。",
@@ -9323,20 +9525,22 @@ async def test_uia_hit_with_fallback_unique_text_skips_ocr(
         deferred_calls.append("finish_deferred")
         raise AssertionError("unique in-box text must skip OCR")
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_row],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (uia_row, "hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(smt, "_finish_deferred_ocr_pendings", fake_finish_deferred)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(monkeypatch, smt, "_finish_deferred_ocr_pendings", fake_finish_deferred)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction="（YOLO+OCR）將滑鼠移到「龜速的網域」文字，並點擊滑鼠一下。",
@@ -9425,20 +9629,22 @@ async def test_uia_hit_with_fallback_ambiguous_keeps_uia_center(
             timing["vision_path"] = vision_path
         return [icon_a, icon_b], timing
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_row],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (uia_row, "hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(smt, "_finish_deferred_ocr_pendings", fake_finish_deferred)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(monkeypatch, smt, "_finish_deferred_ocr_pendings", fake_finish_deferred)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction="（YOLO+OCR）將滑鼠移到「展開節點」圖示，並點擊滑鼠一下。",
@@ -9520,16 +9726,18 @@ async def _find_point_with_hub_twin(
             timing["vision_path"] = vision_path
         return list(deferred_result or []), timing
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt, "_uia_only_detections_for_click_window", lambda *_a, **_k: [uia_row]
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt, "_try_uia_first_unique_select", lambda *_a, **_k: (uia_row, "hit")
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(smt, "_finish_deferred_ocr_pendings", fake_finish_deferred)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(monkeypatch, smt, "_finish_deferred_ocr_pendings", fake_finish_deferred)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     with bind_yolo_ocr_fallbacks([fallback]):
         found = await smt.find_mouse_point(
@@ -9792,20 +10000,23 @@ async def test_uia_efp_hit_coreinput_soft_miss_keeps_uia_center(
     def fake_probe(x: int, y: int):
         return ("CoreInput", "", (675, 49, 832, 810))
 
-    monkeypatch.setattr(smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_leaf],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (uia_leaf, "efp_path_hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_finish_deferred_ocr_pendings",
         lambda pendings, *, timing_base, **_k: (
@@ -9820,14 +10031,15 @@ async def test_uia_efp_hit_coreinput_soft_miss_keeps_uia_center(
             {**timing_base, "ocr_s": 0.02},
         ),
     )
-    monkeypatch.setattr(smt, "_verify_geometry_candidates_with_efp", fake_verify)
-    monkeypatch.setattr(smt, "_probe_efp_leaf_at", fake_probe)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_verify_geometry_candidates_with_efp", fake_verify)
+    patch_package_global(monkeypatch, smt, "_probe_efp_leaf_at", fake_probe)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_parents_agree_at_point",
         lambda *_a, **_k: True,
     )
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction="（YOLO+OCR）將滑鼠移到「控制台」文字，並點擊滑鼠一下。",
@@ -9905,37 +10117,42 @@ async def test_efp_path_hit_unique_twin_applies_twin_relative_offset(
         frame = np.zeros((1080, 3840, 3), dtype=np.uint8)
         return [1], ["shot.png"], [(1, frame)], [], timing
 
-    monkeypatch.setattr(smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [hub],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (hub, "efp_path_hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_finish_deferred_ocr_pendings",
         lambda pendings, *, timing_base: ([twin], {**timing_base, "ocr_s": 0.02}),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_verify_geometry_candidates_with_efp",
         lambda pool, *, synth, geom_det, recorded_name, recorded_value, **_k: (
             (pool[0], (pool[0].cx, pool[0].cy), "hit") if pool else (None, None, "miss")
         ),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_probe_efp_leaf_at",
         lambda x, y: ("空白活頁簿", "", tuple(hub.bbox)),
     )
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction=(
@@ -10020,20 +10237,23 @@ async def test_efp_path_hit_twin_offset_clamped_into_hub(
         frame = np.zeros((400, 400, 3), dtype=np.uint8)
         return [1], ["shot.png"], [(1, frame)], [], timing
 
-    monkeypatch.setattr(smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [hub],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (hub, "efp_path_hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_finish_deferred_ocr_pendings",
         lambda pendings, *, timing_base, vision_path=None: (
@@ -10041,19 +10261,21 @@ async def test_efp_path_hit_twin_offset_clamped_into_hub(
             {**timing_base, "ocr_s": 0.02},
         ),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_verify_geometry_candidates_with_efp",
         lambda pool, *, synth, geom_det, recorded_name, recorded_value, **_k: (
             (pool[0], (pool[0].cx, pool[0].cy), "hit") if pool else (None, None, "miss")
         ),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_probe_efp_leaf_at",
         lambda x, y: ("空白活頁簿", "", tuple(hub.bbox)),
     )
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction=(
@@ -10141,20 +10363,23 @@ async def test_efp_path_hit_no_unique_twin_clears_twin_offset(
         frame = np.zeros((400, 400, 3), dtype=np.uint8)
         return [1], ["shot.png"], [(1, frame)], [], timing
 
-    monkeypatch.setattr(smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [hub],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (hub, "efp_path_hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_finish_deferred_ocr_pendings",
         lambda pendings, *, timing_base: (
@@ -10169,17 +10394,19 @@ async def test_efp_path_hit_no_unique_twin_clears_twin_offset(
             {**timing_base, "ocr_s": 0.02},
         ),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_verify_geometry_candidates_with_efp",
         lambda *_a, **_k: (None, None, "miss"),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_probe_efp_leaf_at",
         lambda x, y: ("空白活頁簿", "", tuple(hub.bbox)),
     )
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction=(
@@ -10254,20 +10481,23 @@ async def test_anchor_efp_pick_unique_twin_applies_twin_offset(
         frame = np.zeros((400, 400, 3), dtype=np.uint8)
         return [1], ["shot.png"], [(1, frame)], [hub, twin], timing
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(smt, "_capture_and_detect_mouse_candidates", fake_finish)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(monkeypatch, smt, "_capture_and_detect_mouse_candidates", fake_finish)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (None, "miss"),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_verify_geometry_candidates_with_efp",
         lambda pool, *, synth, geom_det, recorded_name, recorded_value, **_k: (
@@ -10276,17 +10506,19 @@ async def test_anchor_efp_pick_unique_twin_applies_twin_offset(
             "hit",
         ),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_probe_efp_leaf_at",
         lambda x, y, **_k: ("空白活頁簿", "", tuple(hub.bbox)),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_parents_agree_at_point",
         lambda *_a, **_k: True,
     )
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction=(
@@ -10365,20 +10597,22 @@ async def test_uia_efp_soft_miss_empty_pool_keeps_uia_center(
         frame = np.zeros((400, 600, 3), dtype=np.uint8)
         return [1], ["shot.png"], [(1, frame)], [], timing
 
-    monkeypatch.setattr(smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_leaf],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (uia_leaf, "landmark_efp_hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction="（YOLO+OCR）將滑鼠移到「控制台」文字，並點擊滑鼠一下。",
@@ -10450,20 +10684,22 @@ async def test_landmark_efp_hit_soft_miss_empty_pool_keeps_uia_center(
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
         return [1], ["shot.png"], [(1, frame)], [], timing
 
-    monkeypatch.setattr(smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_hub],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (uia_hub, "landmark_efp_hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction="（YOLO+OCR）將滑鼠移到「16」文字，並點擊滑鼠一下。",
@@ -10550,27 +10786,30 @@ async def test_empty_in_hub_yolo_retry_then_unique_box(
         }
         return [1], ["shot.png"], [(1, frame)], [], timing
 
-    monkeypatch.setattr(smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_leaf],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (uia_leaf, "hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_finish_deferred_ocr_pendings",
         lambda *_a, **_k: (_ for _ in ()).throw(
             AssertionError("unique in-hub text must skip OCR")
         ),
     )
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction="（YOLO+OCR）將滑鼠移到「控制台」文字，並點擊滑鼠一下。",
@@ -10640,20 +10879,22 @@ async def test_uia_hit_with_fallback_unique_element_skips_ocr_despite_text_nearb
         deferred_calls.append("finish_deferred")
         raise AssertionError("unique in-box 圖示 must skip OCR despite text nearby")
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_row],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (uia_row, "hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(smt, "_finish_deferred_ocr_pendings", fake_finish_deferred)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(monkeypatch, smt, "_finish_deferred_ocr_pendings", fake_finish_deferred)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction="（YOLO+OCR）將滑鼠移到「資料夾」圖示，並點擊滑鼠一下。",
@@ -10729,20 +10970,22 @@ async def test_uia_hit_with_fallback_unique_text_skips_ocr_despite_icon_nearby(
         deferred_calls.append("finish_deferred")
         raise AssertionError("unique in-box 文字 must skip OCR despite icon nearby")
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_btn],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (uia_btn, "hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(smt, "_finish_deferred_ocr_pendings", fake_finish_deferred)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(monkeypatch, smt, "_finish_deferred_ocr_pendings", fake_finish_deferred)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction="（YOLO+OCR）將滑鼠移到「取消」文字，並點擊滑鼠一下。",
@@ -10826,20 +11069,22 @@ async def test_uia_hit_with_fallback_multiple_texts_finishes_ocr(
             timing["vision_path"] = vision_path
         return [cancel_text, other_text], timing
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_btn],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (uia_btn, "hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(smt, "_finish_deferred_ocr_pendings", fake_finish_deferred)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(monkeypatch, smt, "_finish_deferred_ocr_pendings", fake_finish_deferred)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction="（YOLO+OCR）將滑鼠移到「取消」文字，並點擊滑鼠一下。",
@@ -11028,20 +11273,22 @@ async def test_uia_yolo_subtarget_unique_text_from_debug_layers_without_pending(
         deferred_calls.append("finish_deferred")
         raise AssertionError("unique debug-layer text must skip OCR")
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_btn],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (uia_btn, "hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(smt, "_finish_deferred_ocr_pendings", fake_finish_deferred)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(monkeypatch, smt, "_finish_deferred_ocr_pendings", fake_finish_deferred)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction="（YOLO+OCR）將滑鼠移到「取消」文字，並點擊滑鼠一下。",
@@ -11088,19 +11335,21 @@ async def test_uia_hit_without_fallback_still_skips_yolo(
         finish_calls.append("finish")
         raise AssertionError("UIA hit without fallback must skip YOLO")
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_row],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (uia_row, "hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     found = await smt.find_mouse_point(
         "（UIA）將滑鼠移到「記事本」文字",
@@ -11167,15 +11416,16 @@ async def test_uia_empty_constellation_desktop_uses_ocr_fallback(
             },
         )
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(smt, "_uia_only_detections_for_click_window", fake_uia)
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(monkeypatch, smt, "_uia_only_detections_for_click_window", fake_uia)
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (None, "landmark_efp_miss"),
     )
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
     patch_package_global(
         monkeypatch,
         "src.recorder.window_snapshot.ensure_recorded_click_window_on_screen",
@@ -11246,10 +11496,10 @@ async def test_uia_empty_non_desktop_missing_window_still_raises(
     def fake_finish(*_a, **_k):
         raise ValueError(CLICK_WINDOW_MISS_MESSAGE)
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(smt, "_uia_only_detections_for_click_window", lambda *_a, **_k: [])
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(monkeypatch, smt, "_uia_only_detections_for_click_window", lambda *_a, **_k: [])
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
     patch_package_global(
         monkeypatch,
         "src.recorder.window_snapshot.ensure_recorded_click_window_on_screen",
@@ -11326,10 +11576,10 @@ async def test_uia_empty_without_ocr_fallback_falls_through_to_yolo(
             },
         )
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(smt, "_uia_only_detections_for_click_window", lambda *_a, **_k: [])
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(monkeypatch, smt, "_uia_only_detections_for_click_window", lambda *_a, **_k: [])
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
     patch_package_global(
         monkeypatch,
         "src.recorder.window_snapshot.ensure_recorded_click_window_on_screen",
@@ -11387,13 +11637,14 @@ async def test_ui_change_retry_preserves_ocr_fallback_slot(
             return None, _ui_change_fingerprint(0)
         return (11, 22, {"timing": {"select_phase": "select"}}), None
 
-    monkeypatch.setattr(smt, "_find_mouse_point_attempt", fake_attempt)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_find_mouse_point_attempt", fake_attempt)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_fresh_fingerprint_for_compare",
         lambda _cw: _ui_change_fingerprint(255),
     )
-    monkeypatch.setattr(smt, "_ui_change_mad", lambda _a, _b: 0.2)
+    patch_package_global(monkeypatch, smt, "_ui_change_mad", lambda _a, _b: 0.2)
     patch_package_global(
         monkeypatch,
         "src.recorder.window_snapshot.ensure_recorded_click_window_on_screen",
@@ -11469,24 +11720,28 @@ async def test_uia_hub_offset_onto_nested_icon_clicks_icon_center_once(
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
         return [1], ["shot.png"], [(1, frame)], [], timing
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt, "_uia_only_detections_for_click_window", lambda *_a, **_k: [hub]
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt, "_try_uia_first_unique_select", lambda *_a, **_k: (hub, "hit")
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(
+        monkeypatch,
         smt, "_yolo_boxes_inside_uia_for_classes", lambda *_a, **_k: [icon]
     )
     # Live EFP at the icon center reports the textbox (it sits under the icon).
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_probe_efp_leaf_at",
         lambda *_a, **_k: (efp_name, "", (903, 400, 150, 13)),
     )
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction=(
@@ -11566,7 +11821,8 @@ async def test_yolo_fallthrough_parents_miss_returns_none(
         frame = np.zeros((880, 1918, 3), dtype=np.uint8)
         return [1], ["shot.png"], [(1, frame)], [ocr], timing
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_grab_selected_monitors",
         lambda *_a, **_k: (
@@ -11576,26 +11832,30 @@ async def test_yolo_fallthrough_parents_miss_returns_none(
             0.01,
         ),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(smt, "_capture_and_detect_mouse_candidates", fake_finish)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(monkeypatch, smt, "_capture_and_detect_mouse_candidates", fake_finish)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (None, "efp_path_miss"),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_verify_geometry_candidates_with_efp",
         lambda *_a, **_k: (None, None, "miss"),
     )
     # Soft Name/Value so select_unique runs; parents still veto at final gate.
-    monkeypatch.setattr(smt, "_efp_gate_required_for_hub", lambda **_k: False)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_efp_gate_required_for_hub", lambda **_k: False)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_probe_efp_leaf_at",
         lambda x, y, **_k: (
@@ -11604,13 +11864,15 @@ async def test_yolo_fallthrough_parents_miss_returns_none(
             (970, 207, 118, 10),
         ),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_parents_agree_at_point",
         lambda *_a, **_k: False,
     )
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(
+        monkeypatch,
         smt,
         "similarity_match_required",
         lambda: True,
@@ -11679,7 +11941,8 @@ async def test_yolo_fallthrough_parents_agree_commits(
         frame = np.zeros((880, 1918, 3), dtype=np.uint8)
         return [1], ["shot.png"], [(1, frame)], [ocr], timing
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_grab_selected_monitors",
         lambda *_a, **_k: (
@@ -11689,25 +11952,29 @@ async def test_yolo_fallthrough_parents_agree_commits(
             0.01,
         ),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(smt, "_capture_and_detect_mouse_candidates", fake_finish)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(monkeypatch, smt, "_capture_and_detect_mouse_candidates", fake_finish)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (None, "efp_path_miss"),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_verify_geometry_candidates_with_efp",
         lambda *_a, **_k: (None, None, "miss"),
     )
-    monkeypatch.setattr(smt, "_efp_gate_required_for_hub", lambda **_k: False)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_efp_gate_required_for_hub", lambda **_k: False)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_probe_efp_leaf_at",
         lambda x, y, **_k: (
@@ -11716,13 +11983,14 @@ async def test_yolo_fallthrough_parents_agree_commits(
             tuple(ocr.bbox),
         ),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_parents_agree_at_point",
         lambda *_a, **_k: True,
     )
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
-    monkeypatch.setattr(smt, "similarity_match_required", lambda: True)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "similarity_match_required", lambda: True)
 
     fallback = YoloOcrMoveFallback(
         instruction=(
@@ -11819,9 +12087,9 @@ def test_detect_mouse_targets_keeps_side_by_side_overlapping_elements_separate(
         seen_ocr_boxes.extend(boxes)
         return ["" for _ in boxes], 0, len(boxes)
 
-    monkeypatch.setattr(smt, "run_yolo_onnx_end2end", lambda *_a, **_k: (xyxy, scores, cls_ids))
-    monkeypatch.setattr(smt, "_recognize_ocr_boxes", fake_recognize)
-    monkeypatch.setattr(smt, "_retry_empty_unknown_icon_ocr", lambda *_a, **_k: 0)
+    patch_package_global(monkeypatch, smt, "run_yolo_onnx_end2end", lambda *_a, **_k: (xyxy, scores, cls_ids))
+    patch_package_global(monkeypatch, smt, "_recognize_ocr_boxes", fake_recognize)
+    patch_package_global(monkeypatch, smt, "_retry_empty_unknown_icon_ocr", lambda *_a, **_k: 0)
 
     smt._detect_mouse_targets_from_bgr(bgr, refine_with_uia=False)
 

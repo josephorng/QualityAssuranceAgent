@@ -41,6 +41,7 @@ from cua_mcp.select_mouse_target import (
     _try_uia_first_unique_select,
     _verify_geometry_candidates_with_efp,
 )
+from package_patch import patch_package_global
 
 
 def _det(
@@ -259,7 +260,8 @@ def test_verify_miss_logs_live_efp_name_value(monkeypatch) -> None:
             return ("label", None, "text", "Excel", "")
         return ("label", None, "text", "任務列", "")
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._log_info",
         lambda msg: logs.append(str(msg)),
     )

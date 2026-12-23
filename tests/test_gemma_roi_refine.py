@@ -18,6 +18,7 @@ from cua_mcp.gemma_roi_refine import (
 from cua_mcp.screen_context import ScreenContext
 from cua_mcp.select_ui_element import UiDetection
 from cua_mcp.visual_mouse import resolve_visual_mouse_point
+from package_patch import patch_package_global
 
 
 def test_clamp_norm() -> None:
@@ -138,7 +139,8 @@ async def test_resolve_target_via_gemma_roi_maps_crop_detection(
         return 0, "custodian", chosen
 
     monkeypatch.setattr("cua_mcp.gemma_roi_refine.ask_gemma_target_roi", fake_roi)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._detect_mouse_targets_from_bgr",
         fake_detect,
     )
@@ -206,7 +208,8 @@ async def test_resolve_target_via_gemma_roi_returns_none_when_empty(
         }
 
     monkeypatch.setattr("cua_mcp.gemma_roi_refine.ask_gemma_target_roi", fake_roi)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._detect_mouse_targets_from_bgr",
         lambda *_a, **_k: [],
     )
@@ -268,9 +271,10 @@ async def test_find_mouse_point_stage_a_on_similarity_miss(
         assert candidates == [det]
         return 0, "fuzzy match", det
 
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
-    monkeypatch.setattr(smt, "selected_eye_monitor_indices", lambda: [1])
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "selected_eye_monitor_indices", lambda: [1])
+    patch_package_global(
+        monkeypatch,
         smt,
         "_run_manager",
         lambda: type(
@@ -288,14 +292,16 @@ async def test_find_mouse_point_stage_a_on_similarity_miss(
             },
         )(),
     )
-    monkeypatch.setattr(smt, "grab_monitor_bgr", lambda *_a, **_k: (1, np.zeros((50, 50, 3), dtype=np.uint8)))
-    monkeypatch.setattr(smt, "imwrite_bgr", lambda *_a, **_k: True)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "grab_monitor_bgr", lambda *_a, **_k: (1, np.zeros((50, 50, 3), dtype=np.uint8)))
+    patch_package_global(monkeypatch, smt, "imwrite_bgr", lambda *_a, **_k: True)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_collect_monitor_detections",
         lambda *_a, **_k: [det],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_filter_mouse_candidates",
         lambda *_a, **_k: ([], []),
@@ -334,9 +340,10 @@ async def test_find_mouse_point_replay_skips_visual_fallback_on_similarity_miss(
     async def fake_pick(*_a, **_k):
         raise AssertionError("visual one-pass fallback must not run during replay")
 
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
-    monkeypatch.setattr(smt, "selected_eye_monitor_indices", lambda: [1])
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "selected_eye_monitor_indices", lambda: [1])
+    patch_package_global(
+        monkeypatch,
         smt,
         "_run_manager",
         lambda: type(
@@ -354,10 +361,10 @@ async def test_find_mouse_point_replay_skips_visual_fallback_on_similarity_miss(
             },
         )(),
     )
-    monkeypatch.setattr(smt, "grab_monitor_bgr", lambda *_a, **_k: (1, np.zeros((50, 50, 3), dtype=np.uint8)))
-    monkeypatch.setattr(smt, "imwrite_bgr", lambda *_a, **_k: True)
-    monkeypatch.setattr(smt, "_collect_monitor_detections", lambda *_a, **_k: [det])
-    monkeypatch.setattr(smt, "_filter_mouse_candidates", lambda *_a, **_k: ([], []))
+    patch_package_global(monkeypatch, smt, "grab_monitor_bgr", lambda *_a, **_k: (1, np.zeros((50, 50, 3), dtype=np.uint8)))
+    patch_package_global(monkeypatch, smt, "imwrite_bgr", lambda *_a, **_k: True)
+    patch_package_global(monkeypatch, smt, "_collect_monitor_detections", lambda *_a, **_k: [det])
+    patch_package_global(monkeypatch, smt, "_filter_mouse_candidates", lambda *_a, **_k: ([], []))
     monkeypatch.setattr("cua_mcp.gemma_roi_refine.pick_candidate_with_gemma", fake_pick)
 
     with smt.require_similarity_match():
@@ -394,9 +401,10 @@ async def test_find_mouse_point_stage_b_when_no_detections(
             },
         )
 
-    monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
-    monkeypatch.setattr(smt, "selected_eye_monitor_indices", lambda: [1])
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "parse_mouse_target_instruction", fake_parse)
+    patch_package_global(monkeypatch, smt, "selected_eye_monitor_indices", lambda: [1])
+    patch_package_global(
+        monkeypatch,
         smt,
         "_run_manager",
         lambda: type(
@@ -414,9 +422,10 @@ async def test_find_mouse_point_stage_b_when_no_detections(
             },
         )(),
     )
-    monkeypatch.setattr(smt, "grab_monitor_bgr", lambda *_a, **_k: (1, np.zeros((50, 50, 3), dtype=np.uint8)))
-    monkeypatch.setattr(smt, "imwrite_bgr", lambda *_a, **_k: True)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "grab_monitor_bgr", lambda *_a, **_k: (1, np.zeros((50, 50, 3), dtype=np.uint8)))
+    patch_package_global(monkeypatch, smt, "imwrite_bgr", lambda *_a, **_k: True)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_collect_monitor_detections",
         lambda *_a, **_k: [],

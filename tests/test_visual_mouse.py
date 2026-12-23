@@ -10,6 +10,7 @@ from cua_mcp.select_ui_element import UiDetection
 from cua_mcp.tools import TOOL_FUNCTIONS, get_mode_tool_functions
 from cua_mcp.visual_mouse import resolve_visual_mouse_point
 from src.common.runtime_context import RUNTIME_COMMAND_MODE_ENV, SMART_MODE_ENV
+from package_patch import patch_package_global
 
 
 @pytest.mark.asyncio
@@ -166,19 +167,23 @@ async def test_visual_mouse_runs_similar_function_describe_for_peers(
             },
         )(),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._write_indexed_bbox_overlay_images",
         lambda *_a, **_k: ["shot.png"],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._describe_ui_candidate_functions",
         fake_describe,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._select_center_with_functions",
         fake_repick,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._log_info",
         lambda *_a, **_k: None,
     )

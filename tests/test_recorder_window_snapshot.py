@@ -4856,7 +4856,8 @@ def test_click_focus_replay_matches_misses_and_skips_unreadable(monkeypatch) -> 
     assert reason == "window verify missed focused: 財產編號"
 
     logs: list[str] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "cua_mcp.select_mouse_target._log_info",
         lambda message: logs.append(str(message)),
     )

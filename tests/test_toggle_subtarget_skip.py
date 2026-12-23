@@ -19,6 +19,7 @@ from cua_mcp.select_mouse_target import (
 )
 from src.brain.module import BrainModule
 from src.hand.module import ExecutionResult
+from package_patch import patch_package_global
 
 
 def _det(
@@ -231,20 +232,22 @@ async def _find_toggle_target(
         )
         return [labeled], {"capture_s": 0.01, "ocr_s": 0.0, "total_s": 0.05}
 
-    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, smt, "_grab_selected_monitors", fake_grab)
+    patch_package_global(
+        monkeypatch,
         smt,
         "_uia_only_detections_for_click_window",
         lambda *_a, **_k: [uia_row],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         smt,
         "_try_uia_first_unique_select",
         lambda *_a, **_k: (uia_row, "hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
-    monkeypatch.setattr(smt, "_finish_deferred_ocr_pendings", fake_finish_deferred)
-    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+    patch_package_global(monkeypatch, smt, "_finish_captured_mouse_candidates", fake_finish)
+    patch_package_global(monkeypatch, smt, "_finish_deferred_ocr_pendings", fake_finish_deferred)
+    patch_package_global(monkeypatch, smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
         instruction=f"（YOLO+OCR）將滑鼠移到「{target_icon}」圖示，並點擊滑鼠一下。",

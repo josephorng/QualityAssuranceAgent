@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import cua_mcp.select_mouse_target as smt
+from package_patch import patch_package_global
 
 
 def test_scan_skipped_for_button_target() -> None:
@@ -134,7 +135,7 @@ def test_yolo_prefetch_hit_and_miss(monkeypatch) -> None:
     import numpy as np
 
     calls: list = []
-    monkeypatch.setattr(smt, "run_yolo_onnx_end2end", _fake_yolo(calls))
+    patch_package_global(monkeypatch, smt, "run_yolo_onnx_end2end", _fake_yolo(calls))
     bgr = np.zeros((100, 120, 3), dtype=np.uint8)
     pf = smt._YoloPrefetch(bgr, (10, 20, 50, 40), 0.25)
     assert pf.matches(bgr, (10, 20, 50, 40), 0.25)
@@ -152,7 +153,7 @@ def test_detect_uses_prefetch_instead_of_inline_yolo(monkeypatch) -> None:
     import numpy as np
 
     calls: list = []
-    monkeypatch.setattr(smt, "run_yolo_onnx_end2end", _fake_yolo(calls))
+    patch_package_global(monkeypatch, smt, "run_yolo_onnx_end2end", _fake_yolo(calls))
     bgr = np.zeros((100, 120, 3), dtype=np.uint8)
     crop = (10, 20, 50, 40)
     pf = smt._YoloPrefetch(bgr, crop, smt.DEFAULT_CONF_YOLOV26_END2END)
@@ -171,7 +172,7 @@ def test_detect_falls_back_inline_on_mismatch_and_failure(monkeypatch) -> None:
     import numpy as np
 
     calls: list = []
-    monkeypatch.setattr(smt, "run_yolo_onnx_end2end", _fake_yolo(calls))
+    patch_package_global(monkeypatch, smt, "run_yolo_onnx_end2end", _fake_yolo(calls))
     bgr = np.zeros((100, 120, 3), dtype=np.uint8)
     crop = (10, 20, 50, 40)
     pf = smt._YoloPrefetch(bgr, crop, smt.DEFAULT_CONF_YOLOV26_END2END)
@@ -188,10 +189,10 @@ def test_detect_falls_back_inline_on_mismatch_and_failure(monkeypatch) -> None:
     def _boom(*_a, **_k):
         raise RuntimeError("triton down")
 
-    monkeypatch.setattr(smt, "run_yolo_onnx_end2end", _boom)
+    patch_package_global(monkeypatch, smt, "run_yolo_onnx_end2end", _boom)
     bad = smt._YoloPrefetch(bgr, crop, smt.DEFAULT_CONF_YOLOV26_END2END)
     assert isinstance(bad._future.exception(timeout=5), RuntimeError)
-    monkeypatch.setattr(smt, "run_yolo_onnx_end2end", _fake_yolo(calls))
+    patch_package_global(monkeypatch, smt, "run_yolo_onnx_end2end", _fake_yolo(calls))
     calls.clear()
     smt._detect_mouse_targets_from_bgr(
         bgr, yolo_crop_roi=crop, yolo_prefetch=bad, refine_with_uia=False

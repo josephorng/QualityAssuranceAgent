@@ -521,7 +521,8 @@ def _brain() -> Any:
 async def test_retry_set_recorded_scroll_forwards_host(monkeypatch: pytest.MonkeyPatch) -> None:
     brain = _brain()
     calls: list[dict[str, Any]] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.set_scroll_percents",
         lambda **kw: calls.append(dict(kw)) or True,
     )

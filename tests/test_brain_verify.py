@@ -22,6 +22,7 @@ from src.common.prompting import get_prompt
 from src.common.run_state import step_artifact_name
 from src.common.runtime_context import SKIP_VERIFICATION_ENV
 from src.recorder.window_snapshot import WindowInfo
+from package_patch import patch_package_global
 
 
 def _brain_for_process_step(*, max_step_attempts: int = 0) -> BrainModule:
@@ -115,8 +116,8 @@ async def test_process_step_reloads_after_started_at(monkeypatch) -> None:
     monkeypatch.setattr(run_control, "notify_active_step", track_notify)
     monkeypatch.setattr(run_control, "publish_script_steps", track_publish)
     # process_step imports these names on the brain module.
-    monkeypatch.setattr("src.brain.module.notify_active_step", track_notify)
-    monkeypatch.setattr("src.brain.module.publish_script_steps", track_publish)
+    patch_package_global(monkeypatch, "src.brain.module.notify_active_step", track_notify)
+    patch_package_global(monkeypatch, "src.brain.module.publish_script_steps", track_publish)
     brain.reload_pending_recording_steps = track_reload
 
     result = await brain.process_step()
@@ -185,9 +186,9 @@ async def test_process_step_skip_verification_advances_without_checks(monkeypatc
     def _must_not_snapshot() -> list[WindowInfo]:
         raise AssertionError("window snapshot should not run")
 
-    monkeypatch.setattr("src.brain.module.snapshot_top_level_windows", _must_not_snapshot)
+    patch_package_global(monkeypatch, "src.brain.module.snapshot_top_level_windows", _must_not_snapshot)
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain.process_step()
 
@@ -372,7 +373,7 @@ async def test_process_step_continue_only_on_fail_retries_then_advances(
     async def _sleep(seconds: float) -> None:
         sleeps.append(seconds)
 
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", _sleep)
+    monkeypatch.setattr("asyncio.sleep", _sleep)
 
     result = await brain.process_step()
 
@@ -400,8 +401,8 @@ async def test_process_step_continue_only_on_fail_times_out(monkeypatch) -> None
     async def _sleep(seconds: float) -> None:
         clock["t"] += seconds
 
-    monkeypatch.setattr("src.brain.module.perf_counter", _perf)
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", _sleep)
+    patch_package_global(monkeypatch, "src.brain.module.perf_counter", _perf)
+    monkeypatch.setattr("asyncio.sleep", _sleep)
 
     result = await brain.process_step()
 
@@ -537,11 +538,12 @@ async def test_process_step_window_verify_miss_stashes_deferred_verify(
     brain.script_baseline_after_paths = [None, None, None]
     brain.script_window_verifies = [{}, _disappeared_flyout_verify(), {}]
     brain.loop = AsyncMock(return_value=True)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         lambda: [_flyout_window()],
     )
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", AsyncMock())
+    monkeypatch.setattr("asyncio.sleep", AsyncMock())
 
     result = await brain.process_step()
 
@@ -571,7 +573,8 @@ async def test_process_step_deferred_verify_pass_advances_without_loop(
     )
     brain.loop = AsyncMock(return_value=True)
     # After countdown the flyout is gone → appeared/disappeared predicate passes.
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         lambda: [],
     )
@@ -607,11 +610,12 @@ async def test_process_step_deferred_verify_fail_falls_through_to_full_retry(
     )
     brain.loop = AsyncMock(return_value=True)
     # Still present after countdown → deferred miss, then full retry also misses.
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         lambda: [_flyout_window()],
     )
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", AsyncMock())
+    monkeypatch.setattr("asyncio.sleep", AsyncMock())
 
     result = await brain.process_step()
 
@@ -690,7 +694,7 @@ async def test_process_step_empty_window_verify_still_auto_advances(monkeypatch)
     brain.script_window_verifies = [{}, {}, {}]
     brain.loop = AsyncMock(return_value=True)
     snapshot = MagicMock(return_value=[_flyout_window()])
-    monkeypatch.setattr("src.brain.module.snapshot_top_level_windows", snapshot)
+    patch_package_global(monkeypatch, "src.brain.module.snapshot_top_level_windows", snapshot)
 
     result = await brain.process_step()
 
@@ -710,17 +714,19 @@ async def test_process_step_window_verify_miss_retries_clearly_unmet(monkeypatch
     brain.script_baseline_after_paths = [None, None, None]
     brain.script_window_verifies = [{}, _disappeared_flyout_verify(), {}]
     brain.loop = AsyncMock(return_value=True)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         lambda: [_flyout_window()],
     )
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     def _signals_must_not_run(*_args: object, **_kwargs: object) -> dict[str, object]:
         raise AssertionError("signal snapshot is not used for a window-list predicate")
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.capture_replay_after_signals",
         _signals_must_not_run,
     )
@@ -750,11 +756,13 @@ async def test_process_step_foreground_miss_retries_clearly_unmet(monkeypatch) -
     }
     brain.script_window_verifies = [{}, {"foreground": chrome}, {}]
     brain.loop = AsyncMock(return_value=True)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         lambda: [_flyout_window()],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.capture_replay_after_signals",
         lambda _recorded, _press_point=None: {
             "foreground": {
@@ -765,7 +773,7 @@ async def test_process_step_foreground_miss_retries_clearly_unmet(monkeypatch) -
         },
     )
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain.process_step()
 
@@ -786,16 +794,18 @@ async def test_process_step_clipboard_miss_retries_clearly_unmet(monkeypatch) ->
     brain.script_baseline_after_paths = [None, None, None]
     brain.script_window_verifies = [{}, {"clipboard": "copied text"}, {}]
     brain.loop = AsyncMock(return_value=True)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         lambda: [_flyout_window()],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.capture_replay_after_signals",
         lambda _recorded, _press_point=None: {"clipboard": "something else"},
     )
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain.process_step()
 
@@ -858,12 +868,13 @@ async def test_process_step_window_verify_polls_until_appeared(
         assert snapshots
         return snapshots.pop(0)
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         _next_snapshot,
     )
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain.process_step()
 
@@ -888,12 +899,13 @@ async def test_process_step_window_verify_fails_only_at_2x_settle(
     brain.script_baseline_after_paths = [None, None, None]
     brain.script_window_verifies = [{}, _appeared_word_verify(), {}]
     brain.loop = AsyncMock(return_value=True)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         lambda: [],
     )
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain.process_step()
 
@@ -921,12 +933,13 @@ async def test_process_step_appeared_without_settle_uses_poll_floor(
     brain.script_baseline_after_paths = [None, None, None]
     brain.script_window_verifies = [{}, _appeared_word_verify(), {}]
     brain.loop = AsyncMock(return_value=True)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         lambda: [],
     )
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain.process_step()
 
@@ -963,12 +976,13 @@ async def test_process_step_disappeared_without_settle_uses_poll_floor(
         assert snapshots
         return snapshots.pop(0)
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         _next_snapshot,
     )
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain.process_step()
 
@@ -993,12 +1007,13 @@ async def test_process_step_disappeared_without_settle_fails_at_poll_deadline(
     brain.script_baseline_after_paths = [None, None, None]
     brain.script_window_verifies = [{}, _disappeared_flyout_verify(), {}]
     brain.loop = AsyncMock(return_value=True)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         lambda: [_flyout_window()],
     )
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain.process_step()
 
@@ -1036,7 +1051,8 @@ async def test_process_step_window_verify_polls_until_foreground(
     search = _search_foreground()
     brain.script_window_verifies = [{}, {"foreground": search}, {}]
     brain.loop = AsyncMock(return_value=True)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         lambda: [_flyout_window()],
     )
@@ -1055,12 +1071,13 @@ async def test_process_step_window_verify_polls_until_foreground(
         assert signal_samples
         return signal_samples.pop(0)
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.capture_replay_after_signals",
         _next_signals,
     )
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain.process_step()
 
@@ -1084,7 +1101,7 @@ async def test_process_step_fixed_gap_when_window_verify_empty(monkeypatch) -> N
     brain.script_window_verifies = [{}, {}, {}]
     brain.loop = AsyncMock(return_value=True)
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain.process_step()
 
@@ -1104,7 +1121,7 @@ async def test_process_step_fixed_gap_with_expected_outcome_no_baseline(
     brain.script_baseline_after_paths = [None, None, None]
     brain.loop = AsyncMock(return_value=True)
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain.process_step()
 
@@ -1140,7 +1157,7 @@ async def test_process_step_defers_after_to_next_before(monkeypatch) -> None:
 
     brain.loop = AsyncMock(side_effect=_loop_marks_pending)
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain.process_step()
 
@@ -1215,12 +1232,13 @@ async def test_process_step_window_verify_success_defers_after_to_next_before(
         assert snapshots
         return snapshots.pop(0)
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         _next_snapshot,
     )
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain.process_step()
 
@@ -1254,12 +1272,13 @@ async def test_process_step_stops_when_script_retry_limit_reached(
     brain.manager.require_paths.return_value.root = tmp_path
     brain.script_window_verifies = [{}, _disappeared_flyout_verify(), {}]
     brain.loop = AsyncMock(return_value=True)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         lambda: [_flyout_window()],
     )
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain.process_step()
 
@@ -1289,11 +1308,12 @@ async def test_process_step_retry_limit_ignores_in_flight_transcript(
     brain.manager.require_paths.return_value.root = tmp_path
     brain.script_window_verifies = [{}, _disappeared_flyout_verify(), {}]
     brain.loop = AsyncMock(return_value=True)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         lambda: [_flyout_window()],
     )
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", AsyncMock())
+    monkeypatch.setattr("asyncio.sleep", AsyncMock())
 
     result = await brain.process_step()
 
@@ -1315,12 +1335,13 @@ async def test_process_step_allows_retry_below_script_limit(
     brain.manager.require_paths.return_value.root = tmp_path
     brain.script_window_verifies = [{}, _disappeared_flyout_verify(), {}]
     brain.loop = AsyncMock(return_value=True)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         lambda: [_flyout_window()],
     )
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain.process_step()
 
@@ -1395,7 +1416,7 @@ def _record_close_hwnds(monkeypatch: pytest.MonkeyPatch) -> list[int]:
         closed.append(int(hwnd))
         return {"hwnd": int(hwnd), "matched_title": "Word", "status": "closed"}
 
-    monkeypatch.setattr("src.brain.module.close_hwnd", _close)
+    patch_package_global(monkeypatch, "src.brain.module.close_hwnd", _close)
     return closed
 
 
@@ -1416,9 +1437,9 @@ async def test_disappeared_close_retry_closes_window_and_advances(
         assert snapshots
         return snapshots.pop(0)
 
-    monkeypatch.setattr("src.brain.module.snapshot_top_level_windows", _next_snapshot)
+    patch_package_global(monkeypatch, "src.brain.module.snapshot_top_level_windows", _next_snapshot)
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
     closed = _record_close_hwnds(monkeypatch)
     transcript: list[dict] = []
 
@@ -1450,12 +1471,13 @@ async def test_disappeared_close_retry_stops_at_extended_deadline(
     brain = _brain_for_process_step()
     brain.script_window_verifies = [{}, _word_disappeared_verify(), {}]
     _loop_marks_close_windows(brain)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         lambda: [_word_window()],
     )
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
     closed = _record_close_hwnds(monkeypatch)
 
     result = await brain.process_step()
@@ -1492,9 +1514,9 @@ async def test_disappeared_close_retry_skips_splash_title(
         assert snapshots
         return snapshots.pop(0)
 
-    monkeypatch.setattr("src.brain.module.snapshot_top_level_windows", _next_snapshot)
+    patch_package_global(monkeypatch, "src.brain.module.snapshot_top_level_windows", _next_snapshot)
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
     closed = _record_close_hwnds(monkeypatch)
 
     result = await brain.process_step()
@@ -1518,9 +1540,9 @@ async def test_disappeared_close_retry_skips_when_window_already_gone(
         assert snapshots
         return snapshots.pop(0)
 
-    monkeypatch.setattr("src.brain.module.snapshot_top_level_windows", _next_snapshot)
+    patch_package_global(monkeypatch, "src.brain.module.snapshot_top_level_windows", _next_snapshot)
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
     closed = _record_close_hwnds(monkeypatch)
 
     result = await brain.process_step()
@@ -1544,13 +1566,13 @@ async def test_disappeared_close_retry_ignores_close_error_and_continues(
         assert snapshots
         return snapshots.pop(0)
 
-    monkeypatch.setattr("src.brain.module.snapshot_top_level_windows", _next_snapshot)
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", AsyncMock())
+    patch_package_global(monkeypatch, "src.brain.module.snapshot_top_level_windows", _next_snapshot)
+    monkeypatch.setattr("asyncio.sleep", AsyncMock())
 
     def _close(_hwnd: int) -> dict[str, object]:
         raise ValueError("no window with hwnd 42")
 
-    monkeypatch.setattr("src.brain.module.close_hwnd", _close)
+    patch_package_global(monkeypatch, "src.brain.module.close_hwnd", _close)
     transcript: list[dict] = []
 
     def _capture(messages: list[dict], *_args: object, **_kwargs: object) -> None:
@@ -1583,11 +1605,13 @@ async def test_foreground_miss_does_not_retry_close(monkeypatch) -> None:
         {},
     ]
     _loop_marks_close_windows(brain)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         lambda: [_flyout_window()],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.capture_replay_after_signals",
         lambda _recorded, _press_point=None: {
             "foreground": {
@@ -1598,7 +1622,7 @@ async def test_foreground_miss_does_not_retry_close(monkeypatch) -> None:
         },
     )
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
     closed = _record_close_hwnds(monkeypatch)
 
     await brain.process_step()
@@ -1613,12 +1637,13 @@ async def test_appeared_miss_does_not_retry_close(monkeypatch) -> None:
     brain = _brain_for_process_step()
     brain.script_window_verifies = [{}, _appeared_word_verify(), {}]
     _loop_marks_close_windows(brain)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         lambda: [],
     )
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
     closed = _record_close_hwnds(monkeypatch)
 
     await brain.process_step()
@@ -1635,12 +1660,13 @@ async def test_disappeared_miss_without_close_windows_only_polls(
     brain = _brain_for_process_step()
     brain.script_window_verifies = [{}, _word_disappeared_verify(), {}]
     brain.loop = AsyncMock(return_value=True)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         lambda: [_word_window()],
     )
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
     closed = _record_close_hwnds(monkeypatch)
 
     result = await brain.process_step()
@@ -1680,18 +1706,20 @@ async def test_process_step_click_focus_miss_retries(monkeypatch) -> None:
         {},
     ]
     brain.loop = AsyncMock(return_value=True)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         lambda: [],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.capture_replay_after_signals",
         lambda _recorded, _press_point=None: {
             "focused": {"name": "尺寸", "control_type": "input"},
         },
     )
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain.process_step()
 
@@ -1714,15 +1742,17 @@ async def test_process_step_unreadable_click_focus_advances(monkeypatch) -> None
         {},
     ]
     brain.loop = AsyncMock(return_value=True)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.snapshot_top_level_windows",
         lambda: [],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.capture_replay_after_signals",
         lambda _recorded, _press_point=None: {"focused": None},
     )
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", AsyncMock())
+    monkeypatch.setattr("asyncio.sleep", AsyncMock())
 
     result = await brain.process_step()
 

@@ -19,6 +19,7 @@ from src.common.instruction_tool_cache import (
 )
 from src.common.models import ExecutionResult
 from src.common.runtime_context import USE_TOOL_CACHE_ENV
+from package_patch import patch_package_global
 
 
 STEP_0_MESSAGES: list[dict[str, Any]] = [
@@ -205,9 +206,10 @@ async def test_loop_uses_recording_cache_even_when_tool_cache_flag_off(
             return recording_calls if instr == instruction else None
         raise AssertionError("global instruction cache must not be consulted")
 
-    monkeypatch.setattr("src.brain.module.lookup_tool_calls", _lookup)
+    patch_package_global(monkeypatch, "src.brain.module.lookup_tool_calls", _lookup)
     chat_messages = AsyncMock()
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.get_llm_client", lambda: MagicMock(chat_messages=chat_messages)
     )
 
@@ -307,9 +309,10 @@ async def test_loop_prefers_recording_cache_over_global(
             return recording_calls if instr == instruction else None
         return global_calls if instr == instruction else None
 
-    monkeypatch.setattr("src.brain.module.lookup_tool_calls", _lookup)
+    patch_package_global(monkeypatch, "src.brain.module.lookup_tool_calls", _lookup)
     chat_messages = AsyncMock()
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.get_llm_client", lambda: MagicMock(chat_messages=chat_messages)
     )
 
@@ -377,9 +380,10 @@ async def test_loop_falls_through_to_global_when_recording_cache_misses(
             return None
         return global_calls if instr == instruction else None
 
-    monkeypatch.setattr("src.brain.module.lookup_tool_calls", _lookup)
+    patch_package_global(monkeypatch, "src.brain.module.lookup_tool_calls", _lookup)
     chat_messages = AsyncMock()
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.get_llm_client", lambda: MagicMock(chat_messages=chat_messages)
     )
 
@@ -417,12 +421,13 @@ async def test_loop_uses_cache_without_llm(monkeypatch: pytest.MonkeyPatch) -> N
     brain._save_step_messages = MagicMock()
     brain._current_goal = MagicMock(return_value="goal")
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.lookup_tool_calls",
         lambda instruction, path=None: cached if instruction == "goal" else None,
     )
     chat_messages = AsyncMock()
-    monkeypatch.setattr("src.brain.module.get_llm_client", lambda: MagicMock(chat_messages=chat_messages))
+    patch_package_global(monkeypatch, "src.brain.module.get_llm_client", lambda: MagicMock(chat_messages=chat_messages))
 
     assert await brain.loop() is True
     chat_messages.assert_not_called()
@@ -461,7 +466,8 @@ async def test_loop_falls_back_to_llm_when_cache_replay_fails(monkeypatch: pytes
     brain._save_step_messages = MagicMock()
     brain._current_goal = MagicMock(return_value="goal")
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.lookup_tool_calls",
         lambda instruction, path=None: cached if instruction == "goal" else None,
     )
@@ -472,8 +478,8 @@ async def test_loop_falls_back_to_llm_when_cache_replay_fails(monkeypatch: pytes
     )
     chat_messages = AsyncMock(return_value=response)
     brain.ollama = MagicMock(chat_messages=chat_messages)
-    monkeypatch.setattr("src.brain.module.get_prompt", lambda name: "prompt {task}")
-    monkeypatch.setattr("src.brain.module.upsert_tool_calls", MagicMock())
+    patch_package_global(monkeypatch, "src.brain.module.get_prompt", lambda name: "prompt {task}")
+    patch_package_global(monkeypatch, "src.brain.module.upsert_tool_calls", MagicMock())
 
     assert await brain.loop() is True
     chat_messages.assert_awaited()
@@ -522,15 +528,17 @@ async def test_loop_fails_step_when_cache_replay_anchor_misses(
     brain._save_step_messages = MagicMock()
     brain._current_goal = MagicMock(return_value="將滑鼠移到「檢視」文字，並點擊滑鼠一下。")
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.lookup_tool_calls",
         lambda instruction, path=None: cached if instruction == brain._current_goal() else None,
     )
     chat_messages = AsyncMock()
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.brain.module.get_llm_client", lambda: MagicMock(chat_messages=chat_messages)
     )
-    monkeypatch.setattr("src.brain.module.get_prompt", lambda name: "prompt {task}")
+    patch_package_global(monkeypatch, "src.brain.module.get_prompt", lambda name: "prompt {task}")
 
     assert await brain.loop() is False
     chat_messages.assert_not_called()
@@ -565,8 +573,8 @@ async def test_loop_marks_step_failed_from_structured_outcome(
         content='{"status":"failed","reason":"target not found on screen"}',
     )
     brain.ollama = MagicMock(chat_messages=AsyncMock(return_value=response))
-    monkeypatch.setattr("src.brain.module.get_prompt", lambda name: "prompt {task}")
-    monkeypatch.setattr("src.brain.module.lookup_tool_calls", lambda _instruction, path=None: None)
+    patch_package_global(monkeypatch, "src.brain.module.get_prompt", lambda name: "prompt {task}")
+    patch_package_global(monkeypatch, "src.brain.module.lookup_tool_calls", lambda _instruction, path=None: None)
 
     assert await brain.loop() is False
 
@@ -632,9 +640,9 @@ async def test_loop_rejects_completed_after_unresolved_tool_failure(
     )
     chat_messages = AsyncMock(side_effect=[tool_response, finish_response])
     brain.ollama = MagicMock(chat_messages=chat_messages)
-    monkeypatch.setattr("src.brain.module.get_prompt", lambda name: "prompt {task}")
-    monkeypatch.setattr("src.brain.module.lookup_tool_calls", lambda _instruction, path=None: None)
-    monkeypatch.setattr("src.brain.module.upsert_tool_calls", MagicMock())
+    patch_package_global(monkeypatch, "src.brain.module.get_prompt", lambda name: "prompt {task}")
+    patch_package_global(monkeypatch, "src.brain.module.lookup_tool_calls", lambda _instruction, path=None: None)
+    patch_package_global(monkeypatch, "src.brain.module.upsert_tool_calls", MagicMock())
 
     assert await brain.loop() is False
     brain._hand.execute_tool_command.assert_awaited_once()
@@ -724,10 +732,10 @@ async def test_loop_allows_completed_after_failed_tool_is_retried_successfully(
     )
     chat_messages = AsyncMock(side_effect=[first_tools, retry_tools, finish_response])
     brain.ollama = MagicMock(chat_messages=chat_messages)
-    monkeypatch.setattr("src.brain.module.get_prompt", lambda name: "prompt {task}")
-    monkeypatch.setattr("src.brain.module.lookup_tool_calls", lambda _instruction, path=None: None)
+    patch_package_global(monkeypatch, "src.brain.module.get_prompt", lambda name: "prompt {task}")
+    patch_package_global(monkeypatch, "src.brain.module.lookup_tool_calls", lambda _instruction, path=None: None)
     upsert = MagicMock()
-    monkeypatch.setattr("src.brain.module.upsert_tool_calls", upsert)
+    patch_package_global(monkeypatch, "src.brain.module.upsert_tool_calls", upsert)
 
     assert await brain.loop() is True
     assert brain._hand.execute_tool_command.await_count == 3
@@ -773,9 +781,9 @@ async def test_loop_treats_finish_tool_call_as_step_outcome(
         ],
     )
     brain.ollama = MagicMock(chat_messages=AsyncMock(return_value=finish_tool))
-    monkeypatch.setattr("src.brain.module.get_prompt", lambda name: "prompt {task}")
-    monkeypatch.setattr("src.brain.module.lookup_tool_calls", lambda _instruction, path=None: None)
-    monkeypatch.setattr("src.brain.module.upsert_tool_calls", MagicMock())
+    patch_package_global(monkeypatch, "src.brain.module.get_prompt", lambda name: "prompt {task}")
+    patch_package_global(monkeypatch, "src.brain.module.lookup_tool_calls", lambda _instruction, path=None: None)
+    patch_package_global(monkeypatch, "src.brain.module.upsert_tool_calls", MagicMock())
 
     assert await brain.loop() is True
     brain._hand.execute_tool_command.assert_not_awaited()
@@ -846,9 +854,9 @@ async def test_loop_ignores_finish_when_mixed_with_real_tools(
     brain.ollama = MagicMock(
         chat_messages=AsyncMock(side_effect=[mixed, completed])
     )
-    monkeypatch.setattr("src.brain.module.get_prompt", lambda name: "prompt {task}")
-    monkeypatch.setattr("src.brain.module.lookup_tool_calls", lambda _instruction, path=None: None)
-    monkeypatch.setattr("src.brain.module.upsert_tool_calls", MagicMock())
+    patch_package_global(monkeypatch, "src.brain.module.get_prompt", lambda name: "prompt {task}")
+    patch_package_global(monkeypatch, "src.brain.module.lookup_tool_calls", lambda _instruction, path=None: None)
+    patch_package_global(monkeypatch, "src.brain.module.upsert_tool_calls", MagicMock())
 
     assert await brain.loop() is True
     brain._hand.execute_tool_command.assert_awaited_once()

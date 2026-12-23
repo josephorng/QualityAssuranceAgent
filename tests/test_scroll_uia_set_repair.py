@@ -106,7 +106,7 @@ async def test_poll_window_verify_scroll_set_once_then_advances(
     set_mock = AsyncMock(return_value=True)
     brain._retry_set_recorded_scroll = set_mock  # type: ignore[method-assign]
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain._poll_window_verify(
         [],
@@ -138,7 +138,7 @@ async def test_poll_window_verify_scroll_set_at_most_once(
     set_mock = AsyncMock(return_value=False)
     brain._retry_set_recorded_scroll = set_mock  # type: ignore[method-assign]
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain._poll_window_verify(
         [],
@@ -172,7 +172,7 @@ async def test_poll_window_verify_skips_set_for_non_scroll_miss(
     set_mock = AsyncMock(return_value=True)
     brain._retry_set_recorded_scroll = set_mock  # type: ignore[method-assign]
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain._poll_window_verify(
         [],
@@ -278,7 +278,7 @@ async def test_retry_set_recorded_scroll_passes_axes(monkeypatch) -> None:
         calls.append(dict(kwargs))
         return True
 
-    monkeypatch.setattr("src.brain.module.set_scroll_percents", _fake_set)
+    patch_package_global(monkeypatch, "src.brain.module.set_scroll_percents", _fake_set)
 
     ok = await brain._retry_set_recorded_scroll(
         {"scroll": {"vertical": 0.0, "horizontal": 12.5}}
@@ -304,7 +304,7 @@ async def test_retry_set_recorded_scroll_absolute_for_range_value(monkeypatch) -
         calls.append(dict(kwargs))
         return True
 
-    monkeypatch.setattr("src.brain.module.set_scroll_percents", _fake_set)
+    patch_package_global(monkeypatch, "src.brain.module.set_scroll_percents", _fake_set)
 
     ok = await brain._retry_set_recorded_scroll(
         {"scroll": {"vertical": 890.0}, "scroll_source": "range_value"}
@@ -332,7 +332,7 @@ async def test_retry_set_recorded_scroll_absolute_for_value_pattern(
         calls.append(dict(kwargs))
         return True
 
-    monkeypatch.setattr("src.brain.module.set_scroll_percents", _fake_set)
+    patch_package_global(monkeypatch, "src.brain.module.set_scroll_percents", _fake_set)
 
     ok = await brain._retry_set_recorded_scroll(
         {"scroll": {"vertical": 21.0}, "scroll_source": "value_pattern"}
@@ -568,7 +568,7 @@ async def test_retry_set_recorded_scroll_host_only_never_uses_a_point(
         calls.append(dict(kwargs))
         return True
 
-    monkeypatch.setattr("src.brain.module.set_scroll_percents", _fake_set)
+    patch_package_global(monkeypatch, "src.brain.module.set_scroll_percents", _fake_set)
 
     ok = await brain._retry_set_recorded_scroll(
         {"scroll": {"vertical": 13.8}, "scroll_host": dict(_HOST)},
@@ -593,7 +593,7 @@ async def test_retry_set_recorded_scroll_host_only_without_host_fails(
 ) -> None:
     brain = _brain()
     set_mock = MagicMock(return_value=True)
-    monkeypatch.setattr("src.brain.module.set_scroll_percents", set_mock)
+    patch_package_global(monkeypatch, "src.brain.module.set_scroll_percents", set_mock)
 
     ok = await brain._retry_set_recorded_scroll(
         {"scroll": {"vertical": 13.8}}, host_only=True

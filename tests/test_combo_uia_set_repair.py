@@ -275,7 +275,7 @@ async def test_poll_window_verify_combo_set_once_then_advances(
     set_mock = AsyncMock(return_value=True)
     brain._retry_set_recorded_combo = set_mock  # type: ignore[method-assign]
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain._poll_window_verify(
         [],
@@ -307,7 +307,7 @@ async def test_poll_window_verify_combo_set_at_most_once(
     set_mock = AsyncMock(return_value=False)
     brain._retry_set_recorded_combo = set_mock  # type: ignore[method-assign]
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain._poll_window_verify(
         [],
@@ -341,7 +341,7 @@ async def test_poll_window_verify_skips_combo_set_for_non_combo_miss(
     set_mock = AsyncMock(return_value=True)
     brain._retry_set_recorded_combo = set_mock  # type: ignore[method-assign]
     sleep_mock = AsyncMock()
-    monkeypatch.setattr("src.brain.module.asyncio.sleep", sleep_mock)
+    monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
     result = await brain._poll_window_verify(
         [],
@@ -417,7 +417,7 @@ async def test_retry_set_recorded_combo_prefers_set_value(monkeypatch) -> None:
         calls.append(dict(kwargs))
         return True
 
-    monkeypatch.setattr("src.brain.module.set_combo_value", _fake_set)
+    patch_package_global(monkeypatch, "src.brain.module.set_combo_value", _fake_set)
 
     ok = await brain._retry_set_recorded_combo(
         {"combo_value": "Taipei", "combo_list_item_name": "Taipei"}
@@ -443,8 +443,8 @@ async def test_retry_set_recorded_combo_commits_open_popup_with_enter(monkeypatc
         calls.append(dict(kwargs))
         return True
 
-    monkeypatch.setattr("src.brain.module.set_combo_value", _fake_set)
-    monkeypatch.setattr("src.brain.module.combo_popup_open_at", lambda _pin: True)
+    patch_package_global(monkeypatch, "src.brain.module.set_combo_value", _fake_set)
+    patch_package_global(monkeypatch, "src.brain.module.combo_popup_open_at", lambda _pin: True)
     monkeypatch.setattr("pyautogui.press", lambda key: pressed.append(key))
 
     ok = await brain._retry_set_recorded_combo({"combo_value": "Taipei"})

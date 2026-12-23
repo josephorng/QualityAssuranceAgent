@@ -150,7 +150,7 @@ def test_worker_idle_efp_stores_full_payload(tmp_path: Path) -> None:
             "src.recorder.uia_probe.element_from_point_name_value",
             return_value=payload,
         ),
-        patch(
+        patch_package(
             "src.recorder.capture.resolve_click_window",
             return_value=click_win,
         ),
@@ -203,11 +203,11 @@ def test_worker_pending_left_press_idle_fallback(tmp_path: Path) -> None:
     session._idle_efp_payload = idle
     session._idle_efp_cursor_xy = (40, 70)
     with (
-        patch(
+        patch_package(
             "src.recorder.capture.resolve_click_window",
             return_value=click_win,
         ),
-        patch(
+        patch_package(
             "src.recorder.capture._finalize_screenshot",
             return_value=("shot.jpeg", 1, (0, 0)),
         ),
@@ -341,7 +341,7 @@ def test_worker_pending_left_press_live_probe_on_flyout_stale_idle(
     session._left_press_click_windows[1] = flyout
     session._left_press_captures[1] = (None, None)
     with (
-        patch(
+        patch_package(
             "src.recorder.capture._finalize_screenshot",
             return_value=("shot.jpeg", 1, (0, 0)),
         ),
@@ -393,11 +393,11 @@ def test_worker_pending_left_press_keeps_live_when_idle_far(tmp_path: Path) -> N
     session._idle_efp_payload = idle
     session._idle_efp_cursor_xy = (210, 210)
     with (
-        patch(
+        patch_package(
             "src.recorder.capture.resolve_click_window",
             return_value=click_win,
         ),
-        patch(
+        patch_package(
             "src.recorder.capture._finalize_screenshot",
             return_value=("shot.jpeg", 1, (0, 0)),
         ),
@@ -468,11 +468,11 @@ def test_worker_pending_right_press_idle_fallback(tmp_path: Path) -> None:
     session._idle_efp_payload = idle
     session._idle_efp_cursor_xy = (15, 15)
     with (
-        patch(
+        patch_package(
             "src.recorder.capture.resolve_click_window",
             return_value=click_win,
         ),
-        patch(
+        patch_package(
             "src.recorder.capture._finalize_screenshot",
             return_value=("shot.jpeg", 1, (0, 0)),
         ),
@@ -541,7 +541,7 @@ def test_flush_pending_right_preserves_efp_for_emit(tmp_path: Path) -> None:
     assert job.press_seq == 2
     assert job.event_index == 1
 
-    with patch(
+    with patch_package(
         "src.recorder.capture._finalize_screenshot",
         return_value=("screenshots/event_001.jpeg", 2, (0, 0)),
     ):

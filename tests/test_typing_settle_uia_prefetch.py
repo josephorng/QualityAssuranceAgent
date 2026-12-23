@@ -26,7 +26,7 @@ def test_schedule_pre_key_settle_enqueues_without_findall(tmp_path: Path) -> Non
 
     with (
         patch.object(session, "_enqueue", side_effect=_enqueue),
-        patch("src.recorder.capture._PRE_KEY_SETTLE_S", 0.01),
+        patch_package("src.recorder.capture._PRE_KEY_SETTLE_S", 0.01),
     ):
         session._schedule_pre_key_settle()
         assert session._pending_pre_key_timer is not None

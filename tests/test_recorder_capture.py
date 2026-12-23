@@ -23,6 +23,8 @@ from src.recorder.capture import (
 from src.recorder.focus_point import TypingFocus
 from src.recorder.models import hydrate_window_snapshot_debug
 from src.recorder.window_snapshot import ClickWindowInfo, WindowInfo, window_verify_from_debug
+from package_patch import patch_package_global
+from package_patch import patch_package
 
 
 def _hydrated_event_debug(run_dir: Path, event_index: int) -> tuple[dict, dict]:
@@ -74,44 +76,44 @@ def _default_capture_window_patches():
         lang_id=0x0409, chinese_mode=False, conversion=0, opened=False
     )
 
-    with patch("src.recorder.capture.mouse.Listener", DummyListener), patch(
-        "src.recorder.capture.keyboard.Listener",
+    with patch("pynput.mouse.Listener", DummyListener), patch(
+        "pynput.keyboard.Listener",
         DummyListener,
-    ), patch(
+    ), patch_package(
         # Avoid host AV/policy hook probes failing unit tests.
         "src.recorder.capture._probe_input_hooks",
         return_value=[],
-    ), patch("src.recorder.capture.snapshot_top_level_windows", return_value=[]), patch(
+    ), patch_package("src.recorder.capture.snapshot_top_level_windows", return_value=[]), patch_package(
         "src.recorder.capture.settle_delay_for_click",
         return_value=0.0,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.resolve_typing_focus",
         side_effect=_fake_resolve_typing_focus,
-    ), patch(
+    ), patch_package(
         # Debug focus sampling is separate from typing focus; keep it off by default.
         "src.recorder.capture.sample_focused_element",
         return_value=None,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.sample_debug_focus_rect",
         return_value=None,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_slow_signals",
         return_value={},
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_fast_signals",
         return_value={},
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_step_signals",
         return_value={},
     ), patch(
         "src.recorder.verify_signals.capture_signals.read_uia_for_kind",
         return_value={},
-    ), patch(
+    ), patch_package(
         # Simulated clicks do not hold the real OS button; keep presses sticky
         # unless a test explicitly patches a missed-up (False).
         "src.recorder.capture._os_mouse_button_down",
         return_value=True,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.read_ime_input_state",
         return_value=_ime_en,
     ):
@@ -145,7 +147,7 @@ def _left_click(session: RecordingSession, x: int, y: int) -> None:
 def test_left_drag_records_single_drag_event(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -187,10 +189,10 @@ def test_drag_records_press_and_release_click_windows(tmp_path) -> None:
         )
 
     session = RecordingSession(runs_root=tmp_path)
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.resolve_click_window",
         side_effect=_window_at,
     ):
@@ -215,7 +217,7 @@ def test_drag_records_press_and_release_click_windows(tmp_path) -> None:
 def test_small_move_still_records_click(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -240,7 +242,7 @@ def test_drag_returning_near_start_records_click(tmp_path) -> None:
     """Interim movement arms drag, but release near press → click."""
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -267,7 +269,7 @@ def test_left_up_inside_ignore_rect_still_releases_tracked_press(tmp_path) -> No
     session = RecordingSession(runs_root=tmp_path)
     ignore = (500, 500, 200, 200)  # covers (550, 550)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -298,13 +300,13 @@ def test_os_reconcile_missed_left_up_emits_click_not_drag(tmp_path) -> None:
     """If OS says left is up while we track a press, synthesize up at press point."""
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._os_mouse_button_down",
         return_value=False,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._STICKY_PRESS_OS_TRUST_AFTER_S",
         0.0,
     ):
@@ -335,10 +337,10 @@ def test_os_reconcile_missed_left_up_never_becomes_hold(tmp_path) -> None:
     """Synthesized ups measure sticky duration, not a real hold — always click."""
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._os_mouse_button_down",
         return_value=False,
     ):
@@ -363,10 +365,10 @@ def test_key_reconciles_sticky_left_press_as_click_before_text(tmp_path) -> None
     """Missed up + typing: OS-up reconcile on first key emits click, then text."""
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._os_mouse_button_down",
         return_value=False,
     ):
@@ -398,10 +400,10 @@ def test_os_reconcile_keeps_real_drag_when_button_still_down(tmp_path) -> None:
     """OS still down + far move + far release → drag (unchanged)."""
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._os_mouse_button_down",
         return_value=True,
     ):
@@ -426,7 +428,7 @@ def test_keyboard_events_not_filtered_by_ignore_rect(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
     hub_rect = (0, 0, 2000, 1200)
 
-    with _default_capture_window_patches(), patch("src.recorder.capture.pyautogui.position", return_value=type("P", (), {"x": 100, "y": 100})()), patch(
+    with _default_capture_window_patches(), patch("pyautogui.position", return_value=type("P", (), {"x": 100, "y": 100})()), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -446,13 +448,13 @@ def test_event_timestamp_is_captured_before_worker_persistence(tmp_path) -> None
     session = RecordingSession(runs_root=tmp_path)
     captured_items = []
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
         session.start()
         try:
-            with patch.object(session, "_enqueue", side_effect=captured_items.append), patch(
+            with patch.object(session, "_enqueue", side_effect=captured_items.append), patch_package(
                 "src.recorder.capture.utc_now_iso",
                 return_value="2026-07-30T03:00:03.125000+00:00",
             ):
@@ -488,9 +490,9 @@ def test_typing_burst_coalesced_into_one_event(tmp_path) -> None:
         return str(path), 1, (0, 0)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=track_point,
     ), patch.object(
@@ -539,9 +541,9 @@ def test_numpad_vk_keys_recorded_as_text_input(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -588,12 +590,12 @@ def test_numpad_arrow_scans_record_digits_when_numlock_on(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._numlock_on",
         return_value=True,
     ):
@@ -625,12 +627,12 @@ def test_numpad_scan_stays_arrow_when_numlock_off(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._numlock_on",
         return_value=False,
     ):
@@ -654,12 +656,12 @@ def test_extended_arrow_scan_stays_arrow_when_numlock_on(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._numlock_on",
         return_value=True,
     ):
@@ -684,12 +686,12 @@ def test_vk_packet_scan_is_not_a_numpad_digit(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._numlock_on",
         return_value=True,
     ):
@@ -713,12 +715,12 @@ def test_key_up_does_not_consume_following_numpad_press(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._numlock_on",
         return_value=True,
     ):
@@ -743,12 +745,12 @@ def test_alt_numpad_hotkey_uses_digit_token(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._numlock_on",
         return_value=True,
     ):
@@ -775,9 +777,9 @@ def test_ctrl_letter_hotkey_uses_letter_not_control_char(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -803,9 +805,9 @@ def test_ctrl_c_hotkey_from_control_char_only(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -830,9 +832,9 @@ def test_shift_letter_records_as_text_input(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -859,9 +861,9 @@ def test_shift_symbol_records_as_text_input(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -886,9 +888,9 @@ def test_shift_tab_still_hotkey(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -913,9 +915,9 @@ def test_ctrl_shift_letter_still_hotkey(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -942,9 +944,9 @@ def test_ctrl_shift_r_recording_toggle_is_not_recorded(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -968,7 +970,7 @@ def test_mouse_click_inside_any_ignore_rect_is_skipped(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
     rects = [(0, 0, 100, 100), (800, 800, 100, 100)]
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -992,12 +994,12 @@ def test_ctrl_v_with_text_records_as_text_input(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.read_clipboard_text",
         return_value="hello world",
     ):
@@ -1033,12 +1035,12 @@ def test_ctrl_v_reads_clipboard_off_the_hook_thread(tmp_path) -> None:
         return "X"
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.read_clipboard_text",
         side_effect=_blocked_paste,
     ):
@@ -1069,12 +1071,12 @@ def test_ctrl_v_empty_clipboard_stays_hotkey(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.read_clipboard_text",
         return_value="",
     ):
@@ -1098,9 +1100,9 @@ def test_ctrl_v_clipboard_read_failure_stays_hotkey(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ), patch(
@@ -1127,12 +1129,12 @@ def test_ctrl_shift_v_with_text_records_as_text_input(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.read_clipboard_text",
         return_value="plain text",
     ):
@@ -1158,12 +1160,12 @@ def test_paste_coalesces_with_prior_typing(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.read_clipboard_text",
         return_value=" world",
     ):
@@ -1188,7 +1190,7 @@ def test_paste_coalesces_with_prior_typing(tmp_path) -> None:
 def test_slow_typing_stays_one_event_until_other_operation(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch("src.recorder.capture.pyautogui.position", return_value=type("P", (), {"x": 100, "y": 100})()), patch(
+    with _default_capture_window_patches(), patch("pyautogui.position", return_value=type("P", (), {"x": 100, "y": 100})()), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -1212,7 +1214,7 @@ def test_slow_typing_stays_one_event_until_other_operation(tmp_path) -> None:
 def test_functional_key_flushes_text_then_records_key(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch("src.recorder.capture.pyautogui.position", return_value=type("P", (), {"x": 100, "y": 100})()), patch(
+    with _default_capture_window_patches(), patch("pyautogui.position", return_value=type("P", (), {"x": 100, "y": 100})()), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -1254,12 +1256,12 @@ def test_keyboard_hook_defers_screenshot_and_uia_off_thread(tmp_path) -> None:
         return TypingFocus(point=(100, 100), rect=None)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_track_shot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.resolve_typing_focus",
         side_effect=_track_focus,
     ):
@@ -1302,10 +1304,10 @@ def test_mouse_hook_defers_screenshot_off_thread(tmp_path) -> None:
             sync_windows_on_hook["count"] += 1
         return []
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_track_shot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.snapshot_top_level_windows",
         side_effect=_track_windows,
     ):
@@ -1333,9 +1335,9 @@ def test_backspace_edits_pending_text_input(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -1359,9 +1361,9 @@ def test_key_presses_are_logged_to_record_log(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -1403,12 +1405,12 @@ def test_ime_zh_to_en_wipes_pending_text(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.read_ime_input_state",
         side_effect=fake_ime,
     ):
@@ -1451,12 +1453,12 @@ def test_ime_zh_to_en_keeps_digits_wipes_latin_composition(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.read_ime_input_state",
         side_effect=fake_ime,
     ):
@@ -1498,12 +1500,12 @@ def test_ime_zh_to_en_keeps_shift_typed_letters(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.read_ime_input_state",
         side_effect=fake_ime,
     ):
@@ -1540,15 +1542,15 @@ def test_chinese_ime_enter_flushes_text_without_key_step(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.read_ime_input_state",
         return_value=zh,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_step_signals",
         return_value={"focused": {"name": "搜尋", "value": "你好"}},
     ):
@@ -1584,12 +1586,12 @@ def test_chinese_ime_enter_after_digits_records_key_press(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.read_ime_input_state",
         return_value=zh,
     ):
@@ -1627,12 +1629,12 @@ def test_chinese_ime_bare_enter_records_key_press(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.read_ime_input_state",
         return_value=zh,
     ):
@@ -1662,12 +1664,12 @@ def test_english_ime_persists_chinese_false_on_text_input(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.read_ime_input_state",
         return_value=en,
     ):
@@ -1699,15 +1701,15 @@ def test_chinese_ime_enter_live_samples_signals_after_not_settle_cache(
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.read_ime_input_state",
         return_value=zh,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_step_signals",
         return_value=committed,
     ) as live_signals:
@@ -1762,15 +1764,15 @@ def test_chinese_ime_enter_click_cancels_delay_and_seals_click_before(
         return dict(late_save_as)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.read_ime_input_state",
         return_value=zh,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_step_signals",
         side_effect=_signals,
     ):
@@ -1809,9 +1811,9 @@ def test_left_arrow_and_delete_edit_pending_text_input(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -1837,9 +1839,9 @@ def test_left_arrow_then_type_inserts_at_caret(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -1864,9 +1866,9 @@ def test_home_and_end_edit_pending_text_input(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -1893,9 +1895,9 @@ def test_backspace_without_typing_records_key_press(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -1924,9 +1926,9 @@ def test_lock_keys_are_not_recorded(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -1959,9 +1961,9 @@ def test_delete_all_pending_chars_emits_no_text_input(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -1984,7 +1986,7 @@ def test_delete_all_pending_chars_emits_no_text_input(tmp_path) -> None:
 def test_stop_without_steps_discards_new_recording_folder(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -2032,7 +2034,7 @@ def test_continue_recording_stop_without_new_steps_keeps_folder(tmp_path) -> Non
     )
 
     session = RecordingSession(runs_root=tmp_path / "unused_root")
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -2053,7 +2055,7 @@ def test_mouse_click_inside_ignore_rect_is_skipped(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
     hub_rect = (0, 0, 500, 500)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -2081,7 +2083,7 @@ def test_left_click_uses_press_time_screenshot(tmp_path) -> None:
         dest.write_bytes(b"fake")
         return str(dest), 1, (0, 0)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_track_capture,
     ):
@@ -2111,15 +2113,15 @@ def test_text_input_end_shares_next_before_same_monitor(tmp_path) -> None:
         return str(dest), 1, (1920, -1)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.resolve_typing_focus",
         return_value=TypingFocus(point=(2416, 240), rect=(1920, 0, 3840, 1080)),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_track,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._monitor_at_point",
         return_value=(1, 1920, -1, 1920, 1080),
     ):
@@ -2164,15 +2166,15 @@ def test_text_input_cross_monitor_end_uses_typing_settle_cache(tmp_path) -> None
         return mon, (left, top)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.resolve_typing_focus",
         return_value=TypingFocus(point=(100, 100), rect=(50, 50, 150, 150)),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_track,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._monitor_at_point",
         side_effect=_mon_at_point,
     ), patch.object(
@@ -2248,9 +2250,9 @@ def test_text_input_stores_before_on_first_key_and_after_on_flush(tmp_path) -> N
         return str(dest), 1, (0, 0)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_track,
     ):
@@ -2319,14 +2321,14 @@ def test_click_then_type_refreshes_stale_ready_focused(tmp_path) -> None:
     def _live_type_signals(*_args, **_kwargs) -> dict:
         return dict(password_live)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_step_signals",
         side_effect=_live_type_signals,
     ), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 900, "y": 444})(),
     ):
         run_dir = session.start()
@@ -2425,17 +2427,17 @@ def test_text_flushed_by_click_does_not_inherit_click_windows(tmp_path) -> None:
             "focused": {"name": "WinMaster7 Console", "value": ""},
         }
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.snapshot_top_level_windows",
         side_effect=_snapshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_step_signals",
         side_effect=_signals,
     ), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 900, "y": 400})(),
     ):
         run_dir = session.start()
@@ -2522,11 +2524,11 @@ def test_gesture_sealed_text_after_not_stolen_by_later_press(tmp_path) -> None:
             assert flush_gate.wait(2.0)
         return original_flush(job)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 900, "y": 400})(),
     ):
         run_dir = session.start()
@@ -2637,16 +2639,16 @@ def test_text_after_cache_matches_click_press_when_cache_refreshes(tmp_path) -> 
             class_name=search.class_name,
         )
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.snapshot_top_level_windows",
         side_effect=_snapshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_step_signals",
         side_effect=_signals,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.resolve_click_window",
         side_effect=_click_window,
     ):
@@ -2788,16 +2790,16 @@ def test_click_after_cache_comes_from_next_gesture_before_cache(tmp_path) -> Non
             class_name=search.class_name,
         )
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.snapshot_top_level_windows",
         side_effect=_snapshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_step_signals",
         side_effect=_signals,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.resolve_click_window",
         side_effect=_click_window,
     ):
@@ -2919,7 +2921,7 @@ def test_reread_event_scroll_skips_other_axis_and_uses_release(monkeypatch) -> N
             }
         return {}
 
-    monkeypatch.setattr("src.recorder.capture.read_scroll_sample", _read)
+    patch_package_global(monkeypatch, "src.recorder.capture.read_scroll_sample", _read)
     sample, point = _reread_event_scroll(event)
     assert sample["scroll"] == {"vertical": 56.0}
     assert sample["scroll_source"] == "scroll_pattern"
@@ -2945,7 +2947,8 @@ def test_press_on_groove_button_latches_pressed_bar_scroll(tmp_path, monkeypatch
             }
         ],
     }
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.capture.read_scroll_sample",
         lambda **_k: {
             "scroll": {"horizontal": 1178.0},
@@ -3000,7 +3003,8 @@ def test_reread_uses_completed_reads_when_uia_is_backlogged(monkeypatch) -> None
         (press + 2.0, (1034, 414), {"horizontal": 113.0}, "value_pattern", None)
     )
     calls: list[int] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.capture.read_scroll_sample",
         lambda **_k: calls.append(1) or {},
     )
@@ -3086,7 +3090,8 @@ def test_stop_fills_missing_scroll_after_of_last_drag(tmp_path, monkeypatch) -> 
         "signals_after": {"foreground": {}},
     }
     write_event_json(run_dir, raw)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.capture.read_scroll_sample",
         lambda **_k: {
             "scroll": {"horizontal": 2422.0},
@@ -3226,7 +3231,7 @@ def test_reread_uses_recorded_scroll_host_before_point_walk(monkeypatch) -> None
         # Point walk alone would miss (overlay / wrong sibling).
         return {}
 
-    monkeypatch.setattr("src.recorder.capture.read_scroll_sample", _read)
+    patch_package_global(monkeypatch, "src.recorder.capture.read_scroll_sample", _read)
     sample, point = _reread_event_scroll(event)
     assert sample["scroll"] == {"vertical": 13.8, "horizontal": 0.0}
     assert sample["scroll_source"] == "scroll_pattern"
@@ -3293,7 +3298,7 @@ def test_reread_falls_back_to_point_when_scroll_host_misses(monkeypatch) -> None
             }
         return {}
 
-    monkeypatch.setattr("src.recorder.capture.read_scroll_sample", _read)
+    patch_package_global(monkeypatch, "src.recorder.capture.read_scroll_sample", _read)
     sample, point = _reread_event_scroll(event)
     assert sample["scroll"] == {"vertical": 56.0}
     assert point == (1746, 267)
@@ -3336,7 +3341,8 @@ def test_reread_empty_without_uia_keeps_before_host_out_of_sample(
         },
     )
     calls: list[int] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.capture.read_scroll_sample",
         lambda **_k: calls.append(1) or {},
     )
@@ -3410,7 +3416,8 @@ def test_reread_ignores_reads_after_next_gesture_and_uses_its_press_scroll(
         (now - 5.0, (962, 420), {"horizontal": 686.0}, "value_pattern", None)
     )
     calls: list[int] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.capture.read_scroll_sample",
         lambda **_k: calls.append(1) or {},
     )
@@ -3440,7 +3447,8 @@ def test_press_with_failed_efp_latches_completed_read_over_stale_bar(
         (now_wall - 0.5, (530, 415), {"horizontal": 1310.0}, "value_pattern", None)
     )
     calls: list[int] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.capture.read_scroll_sample",
         lambda **_k: calls.append(1) or {},
     )
@@ -3482,7 +3490,7 @@ def test_press_on_thumb_prefers_newer_read_over_same_axis_settle_value(
     verify_signals._scroll_obs.append(
         (_time.time() - 0.5, (1248, 414), {"horizontal": 1933.0}, "value_pattern", None)
     )
-    monkeypatch.setattr("src.recorder.capture.read_scroll_sample", lambda **_k: {})
+    patch_package_global(monkeypatch, "src.recorder.capture.read_scroll_sample", lambda **_k: {})
     efp = {
         "name": "Position",
         "control_type": "thumb",
@@ -3527,7 +3535,7 @@ def test_press_latch_replaces_stale_idle_efp_scroll_with_newer_read(
     verify_signals._scroll_obs.append(
         (_time.time() - 0.5, (1174, 414), {"horizontal": 1671.0}, "value_pattern", None)
     )
-    monkeypatch.setattr("src.recorder.capture.read_scroll_sample", lambda **_k: {})
+    patch_package_global(monkeypatch, "src.recorder.capture.read_scroll_sample", lambda **_k: {})
     efp = {
         "name": "Position",
         "control_type": "thumb",
@@ -3577,7 +3585,7 @@ def test_press_latch_ignores_read_completed_after_mouse_down(
     verify_signals._scroll_obs.append(
         (press_wall + 0.1, (1166, 414), {"horizontal": 2181.0}, "value_pattern", None)
     )
-    monkeypatch.setattr("src.recorder.capture.read_scroll_sample", lambda **_k: {})
+    patch_package_global(monkeypatch, "src.recorder.capture.read_scroll_sample", lambda **_k: {})
     efp = {
         "name": "Position",
         "control_type": "thumb",
@@ -3635,7 +3643,7 @@ def test_press_with_failed_efp_adopts_scrollbar_target_from_completed_read(
     verify_signals.note_scroll_observation(
         (860, 411), {"horizontal": 1053.0}, "value_pattern", target
     )
-    monkeypatch.setattr("src.recorder.capture.read_scroll_sample", lambda **_k: {})
+    patch_package_global(monkeypatch, "src.recorder.capture.read_scroll_sample", lambda **_k: {})
     with session._lock:
         session._left_press_seq = 5
         session._left_press_signals[5] = {"scroll": {"horizontal": 2002.0}}
@@ -3685,7 +3693,7 @@ def test_press_on_groove_with_failed_efp_gets_bar_bbox_to_open_uia_hub(
     verify_signals.note_scroll_observation(
         (1101, 411), {"horizontal": 1426.0}, "value_pattern", target
     )
-    monkeypatch.setattr("src.recorder.capture.read_scroll_sample", lambda **_k: {})
+    patch_package_global(monkeypatch, "src.recorder.capture.read_scroll_sample", lambda **_k: {})
     with session._lock:
         session._left_press_seq = 3
         session._left_press_signals[3] = {"scroll": {"horizontal": 5.0}}
@@ -3712,7 +3720,8 @@ def test_press_with_failed_efp_keeps_settle_scroll_without_completed_read(
 
     verify_signals._scroll_obs.clear()
     session = RecordingSession(runs_root=tmp_path)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.capture.read_scroll_sample",
         lambda **_k: {"scroll": {"horizontal": 1.0}},
     )
@@ -3745,7 +3754,8 @@ def test_press_scroll_latch_keeps_matching_axis(tmp_path, monkeypatch) -> None:
         ],
     }
     calls: list[int] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.capture.read_scroll_sample",
         lambda **_k: calls.append(1) or {},
     )
@@ -3797,7 +3807,8 @@ def test_seal_does_not_adopt_next_bar_when_reread_misses(monkeypatch, tmp_path) 
         end_xy=(1746, 267),
         element_from_point={"scroll": {"vertical": 20.0}},
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.capture.read_scroll_sample",
         lambda **_kwargs: {},
     )
@@ -3832,7 +3843,7 @@ def test_late_seal_does_not_overwrite_drag_after_with_next_settle_scroll(
     from src.recorder.capture import _apply_next_before_to_debug
     from src.recorder.models import RecordedEvent
 
-    monkeypatch.setattr("src.recorder.capture.read_scroll_sample", lambda **_k: {})
+    patch_package_global(monkeypatch, "src.recorder.capture.read_scroll_sample", lambda **_k: {})
     session = RecordingSession(runs_root=tmp_path)
     session._run_dir = tmp_path
     event = RecordedEvent(
@@ -3974,28 +3985,28 @@ def test_stop_seals_last_drag_rereads_scroll_at_press_pin(tmp_path) -> None:
             "scroll_source": "scroll_pattern",
         }
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.snapshot_top_level_windows",
         side_effect=_snapshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_fast_signals",
         side_effect=_fast_signals,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_step_signals",
         side_effect=_fast_signals,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.resolve_click_window",
         side_effect=_click_window,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_final_after_screenshot",
         return_value=None,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.read_scroll_sample",
         side_effect=_read_scroll,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.canonicalize_scroll_percents",
         side_effect=lambda **kwargs: dict(kwargs.get("scroll") or {}),
     ):
@@ -4084,22 +4095,22 @@ def test_stop_seals_last_event_windows_after(tmp_path) -> None:
             class_name=dialog.class_name,
         )
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.snapshot_top_level_windows",
         side_effect=_snapshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_fast_signals",
         side_effect=_fast_signals,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_step_signals",
         side_effect=_fast_signals,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.resolve_click_window",
         side_effect=_click_window,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_final_after_screenshot",
         return_value=None,
     ):
@@ -4168,14 +4179,14 @@ def test_text_flushed_by_enter_does_not_inherit_key_windows(tmp_path) -> None:
     def _snapshot() -> list[WindowInfo]:
         return [logo] if live_is_logo["value"] else [login]
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.snapshot_top_level_windows",
         side_effect=_snapshot,
     ), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 900, "y": 400})(),
     ):
         run_dir = session.start()
@@ -4216,12 +4227,12 @@ def test_text_input_reuses_pre_type_screenshot_from_prior_click(tmp_path) -> Non
         return str(dest), 1, (0, 0)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_track,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.resolve_typing_focus",
         return_value=TypingFocus(point=(555, 666), rect=(500, 600, 700, 720)),
     ):
@@ -4276,9 +4287,9 @@ def test_text_input_falls_back_to_live_before_without_pre_type(tmp_path) -> None
         return str(dest), 1, (0, 0)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_track,
     ):
@@ -4322,12 +4333,12 @@ def test_text_input_discards_pre_type_when_focus_moves(tmp_path) -> None:
         return str(dest), 1, (0, 0)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_track,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.resolve_typing_focus",
         side_effect=lambda **_kwargs: next(focus_points),
     ):
@@ -4368,12 +4379,12 @@ def test_key_press_reuses_settled_pre_key_before_shot(tmp_path) -> None:
         return str(dest), 1, (0, 0)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_track,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.resolve_typing_focus",
         return_value=TypingFocus(point=(903, 410), rect=(890, 400, 920, 430)),
     ):
@@ -4412,12 +4423,12 @@ def test_text_input_uses_focus_point_not_anchor_click(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 100, "y": 100})(),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.resolve_typing_focus",
         return_value=TypingFocus(point=(555, 666), rect=(500, 600, 700, 720)),
     ) as resolve_mock:
@@ -4453,10 +4464,10 @@ def test_pending_capture_paths_differ_per_press(tmp_path) -> None:
         pending_names.append(path.name)
         return path
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._pending_capture_path",
         side_effect=_track_pending,
     ):
@@ -4481,13 +4492,13 @@ def test_pointer_click_persists_debug_focus_rect_after_settle(tmp_path) -> None:
         "control_type": "edit",
         "automation_id": "SearchBox",
     }
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.sample_focused_element",
         return_value=focused,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.sample_debug_focus_rect",
         return_value=(10, 20, 110, 60),
     ):
@@ -4547,10 +4558,10 @@ def test_pointer_click_persists_window_change(tmp_path) -> None:
             return after
         return list(before)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.snapshot_top_level_windows",
         side_effect=_snapshot_side_effect,
     ):
@@ -4606,13 +4617,13 @@ def test_before_shot_grabs_while_context_refresh_blocks(tmp_path) -> None:
         )
 
     with _default_capture_window_patches(), patch(
-        "src.recorder.capture.pyautogui.position",
+        "pyautogui.position",
         return_value=type("P", (), {"x": 10, "y": 10})(),
     ), patch.object(
         RecordingSession,
         "_grab_raw_before_shot",
         _grab_raw,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_slow_signals",
         side_effect=_slow,
     ):
@@ -4663,10 +4674,10 @@ def test_recording_accepts_input_before_window_seed(tmp_path) -> None:
             return [open_window]
         return [minimized]
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.snapshot_top_level_windows",
         side_effect=_snapshot,
     ):
@@ -4698,7 +4709,7 @@ def test_finalize_drag_end_screenshot_selects_release_monitor(tmp_path) -> None:
     for mon, (path, _, _) in pending.items():
         Path(path).write_bytes(f"monitor-{mon}".encode())
 
-    with patch(
+    with patch_package(
         "src.recorder.capture._monitor_at_point",
         return_value=(2, 1920, 0, 1920, 1080),
     ):
@@ -4741,16 +4752,16 @@ def test_drag_prefers_pre_captured_monitor_on_release(tmp_path) -> None:
         dest.write_bytes(b"fallback")
         return str(dest), 1, (0, 0)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_all_monitors_to_pending",
         side_effect=_mock_capture_all,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_capture_point,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._monitor_at_point",
         return_value=(2, 1920, 0, 1920, 1080),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._release_monitor_index",
         return_value=2,
     ):
@@ -4786,13 +4797,13 @@ def test_same_monitor_drag_end_reuses_mouse_down_screenshot(tmp_path) -> None:
         Path(pending[1][0]).write_bytes(b"mon1-mousedown-other")
         return pending
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_all_monitors_to_pending",
         side_effect=_mock_capture_all,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._release_monitor_index",
         return_value=1,
     ):
@@ -4821,7 +4832,7 @@ def test_same_monitor_drag_end_reuses_mouse_down_screenshot(tmp_path) -> None:
 def test_ctrl_click_records_modifiers(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -4845,7 +4856,7 @@ def test_ctrl_click_records_modifiers(tmp_path) -> None:
 def test_shift_double_click_records_modifiers(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -4873,7 +4884,7 @@ def test_quick_second_click_elsewhere_keeps_both_clicks(tmp_path) -> None:
     """Deferred click A must flush when press B arrives before the double-click timer."""
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -4902,7 +4913,7 @@ def test_quick_second_click_elsewhere_keeps_both_clicks(tmp_path) -> None:
 def test_left_hold_records_hold_event(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -4927,7 +4938,7 @@ def test_left_hold_with_small_move_keeps_release_point(tmp_path) -> None:
     """A move under the drag threshold stays a hold but keeps where it ended."""
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -4952,7 +4963,7 @@ def test_left_hold_with_small_move_keeps_release_point(tmp_path) -> None:
 def test_stationary_left_hold_has_no_release_point(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -5003,7 +5014,7 @@ def test_reread_prefers_observation_matching_before_source(monkeypatch) -> None:
     verify_signals._scroll_obs.append(
         (press + 2.0, (220, 175), {"vertical": 0.0}, "scroll_pattern", None)
     )
-    monkeypatch.setattr("src.recorder.capture.read_scroll_sample", lambda **_k: {})
+    patch_package_global(monkeypatch, "src.recorder.capture.read_scroll_sample", lambda **_k: {})
     sample, _point = _reread_event_scroll(event, allow_uia=False)
     assert sample["scroll_source"] == "range_value"
     verify_signals._scroll_obs.clear()
@@ -5013,7 +5024,7 @@ def test_type_during_left_press_keeps_gesture_index_before_text(tmp_path) -> Non
     """Index reserved at mouse-down so typing during the press sorts after it."""
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -5044,7 +5055,7 @@ def test_type_during_left_press_keeps_gesture_index_before_text(tmp_path) -> Non
 def test_short_left_press_still_records_click(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -5068,7 +5079,7 @@ def test_short_left_press_still_records_click(tmp_path) -> None:
 def test_left_hold_with_drag_still_records_drag(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -5091,7 +5102,7 @@ def test_left_hold_with_drag_still_records_drag(tmp_path) -> None:
 def test_right_hold_records_hold_event(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -5115,7 +5126,7 @@ def test_right_hold_records_hold_event(tmp_path) -> None:
 def test_ctrl_hold_records_modifiers(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -5141,7 +5152,7 @@ def test_ctrl_hold_records_modifiers(tmp_path) -> None:
 def test_begin_stop_and_finalize_stop_write_session(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -5168,7 +5179,7 @@ def test_escape_cancel_callback_skips_key_press_event(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
     cancelled: list[bool] = []
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -5200,10 +5211,10 @@ def test_finalize_stop_invokes_on_after_screenshot_before_session_write(tmp_path
         seen.append("after_shot")
         assert not (run_dir / "session.json").is_file()
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_final_after_screenshot",
         return_value=str(tmp_path / "final_after.jpeg"),
     ):
@@ -5251,10 +5262,10 @@ def test_continue_recording_appends_into_existing_folder(tmp_path) -> None:
 
     session = RecordingSession(runs_root=tmp_path / "unused_root")
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_final_after_screenshot",
         return_value=None,
     ):
@@ -5293,10 +5304,10 @@ def test_capture_final_after_screenshot_uses_all_screens(tmp_path: Path) -> None
         Path(dest).parent.mkdir(parents=True, exist_ok=True)
         Path(dest).write_bytes(b"all-monitors")
 
-    with patch(
+    with patch_package(
         "src.recorder.capture.capture_all_screens_to_file",
         side_effect=_fake_all_screens,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=AssertionError("single-monitor capture must not be used"),
     ):
@@ -5354,10 +5365,10 @@ def test_resolve_window_change_records_failure_reasons() -> None:
         windows_before=before,
         signals_before={"foreground": {"class_name": "XLMAIN"}},
     )
-    with patch(
+    with patch_package(
         "src.recorder.capture.snapshot_top_level_windows",
         side_effect=RuntimeError("enum failed"),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.settle_delay_for_click",
         return_value=0.0,
     ):
@@ -5389,13 +5400,13 @@ def test_resolve_window_change_records_failure_reasons() -> None:
             is_maximized=False,
         ),
     )
-    with patch(
+    with patch_package(
         "src.recorder.capture.snapshot_top_level_windows",
         return_value=list(after_gone),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.settle_delay_for_click",
         return_value=0.0,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_step_signals",
         return_value={"foreground": {"class_name": "Other", "title": "Other"}},
     ), patch.object(
@@ -5451,19 +5462,23 @@ def test_merge_scroll_into_signals_accepts_float_range_value() -> None:
 
 
 def _patch_drag_emit_screenshot_helpers(monkeypatch) -> None:
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.capture._finalize_screenshot",
         lambda *_a, **_k: ("shot.jpeg", 1, (0, 0)),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.capture._finalize_drag_end_screenshot",
         lambda *_a, **_k: ("end.jpeg", 1, (0, 0)),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.capture._release_monitor_index",
         lambda *_a, **_k: 1,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.capture._copy_mouse_down_screenshot_as_drag_end",
         lambda *_a, **_k: ("end.jpeg", 1, (0, 0)),
     )
@@ -5489,7 +5504,8 @@ def test_drag_emit_merges_scroll_into_signals_before(tmp_path, monkeypatch) -> N
         }
 
     monkeypatch.setattr(session, "_persist_queued_event", _fake_persist)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.capture.read_scroll_sample",
         _fake_read_scroll_sample,
     )
@@ -5546,7 +5562,8 @@ def test_drag_emit_keeps_latched_scroll_before(tmp_path, monkeypatch) -> None:
         }
 
     monkeypatch.setattr(session, "_persist_queued_event", _fake_persist)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.capture.read_scroll_sample",
         _fake_read_scroll_sample,
     )
@@ -5685,7 +5702,7 @@ def test_resolve_window_change_sealed_click_resamples_missing_combo() -> None:
         ),
     )
 
-    with patch(
+    with patch_package(
         "src.recorder.capture.read_combo_sample",
         return_value={"combo_value": "音訊輸出與輸入", "combo_name": "Device"},
     ):
@@ -5737,22 +5754,22 @@ def test_resolve_window_change_drag_retries_scroll_after_uia_timeout() -> None:
 
         return reader, timed_out
 
-    with patch(
+    with patch_package(
         "src.recorder.capture.snapshot_top_level_windows",
         return_value=list(before),
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.settle_delay_for_click",
         return_value=0.0,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_step_signals",
         return_value={"foreground": {"title": "App"}},
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.read_scroll_sample",
         return_value={
             "scroll": {"vertical": 22.0},
             "scroll_source": "scroll_pattern",
         },
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.canonicalize_scroll_percents",
         side_effect=lambda **kwargs: kwargs.get("scroll"),
     ), patch.object(
@@ -5772,7 +5789,7 @@ def test_window_step_persists_resolve_failed_when_before_cache_missing(tmp_path)
     from src.recorder.capture import RecordingSession, _QueuedEvent
 
     session = RecordingSession(runs_root=tmp_path)
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -5809,7 +5826,7 @@ def test_text_input_defers_on_event_until_window_step_patches_uia(tmp_path) -> N
     session.set_on_event(lambda event: notified.append(event))
     signals_after = {"focused": {"name": "搜尋方塊", "value": "今天"}}
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -5850,7 +5867,7 @@ def test_click_notifies_on_event_before_window_step_joins(tmp_path) -> None:
     session = RecordingSession(runs_root=tmp_path)
     session.set_on_event(lambda event: notified.append(event))
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ):
@@ -6044,7 +6061,7 @@ def test_uia_ignores_link_navigation_between_clicks(tmp_path) -> None:
     def _track_restart(*_args, reason: str = "", **_kwargs) -> None:
         restarts.append(reason)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ), patch.object(
@@ -6095,7 +6112,7 @@ def test_uia_recovers_missed_typing_between_clicks(tmp_path) -> None:
     def _track_restart(*_args, reason: str = "", **_kwargs) -> None:
         restarts.append(reason)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ), patch.object(
@@ -6139,7 +6156,7 @@ def test_list_item_pick_value_is_not_recovered_as_typing(tmp_path) -> None:
     """A dropdown pick rewrites the combobox text; that is not a missed keystroke."""
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ), patch.object(RecordingSession, "_restart_keyboard_listener"):
@@ -6187,7 +6204,7 @@ def test_combo_value_after_focus_move_is_not_recovered_as_typing(tmp_path) -> No
     """
     session = RecordingSession(runs_root=tmp_path)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ), patch.object(RecordingSession, "_restart_keyboard_listener"):
@@ -6261,10 +6278,10 @@ def test_recovered_missed_typing_keeps_settle_ready_focused(tmp_path) -> None:
     def _live_cancel(*_args, **_kwargs) -> dict:
         return dict(cancel_live)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
-    ), patch(
+    ), patch_package(
         "src.recorder.capture.capture_step_signals",
         side_effect=_live_cancel,
     ), patch.object(
@@ -6313,7 +6330,7 @@ def test_uia_miss_password_skips_text_but_restarts_keyboard(tmp_path) -> None:
     def _track_restart(*_args, reason: str = "", **_kwargs) -> None:
         restarts.append(reason)
 
-    with _default_capture_window_patches(), patch(
+    with _default_capture_window_patches(), patch_package(
         "src.recorder.capture._capture_screenshot_at_point",
         side_effect=_mock_screenshot,
     ), patch.object(
@@ -6511,7 +6528,8 @@ def test_press_latch_ignores_read_from_before_previous_release(
     )
     with session._lock:
         session._left_release_walls.append(now - 3.0)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.capture.read_scroll_sample",
         lambda **_k: {"scroll": {"vertical": 7.0}, "scroll_source": "value_pattern"},
     )

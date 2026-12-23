@@ -27,6 +27,7 @@ from src.recorder.rerecord_step import (
     splice_and_reanalyze_rerecord_capture,
     splice_rerecord_events,
 )
+from package_patch import patch_package_global
 
 
 def _write_recording(run_dir: Path, *, event_count: int = 2) -> None:
@@ -663,7 +664,7 @@ def test_step_rerecord_cancel_discards_temp_without_splice(
         def event_count(self) -> int:
             return self._count
 
-    monkeypatch.setattr("src.recorder.capture.RecordingSession", _FakeCapture)
+    patch_package_global(monkeypatch, "src.recorder.capture.RecordingSession", _FakeCapture)
 
     session = StepRerecordSession()
     session.arm(

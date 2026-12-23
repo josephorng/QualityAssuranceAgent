@@ -78,6 +78,9 @@ surprises cheaply, then move to the high-risk ones.
 7. **Prove nothing changed:** compare `ast.dump` of every non-import top-level
    statement in `git show HEAD:<old file>` against the new submodules. The
    lists must match exactly, and `ruff --select F` must report no undefined names.
+   Where the module produces files, also run the old code (a `git worktree` of
+   the previous commit) and the new code on copies of real data at the same
+   path, and compare the outputs byte for byte.
 8. **Verify:** run the module's tests, then the full `pytest -q`, then
    `python main.py` (and the relevant `app_*.py`) as a smoke test.
 9. **Commit** with a message like `refactor(<module>): split into package (no behavior change)`.
@@ -105,7 +108,7 @@ surprises cheaply, then move to the high-risk ones.
 - [x] 1. `src/recorder/stop_overlay.py` (first split: also validates the Nuitka build)
 - [x] 2. `src/common/runs_report_server.py`
 - [x] 3. `app_ocr_viewer_tk.py` (moved into `src/ocr_viewer/`; `app_ocr_viewer_tk.py` is now a thin launcher)
-- [ ] 4. `src/common/session_html.py` (likely split into data loading, HTML/CSS/JS templates, and per-section renderers)
+- [x] 4. `src/common/session_html.py`
 - [ ] 5. `app_main_hub.py` (keep a thin entry point; split large classes into mixins or helper modules)
 
 ### Phase 2: Medium-risk splits
@@ -143,3 +146,4 @@ surprises cheaply, then move to the high-risk ones.
 | 2026-12-23 | `src/recorder/stop_overlay.py` | Split into 8 submodules (61 to 1,048 lines each): `_constants`, `geometry`, `edge_reveal`, `recording_stop`, `win32_helpers`, `uia_status`, `replay_frame`, `replay_control`. All 102 top-level statements moved unchanged (AST check). Retargeted 14 test references in `test_uia_status_led.py` and `test_recording_stop_overlay.py`. Full suite: 2,496 passed, 3 skipped. `nuitka-dev.bat` built all 8 submodules in 9 min 31 s, and the app launched cleanly. |
 | 2026-12-23 | `src/common/runs_report_server.py` | Split into 9 submodules (83 to 695 lines each): `_constants`, `_shared`, `server`, `run_folders`, `event_delete`, `event_add`, `event_edits`, `event_targets`, `http_handler`. All 94 top-level statements moved unchanged (AST check). `__init__.py` re-exports 26 names, including `_delete_recording_event_files` for `rerecord_step.py`. Retargeted 8 patch strings in `test_runs_report_server.py`. Full suite: 2,496 passed, 3 skipped. |
 | 2026-12-23 | `app_ocr_viewer_tk.py` | Moved into `src/ocr_viewer/` (13 submodules, 56 to 1,249 lines each), because `src/` is where the other packages live. `app_ocr_viewer_tk.py` is a 9-line launcher that still re-exports everything. `app_ocr_verify_tk.py` and two test files now import from `src.ocr_viewer`. Moved 3 line-classification helpers from `drawing` to `lines` to break an import cycle. All 100 top-level statements moved unchanged; the `__main__` block stays in the launcher. Both GUIs start. Avoided `test_*.py` module names because pytest has no config and would collect them. Full suite: 2,495 passed, 3 skipped, 1 flaky failure (see below). |
+| 2026-12-23 | `src/common/session_html.py` | Split into 17 submodules (49 to 1,816 lines each). The CSS and JavaScript string constants (about 3,400 lines) went into `styles`, `page_scripts`, and `recording_script`, kept whole; `recording_script` is one 1,810-line JavaScript string. The three page writers share `pages` because they call each other; badge helpers moved to `summary_badges` to break a cycle. All 219 top-level statements moved unchanged. `__init__.py` still re-exports `recording_event_json_paths` (from `script_helper`) for `runs_report_server`. No test changes needed. A real session page (1.3 MB) and recording page (1.2 MB) rendered byte-identical with old and new code. Full suite: 2,496 passed, 3 skipped. |

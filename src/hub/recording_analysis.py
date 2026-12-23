@@ -60,10 +60,10 @@ class RecordingAnalysisMixin:
             self.after(0, lambda: setattr(self, "_recording_analysis_thread", None))
             self.after(
                 0,
-                lambda: show_ctk_message(
+                lambda e=exc: show_ctk_message(
                     self,
                     "錄製分析",
-                    f"分析失敗：{exc}",
+                    f"分析失敗：{e}",
                     kind="error",
                 ),
             )

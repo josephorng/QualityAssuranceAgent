@@ -370,7 +370,7 @@ class RecordingMixin:
             except Exception as exc:
                 restore_hub_soon()
                 self._vision_prefetch.drain_and_stop(timeout=5.0)
-                self.after(0, lambda: self._on_recording_finalize_failed(exc))
+                self.after(0, lambda e=exc: self._on_recording_finalize_failed(e))
 
         self._recording_finalize_thread = threading.Thread(
             target=worker,

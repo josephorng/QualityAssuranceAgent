@@ -11,13 +11,16 @@ import pytest
 
 from cua_mcp.yolo_onnx import YOLO_CLASS_TEXT
 from src.recorder.uia_probe import uia_snapshot_image_local
+from package_patch import patch_package_global
+from package_patch import patch_package
 
 
 def test_uia_snapshot_image_local_does_not_query_hwnd(monkeypatch: pytest.MonkeyPatch) -> None:
     def _boom(_hwnd: int):
         raise AssertionError("FindAll must not run for a stored snapshot")
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe.enumerate_edit_document_scrollbar_screen",
         _boom,
     )
@@ -176,7 +179,8 @@ def test_detect_without_snapshot_returns_only_yolo_ocr(
         "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
         lambda *_a, **_k: [],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe.list_uia_input_and_scrollbar_boxes_image_local",
         lambda *_a, **_k: ([], [], []),
     )
@@ -297,10 +301,10 @@ def test_recording_press_leaves_uia_snapshot_empty(tmp_path: Path) -> None:
         patch.object(session, "_seal_open_after_cache"),
         patch.object(session, "_latch_settle_frame", return_value=(None, None)),
         patch.object(session, "_enqueue"),
-        patch(
+        patch_package(
             "src.recorder.uia_probe.snapshot_uia_screen",
         ) as snap,
-        patch(
+        patch_package(
             "src.recorder.uia_probe.element_from_point_name_value",
             return_value={"name": "關閉", "value": "", "control_type": "button"},
         ),
@@ -346,7 +350,7 @@ def test_recording_scroll_leaves_uia_snapshot_empty(tmp_path: Path) -> None:
             "_pending_screenshot_from_settle_or_capture",
             return_value=("shot.jpeg", 0, (0, 0)),
         ),
-        patch(
+        patch_package(
             "src.recorder.uia_probe.snapshot_uia_screen",
         ) as snap,
     ):

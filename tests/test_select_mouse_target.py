@@ -35,6 +35,7 @@ from cua_mcp.yolo_onnx import (
     YOLO_CLASS_SCROLLBAR,
     YOLO_CLASS_TEXT,
 )
+from package_patch import patch_package_global
 
 
 def test_mouse_target_class_ids() -> None:
@@ -924,7 +925,8 @@ def test_detect_empty_uia_scrollbars_keeps_yolo_arrow_pipeline(
         "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
         lambda *_a, **_k: [],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe.list_uia_input_and_scrollbar_boxes_image_local",
         lambda *_a, **_k: ([], [], []),
     )
@@ -1044,7 +1046,8 @@ def test_detect_live_hwnd_uia_scrollbar_prefer_replace(
         "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
         lambda *_a, **_k: [],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe.list_uia_input_and_scrollbar_boxes_image_local",
         lambda *_a, **_k: ([], [uia_bar], []),
     )
@@ -1164,7 +1167,8 @@ def test_detect_yolo_and_findall_overlap_prefer_replace(
         "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
         lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("hough")),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe.list_uia_input_and_scrollbar_boxes_image_local",
         fake_findall,
     )
@@ -6509,7 +6513,8 @@ async def test_find_mouse_point_input_hub_efp_miss_commits_geometry(
     detections.extend([near, far])
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
     monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe.uia_text_element_at_point",
         probe_miss,
     )
@@ -6569,7 +6574,8 @@ async def test_find_mouse_point_soft_hub_rejects_out_of_bounds_synth(
     }
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
     monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe.uia_text_element_at_point",
         probe_miss,
     )
@@ -6629,7 +6635,8 @@ async def test_find_mouse_point_input_hub_efp_hit_prefers_matching_box(
 
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
     monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe.uia_text_element_at_point",
         probe,
     )
@@ -6689,7 +6696,8 @@ async def test_find_mouse_point_efp_leaf_snap_appends_detection(
 
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
     monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe.uia_text_element_at_point",
         probe,
     )
@@ -6743,7 +6751,8 @@ async def test_find_mouse_point_text_hub_efp_miss_still_hard_fails(
     ]
     _install_find_mouse_point_fakes(monkeypatch, detections, pick=fake_pick)
     monkeypatch.setattr(smt, "parse_mouse_target_instruction", fake_parse)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe.uia_text_element_at_point",
         probe_miss,
     )
@@ -7175,7 +7184,8 @@ def test_detect_defer_ocr_skips_recognize_until_finish(
         "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
         lambda *_a, **_k: [],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe.list_uia_input_and_scrollbar_boxes_image_local",
         lambda *_a, **_k: ([], [], []),
     )
@@ -8054,7 +8064,8 @@ def test_detect_defer_ocr_icon_retry_only_on_finish(
         "cua_mcp.select_mouse_target.merge_yolo_inputs_with_line_rectangles",
         lambda *_a, **_k: [],
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe.list_uia_input_and_scrollbar_boxes_image_local",
         lambda *_a, **_k: ([], [], []),
     )

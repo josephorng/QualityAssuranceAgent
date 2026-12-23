@@ -14,6 +14,7 @@ from src.recorder.uia_replay_repair import (
     UiaReplayRepairRequest,
 )
 from src.recorder.window_snapshot import ClickWindowInfo
+from package_patch import patch_package_global
 
 _RECORDED_BBOX = (10, 20, 40, 16)
 _RECORDED_WINDOW = (0, 0, 200, 200)
@@ -783,7 +784,8 @@ def test_uia_walk_uses_live_hwnd_when_recorded_hwnd_is_stale(monkeypatch) -> Non
     monkeypatch.setattr(
         "src.recorder.window_snapshot.find_matching_click_window", fake_match
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe.snapshot_uia_screen", fake_snapshot
     )
     monkeypatch.setattr(smt, "active_monitor_offset", lambda _index: (0, 0))
@@ -1892,7 +1894,8 @@ def test_attempt_icon_repair_hits_button_via_element_from_point(
     def probe(x: int, y: int):
         return "下拉", probe_box, "button", "下拉", ""
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe._uia_text_element_at_point_impl",
         probe,
     )
@@ -2001,7 +2004,8 @@ def test_attempt_icon_miss_falls_back_to_input(tmp_path: Path, monkeypatch) -> N
         "src.recorder.window_snapshot.find_matching_click_window",
         lambda _cw: live,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe._uia_text_element_at_point_impl",
         lambda *_a, **_k: None,
     )
@@ -2105,7 +2109,8 @@ def test_attempt_input_repair_keeps_class_and_nearby(tmp_path: Path, monkeypatch
         lambda _cw: live,
     )
     # No usable EFP leaf → repair keeps the class input hit.
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe.uia_text_element_at_point",
         lambda x, y: None,
     )

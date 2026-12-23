@@ -11,6 +11,7 @@ from src.recorder.capture import (
     _IDLE_EFP_DEBOUNCE_GREEN_S,
     _IDLE_EFP_DEBOUNCE_S,
 )
+from package_patch import patch_package
 
 
 def test_uia_path_ready_from_usable_efp_data_item() -> None:
@@ -200,7 +201,7 @@ def test_worker_idle_efp_greens_usable_leaf(tmp_path: Path) -> None:
     session.set_on_uia_status(statuses.append)
     session._idle_efp_generation = 1
 
-    with patch(
+    with patch_package(
         "src.recorder.uia_probe.element_from_point_name_value",
         return_value={
             "name": "關閉",
@@ -232,7 +233,7 @@ def test_worker_idle_efp_no_hover_findall(tmp_path: Path) -> None:
     session._idle_efp_generation = 1
 
     with (
-        patch(
+        patch_package(
             "src.recorder.uia_probe.element_from_point_name_value",
             return_value={
                 "name": "Launch 檔案總管",
@@ -242,10 +243,10 @@ def test_worker_idle_efp_no_hover_findall(tmp_path: Path) -> None:
                 "element_from_point_s": 0.0,
             },
         ),
-        patch(
+        patch_package(
             "src.recorder.uia_probe.snapshot_uia_hover_subtree",
         ) as hover,
-        patch(
+        patch_package(
             "src.recorder.uia_probe.snapshot_uia_screen",
         ) as settle,
     ):
@@ -267,7 +268,7 @@ def test_worker_idle_efp_ignores_stale_generation() -> None:
     session.set_on_uia_status(statuses.append)
     session._idle_efp_generation = 9
 
-    with patch(
+    with patch_package(
         "src.recorder.uia_probe.element_from_point_name_value",
         return_value={
             "name": "Stale",
@@ -312,7 +313,7 @@ def test_worker_idle_efp_coalesces_to_newest() -> None:
             meta={"generation": 2},
         )
     )
-    with patch(
+    with patch_package(
         "src.recorder.uia_probe.element_from_point_name_value",
         side_effect=_probe,
     ):
@@ -346,8 +347,6 @@ def test_schedule_idle_efp_skips_inside_same_leaf_bbox() -> None:
 
 def test_schedule_idle_efp_reprobes_flyout_over_items_view() -> None:
     """Items View bbox covers 快顯; entering the flyout must not same-leaf skip."""
-    from unittest.mock import patch
-
     session = RecordingSession(runs_root=None)  # type: ignore[arg-type]
     session._accepting_input = True
     session._idle_efp_payload = {
@@ -370,7 +369,7 @@ def test_schedule_idle_efp_reprobes_flyout_over_items_view() -> None:
         },
     }
     # Inside Items View bbox (would skip without the flyout gate).
-    with patch(
+    with patch_package(
         "src.recorder.uia_probe.flyout_hwnd_at_point",
         return_value=397742460,
     ):
@@ -882,7 +881,7 @@ def test_window_step_skips_settle_findall() -> None:
         patch.object(session, "_sleep_remaining_window_settle"),
         patch.object(session, "_notify_pending_text_input"),
         patch.object(session, "_release_drag_uia_notify"),
-        patch("src.recorder.uia_probe.snapshot_uia_screen") as snap,
+        patch_package("src.recorder.uia_probe.snapshot_uia_screen") as snap,
     ):
         session._window_step_body(item)  # type: ignore[arg-type]
     snap.assert_not_called()

@@ -9,6 +9,7 @@ from src.recorder.focus_point import (
     sample_focused_element,
 )
 from src.recorder.uia_probe import focused_element_focus_rect
+from package_patch import patch_package_global
 
 
 def test_resolve_typing_prefers_rect_center_when_last_click_outside_focus_rect() -> None:
@@ -126,7 +127,8 @@ def test_sample_focused_element_returns_snapshot(monkeypatch) -> None:
         "control_type": "tree_item",
         "automation_id": "Documents",
     }
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe.uia_focused_element_snapshot",
         lambda: payload,
     )
@@ -137,7 +139,8 @@ def test_sample_focused_element_swallows_errors(monkeypatch) -> None:
     def _boom():
         raise RuntimeError("uia down")
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe.uia_focused_element_snapshot",
         _boom,
     )

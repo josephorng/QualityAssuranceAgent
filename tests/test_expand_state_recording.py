@@ -89,8 +89,8 @@ def test_uia_probe_element_expand_state_mapping(
             return pat_vt
         raise AssertionError(f"Unexpected COM ptr {addr:#x}")
 
-    monkeypatch.setattr(uia_probe, "_com_vtable", _fake_com_vtable)
-    monkeypatch.setattr(uia_probe, "_com_release", lambda _p: None)
+    patch_package_global(monkeypatch, uia_probe, "_com_vtable", _fake_com_vtable)
+    patch_package_global(monkeypatch, uia_probe, "_com_release", lambda _p: None)
 
     result = uia_probe._element_expand_state(ctypes.c_void_p(fake_elem_addr))
     assert result == expected
@@ -99,18 +99,18 @@ def test_uia_probe_element_expand_state_mapping(
 def test_apply_efp_leaf_fields_sets_and_clears_expand_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(uia_probe, "_element_label_parts", lambda _e: ("維護", "維護", ""))
-    monkeypatch.setattr(uia_probe, "_element_bounding_xyxy", lambda _e: (10, 20, 110, 45))
-    monkeypatch.setattr(uia_probe, "_element_control_type", lambda _e: 50024)
-    monkeypatch.setattr(uia_probe, "_element_toggle_state", lambda _e: None)
-    monkeypatch.setattr(uia_probe, "_element_expand_state", lambda _e: "collapsed")
+    patch_package_global(monkeypatch, uia_probe, "_element_label_parts", lambda _e: ("維護", "維護", ""))
+    patch_package_global(monkeypatch, uia_probe, "_element_bounding_xyxy", lambda _e: (10, 20, 110, 45))
+    patch_package_global(monkeypatch, uia_probe, "_element_control_type", lambda _e: 50024)
+    patch_package_global(monkeypatch, uia_probe, "_element_toggle_state", lambda _e: None)
+    patch_package_global(monkeypatch, uia_probe, "_element_expand_state", lambda _e: "collapsed")
 
     out: dict[str, Any] = {}
     uia_probe._apply_efp_leaf_fields(out, ctypes.c_void_p(1), automation=None)
     assert out["expand_state"] == "collapsed"
 
     # Re-applying when expand_state is None clears stale expand_state.
-    monkeypatch.setattr(uia_probe, "_element_expand_state", lambda _e: None)
+    patch_package_global(monkeypatch, uia_probe, "_element_expand_state", lambda _e: None)
     uia_probe._apply_efp_leaf_fields(out, ctypes.c_void_p(1), automation=None)
     assert "expand_state" not in out
 
@@ -353,8 +353,8 @@ def test_uia_probe_legacy_expand_state_fallback_mapping(
             return pat_vt
         raise AssertionError(f"Unexpected COM ptr {addr:#x}")
 
-    monkeypatch.setattr(uia_probe, "_com_vtable", _fake_com_vtable)
-    monkeypatch.setattr(uia_probe, "_com_release", lambda _p: None)
+    patch_package_global(monkeypatch, uia_probe, "_com_vtable", _fake_com_vtable)
+    patch_package_global(monkeypatch, uia_probe, "_com_release", lambda _p: None)
 
     result = uia_probe._element_expand_state(ctypes.c_void_p(fake_elem_addr))
     assert result == expected

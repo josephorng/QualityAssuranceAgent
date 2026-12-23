@@ -11,6 +11,7 @@ from src.recorder.capture import (
     _IDLE_EFP_PRESS_MAX_DIST_PX,
 )
 from src.recorder.window_snapshot import ClickWindowInfo
+from package_patch import patch_package
 
 
 def test_resolve_press_efp_prefers_idle_when_live_differs() -> None:
@@ -145,7 +146,7 @@ def test_worker_idle_efp_stores_full_payload(tmp_path: Path) -> None:
         "control_type": "button",
     }
     with (
-        patch(
+        patch_package(
             "src.recorder.uia_probe.element_from_point_name_value",
             return_value=payload,
         ),
@@ -210,7 +211,7 @@ def test_worker_pending_left_press_idle_fallback(tmp_path: Path) -> None:
             "src.recorder.capture._finalize_screenshot",
             return_value=("shot.jpeg", 1, (0, 0)),
         ),
-        patch(
+        patch_package(
             "src.recorder.uia_probe.element_from_point_name_value",
             return_value=live,
         ) as live_probe,
@@ -344,7 +345,7 @@ def test_worker_pending_left_press_live_probe_on_flyout_stale_idle(
             "src.recorder.capture._finalize_screenshot",
             return_value=("shot.jpeg", 1, (0, 0)),
         ),
-        patch(
+        patch_package(
             "src.recorder.uia_probe.element_from_point_name_value",
             return_value=live,
         ) as live_probe,
@@ -400,7 +401,7 @@ def test_worker_pending_left_press_keeps_live_when_idle_far(tmp_path: Path) -> N
             "src.recorder.capture._finalize_screenshot",
             return_value=("shot.jpeg", 1, (0, 0)),
         ),
-        patch(
+        patch_package(
             "src.recorder.uia_probe.element_from_point_name_value",
             return_value=live,
         ),
@@ -475,7 +476,7 @@ def test_worker_pending_right_press_idle_fallback(tmp_path: Path) -> None:
             "src.recorder.capture._finalize_screenshot",
             return_value=("shot.jpeg", 1, (0, 0)),
         ),
-        patch(
+        patch_package(
             "src.recorder.uia_probe.element_from_point_name_value",
             return_value=live,
         ) as live_probe,

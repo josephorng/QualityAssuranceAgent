@@ -4788,7 +4788,8 @@ def test_focused_root_hwnd_walks_to_parent_handle(monkeypatch) -> None:
     parent = object()
     handles = {child: 0, parent: 100}
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe._element_native_hwnd",
         lambda element: handles.get(element, 0),
     )

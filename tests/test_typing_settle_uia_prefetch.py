@@ -11,6 +11,7 @@ from src.recorder.vision_context import (
     _maybe_demote_uia_path_for_weak_efp_ocr_disagree,
     _press_efp_is_weak_hub,
 )
+from package_patch import patch_package
 
 
 def test_schedule_pre_key_settle_enqueues_without_findall(tmp_path: Path) -> None:
@@ -44,7 +45,7 @@ def test_settle_pre_key_job_skips_findall_prefetch(tmp_path: Path) -> None:
     session._pending_text_meta = {"index": 3}
     with (
         patch.object(session, "_refresh_pending_pre_key") as refresh,
-        patch(
+        patch_package(
             "src.recorder.uia_probe.snapshot_uia_screen",
         ) as snap,
     ):

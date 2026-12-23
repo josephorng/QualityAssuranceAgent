@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import time
+
 from src.recorder.uia_probe import (
     UIA_CONTROL_TYPE_SUFFIX,
     _LABELED_TEXT_CONTROL_TYPES,
@@ -73,6 +76,7 @@ from src.recorder.uia_probe import (
     uia_snapshot_image_local,
     usable_covering_snapshot_text_labels,
 )
+from package_patch import patch_package_global
 
 
 def test_uia_input_control_type_ids_include_combobox_and_pane() -> None:
@@ -328,9 +332,9 @@ def test_resolve_ancestor_scope_prefers_named_combo_over_inner_wrapper(
             raise AssertionError("type-only ComboBox FindFirst must not run")
         return None
 
-    monkeypatch.setattr(uia_mod, "_build_ancestor_scope_condition", fake_build)
-    monkeypatch.setattr(uia_mod, "_find_first_under", fake_find_first)
-    monkeypatch.setattr(uia_mod, "_com_release", lambda _x: None)
+    patch_package_global(monkeypatch, uia_mod, "_build_ancestor_scope_condition", fake_build)
+    patch_package_global(monkeypatch, uia_mod, "_find_first_under", fake_find_first)
+    patch_package_global(monkeypatch, uia_mod, "_com_release", lambda _x: None)
 
     found, owned = _resolve_ancestor_scope_element(
         object(), window_root, _OPEN_CUSTODIAN_PARENTS
@@ -360,9 +364,9 @@ def test_resolve_ancestor_scope_skips_type_only_when_named_combo_missing(
             raise AssertionError("type-only ComboBox FindFirst must not run")
         return None
 
-    monkeypatch.setattr(uia_mod, "_build_ancestor_scope_condition", fake_build)
-    monkeypatch.setattr(uia_mod, "_find_first_under", fake_find_first)
-    monkeypatch.setattr(uia_mod, "_com_release", lambda _x: None)
+    patch_package_global(monkeypatch, uia_mod, "_build_ancestor_scope_condition", fake_build)
+    patch_package_global(monkeypatch, uia_mod, "_find_first_under", fake_find_first)
+    patch_package_global(monkeypatch, uia_mod, "_com_release", lambda _x: None)
 
     found, owned = _resolve_ancestor_scope_element(
         object(), window_root, _OPEN_CUSTODIAN_PARENTS
@@ -377,16 +381,17 @@ def test_efp_path_impl_retries_window_for_sibling_combo_open(monkeypatch) -> Non
 
     window_root = object()
     wrong_scope = object()
-    monkeypatch.setattr(uia_mod, "_coinitialize_uia", lambda: (object(), False))
-    monkeypatch.setattr(uia_mod, "_create_uia_automation", lambda: window_root)
-    monkeypatch.setattr(uia_mod, "_element_from_handle", lambda _a, _h: window_root)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, uia_mod, "_coinitialize_uia", lambda: (object(), False))
+    patch_package_global(monkeypatch, uia_mod, "_create_uia_automation", lambda: window_root)
+    patch_package_global(monkeypatch, uia_mod, "_element_from_handle", lambda _a, _h: window_root)
+    patch_package_global(
+        monkeypatch,
         uia_mod,
         "_resolve_ancestor_scope_element",
         lambda _a, _root, _parents: (wrong_scope, True),
     )
-    monkeypatch.setattr(uia_mod, "_element_bounding_xyxy", lambda _e: None)
-    monkeypatch.setattr(uia_mod, "_com_release", lambda _x: None)
+    patch_package_global(monkeypatch, uia_mod, "_element_bounding_xyxy", lambda _e: None)
+    patch_package_global(monkeypatch, uia_mod, "_com_release", lambda _x: None)
 
     ou_open = (
         (1529, 171, 17, 17),
@@ -418,7 +423,7 @@ def test_efp_path_impl_retries_window_for_sibling_combo_open(monkeypatch) -> Non
             return [ou_open, custodian_open]
         return []
 
-    monkeypatch.setattr(uia_mod, "_collect_name_hits_under_root", fake_name_hits)
+    patch_package_global(monkeypatch, uia_mod, "_collect_name_hits_under_root", fake_name_hits)
 
     hit = _find_uia_leaf_by_efp_path_impl(
         42,
@@ -437,21 +442,23 @@ def test_efp_path_impl_accepts_url_value_with_new_session_params(
     import src.recorder.uia_probe as uia_mod
 
     sentinel = object()
-    monkeypatch.setattr(uia_mod, "_coinitialize_uia", lambda: (object(), False))
-    monkeypatch.setattr(uia_mod, "_create_uia_automation", lambda: sentinel)
-    monkeypatch.setattr(uia_mod, "_element_from_handle", lambda _a, _h: sentinel)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, uia_mod, "_coinitialize_uia", lambda: (object(), False))
+    patch_package_global(monkeypatch, uia_mod, "_create_uia_automation", lambda: sentinel)
+    patch_package_global(monkeypatch, uia_mod, "_element_from_handle", lambda _a, _h: sentinel)
+    patch_package_global(
+        monkeypatch,
         uia_mod,
         "_resolve_ancestor_scope_element",
         lambda _a, _root, _parents: (sentinel, False),
     )
-    monkeypatch.setattr(uia_mod, "_element_bounding_xyxy", lambda _e: None)
-    monkeypatch.setattr(uia_mod, "_com_release", lambda _x: None)
+    patch_package_global(monkeypatch, uia_mod, "_element_bounding_xyxy", lambda _e: None)
+    patch_package_global(monkeypatch, uia_mod, "_com_release", lambda _x: None)
     live_hits = [
         ((2140, 780, 40, 20), "第 10 頁", _LIVE_PAGE_10_URL, "hyperlink", []),
         ((2100, 780, 40, 20), "第 8 頁", _LIVE_PAGE_8_URL, "hyperlink", []),
     ]
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         uia_mod, "_collect_name_hits_under_root", lambda *_a, **_k: live_hits
     )
 
@@ -476,19 +483,21 @@ def test_efp_path_impl_matches_unnamed_typed_child_in_named_wrapper_pane(
         {"control_type": "pane", "name": "密碼|Textbox|txt_Password", "automation_id": "txt_Password"},
         {"name": "登入系統|Form|wmLogin", "automation_id": "wmLogin"},
     ]
-    monkeypatch.setattr(uia_mod, "_coinitialize_uia", lambda: (object(), False))
-    monkeypatch.setattr(uia_mod, "_create_uia_automation", lambda: sentinel)
-    monkeypatch.setattr(uia_mod, "_element_from_handle", lambda _a, _h: sentinel)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, uia_mod, "_coinitialize_uia", lambda: (object(), False))
+    patch_package_global(monkeypatch, uia_mod, "_create_uia_automation", lambda: sentinel)
+    patch_package_global(monkeypatch, uia_mod, "_element_from_handle", lambda _a, _h: sentinel)
+    patch_package_global(
+        monkeypatch,
         uia_mod,
         "_resolve_ancestor_scope_element",
         lambda _a, _root, _parents: (sentinel, True),
     )
-    monkeypatch.setattr(uia_mod, "_element_bounding_xyxy", lambda _e: None)
-    monkeypatch.setattr(uia_mod, "_com_release", lambda _x: None)
-    monkeypatch.setattr(uia_mod, "_collect_name_hits_under_root", lambda *_a, **_k: [])
-    monkeypatch.setattr(uia_mod, "_collect_name_hits_via_raw_walker", lambda *_a, **_k: [])
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, uia_mod, "_element_bounding_xyxy", lambda _e: None)
+    patch_package_global(monkeypatch, uia_mod, "_com_release", lambda _x: None)
+    patch_package_global(monkeypatch, uia_mod, "_collect_name_hits_under_root", lambda *_a, **_k: [])
+    patch_package_global(monkeypatch, uia_mod, "_collect_name_hits_via_raw_walker", lambda *_a, **_k: [])
+    patch_package_global(
+        monkeypatch,
         uia_mod,
         "_collect_typed_hits_under_root",
         lambda *_a, **_k: [((897, 433, 158, 21), "", "", "input", parents)],
@@ -509,18 +518,20 @@ def test_efp_path_impl_matches_shell_status_name_variant(monkeypatch) -> None:
     import src.recorder.uia_probe as uia_mod
 
     sentinel = object()
-    monkeypatch.setattr(uia_mod, "_coinitialize_uia", lambda: (object(), False))
-    monkeypatch.setattr(uia_mod, "_create_uia_automation", lambda: sentinel)
-    monkeypatch.setattr(uia_mod, "_element_from_handle", lambda _a, _h: sentinel)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, uia_mod, "_coinitialize_uia", lambda: (object(), False))
+    patch_package_global(monkeypatch, uia_mod, "_create_uia_automation", lambda: sentinel)
+    patch_package_global(monkeypatch, uia_mod, "_element_from_handle", lambda _a, _h: sentinel)
+    patch_package_global(
+        monkeypatch,
         uia_mod,
         "_resolve_ancestor_scope_element",
         lambda _a, _root, _parents: (sentinel, False),
     )
-    monkeypatch.setattr(uia_mod, "_element_bounding_xyxy", lambda _e: None)
-    monkeypatch.setattr(uia_mod, "_com_release", lambda _x: None)
-    monkeypatch.setattr(uia_mod, "_collect_name_hits_under_root", lambda *_a, **_k: [])
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, uia_mod, "_element_bounding_xyxy", lambda _e: None)
+    patch_package_global(monkeypatch, uia_mod, "_com_release", lambda _x: None)
+    patch_package_global(monkeypatch, uia_mod, "_collect_name_hits_under_root", lambda *_a, **_k: [])
+    patch_package_global(
+        monkeypatch,
         uia_mod,
         "_collect_typed_hits_under_root",
         lambda *_a, **_k: [
@@ -561,18 +572,20 @@ def test_efp_path_impl_rejects_ambiguous_shell_status_name(monkeypatch) -> None:
     import src.recorder.uia_probe as uia_mod
 
     sentinel = object()
-    monkeypatch.setattr(uia_mod, "_coinitialize_uia", lambda: (object(), False))
-    monkeypatch.setattr(uia_mod, "_create_uia_automation", lambda: sentinel)
-    monkeypatch.setattr(uia_mod, "_element_from_handle", lambda _a, _h: sentinel)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, uia_mod, "_coinitialize_uia", lambda: (object(), False))
+    patch_package_global(monkeypatch, uia_mod, "_create_uia_automation", lambda: sentinel)
+    patch_package_global(monkeypatch, uia_mod, "_element_from_handle", lambda _a, _h: sentinel)
+    patch_package_global(
+        monkeypatch,
         uia_mod,
         "_resolve_ancestor_scope_element",
         lambda _a, _root, _parents: (sentinel, False),
     )
-    monkeypatch.setattr(uia_mod, "_element_bounding_xyxy", lambda _e: None)
-    monkeypatch.setattr(uia_mod, "_com_release", lambda _x: None)
-    monkeypatch.setattr(uia_mod, "_collect_name_hits_under_root", lambda *_a, **_k: [])
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, uia_mod, "_element_bounding_xyxy", lambda _e: None)
+    patch_package_global(monkeypatch, uia_mod, "_com_release", lambda _x: None)
+    patch_package_global(monkeypatch, uia_mod, "_collect_name_hits_under_root", lambda *_a, **_k: [])
+    patch_package_global(
+        monkeypatch,
         uia_mod,
         "_collect_typed_hits_under_root",
         lambda *_a, **_k: [
@@ -601,19 +614,21 @@ def test_efp_path_impl_rejects_wrong_page_or_ambiguous_url(monkeypatch) -> None:
     import src.recorder.uia_probe as uia_mod
 
     sentinel = object()
-    monkeypatch.setattr(uia_mod, "_coinitialize_uia", lambda: (object(), False))
-    monkeypatch.setattr(uia_mod, "_create_uia_automation", lambda: sentinel)
-    monkeypatch.setattr(uia_mod, "_element_from_handle", lambda _a, _h: sentinel)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, uia_mod, "_coinitialize_uia", lambda: (object(), False))
+    patch_package_global(monkeypatch, uia_mod, "_create_uia_automation", lambda: sentinel)
+    patch_package_global(monkeypatch, uia_mod, "_element_from_handle", lambda _a, _h: sentinel)
+    patch_package_global(
+        monkeypatch,
         uia_mod,
         "_resolve_ancestor_scope_element",
         lambda _a, _root, _parents: (sentinel, False),
     )
-    monkeypatch.setattr(uia_mod, "_element_bounding_xyxy", lambda _e: None)
-    monkeypatch.setattr(uia_mod, "_com_release", lambda _x: None)
+    patch_package_global(monkeypatch, uia_mod, "_element_bounding_xyxy", lambda _e: None)
+    patch_package_global(monkeypatch, uia_mod, "_com_release", lambda _x: None)
 
     def run(live_hits):
-        monkeypatch.setattr(
+        patch_package_global(
+            monkeypatch,
             uia_mod, "_collect_name_hits_under_root", lambda *_a, **_k: live_hits
         )
         return _find_uia_leaf_by_efp_path_impl(
@@ -640,7 +655,7 @@ def test_find_uia_data_item_by_name_value_uses_findall_filter(
     """Non-empty value → FindAll Name hits, then unique Value post-filter."""
     import src.recorder.uia_probe as uia_mod
 
-    monkeypatch.setattr(uia_mod, "os", type("O", (), {"name": "nt"})())
+    patch_package_global(monkeypatch, uia_mod, "os", type("O", (), {"name": "nt"})())
 
     def fake_findall(hwnd, name, *, control_type_id=None, timeout_s=2.5):
         assert hwnd == 42
@@ -651,7 +666,7 @@ def test_find_uia_data_item_by_name_value_uses_findall_filter(
             ((446, 179, 130, 22), "電腦名稱", "Red-Hat10", "data_item"),
         ]
 
-    monkeypatch.setattr(uia_mod, "find_uia_elements_by_name", fake_findall)
+    patch_package_global(monkeypatch, uia_mod, "find_uia_elements_by_name", fake_findall)
     hit = find_uia_data_item_by_name(42, "電腦名稱", value="Red-Hat10")
     assert hit == ((446, 179, 130, 22), "電腦名稱", "Red-Hat10")
     assert find_uia_data_item_by_name(42, "電腦名稱", value="missing") is None
@@ -675,7 +690,7 @@ def test_bring_uia_named_element_into_view_marshals_impl_result(
     """Public API returns the worker-thread refreshed bbox tuple unchanged."""
     import src.recorder.uia_probe as uia_mod
 
-    monkeypatch.setattr(uia_mod, "os", type("O", (), {"name": "nt"})())
+    patch_package_global(monkeypatch, uia_mod, "os", type("O", (), {"name": "nt"})())
     expected = ((228, 108, 125, 24), "龜速的網域 (3)", "1", "tree_item")
     calls: list[tuple] = []
 
@@ -709,7 +724,8 @@ def test_bring_uia_named_element_into_view_impl_zero_size_scrolls(
         def CoUninitialize(self) -> None:
             return None
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         uia_mod, "_coinitialize_uia", lambda: (_FakeOle(), True)
     )
     automation = ctypes.c_void_p(1)
@@ -717,19 +733,23 @@ def test_bring_uia_named_element_into_view_impl_zero_size_scrolls(
     name_cond = ctypes.c_void_p(3)
     found = ctypes.c_void_p(4)
     element = ctypes.c_void_p(5)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         uia_mod, "_create_uia_automation", lambda: automation
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         uia_mod, "_element_from_handle", lambda *_a, **_k: root
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         uia_mod, "_create_name_condition", lambda *_a, **_k: name_cond
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         uia_mod, "_create_control_type_condition", lambda *_a, **_k: None
     )
-    monkeypatch.setattr(uia_mod, "_com_release", lambda *_a, **_k: None)
+    patch_package_global(monkeypatch, uia_mod, "_com_release", lambda *_a, **_k: None)
 
     # Root has a positive window box; leaf starts with no usable bounds.
     def fake_bounds(el, *, cached=False):
@@ -746,14 +766,16 @@ def test_bring_uia_named_element_into_view_impl_zero_size_scrolls(
             return None
         return (100, 200, 80, 24)
 
-    monkeypatch.setattr(uia_mod, "_element_bounding_xyxy", fake_bounds)
-    monkeypatch.setattr(uia_mod, "_positive_xywh_from_element", fake_positive)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, uia_mod, "_element_bounding_xyxy", fake_bounds)
+    patch_package_global(monkeypatch, uia_mod, "_positive_xywh_from_element", fake_positive)
+    patch_package_global(
+        monkeypatch,
         uia_mod,
         "_element_label_parts",
         lambda *_a, **_k: ("葉|1", "葉", "1"),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         uia_mod, "_element_control_type", lambda *_a, **_k: 50025
     )
     scroll_calls: list[object] = []
@@ -767,8 +789,8 @@ def test_bring_uia_named_element_into_view_impl_zero_size_scrolls(
         focus_calls.append(el)
         return True
 
-    monkeypatch.setattr(uia_mod, "_element_scroll_into_view", fake_scroll)
-    monkeypatch.setattr(uia_mod, "_element_set_focus", fake_focus)
+    patch_package_global(monkeypatch, uia_mod, "_element_scroll_into_view", fake_scroll)
+    patch_package_global(monkeypatch, uia_mod, "_element_set_focus", fake_focus)
 
     # Fake FindAll vtable path: length=1, get_element returns our leaf.
     def fake_vtable(ptr, size):
@@ -778,7 +800,7 @@ def test_bring_uia_named_element_into_view_impl_zero_size_scrolls(
 
         return _Arr()
 
-    monkeypatch.setattr(uia_mod, "_com_vtable", fake_vtable)
+    patch_package_global(monkeypatch, uia_mod, "_com_vtable", fake_vtable)
 
     call_state = {"findall": 0, "length": 0, "get": 0}
 
@@ -830,7 +852,8 @@ def test_bring_uia_named_element_into_view_impl_still_zero_after_scroll(
         def CoUninitialize(self) -> None:
             return None
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         uia_mod, "_coinitialize_uia", lambda: (_FakeOle(), True)
     )
     automation = ctypes.c_void_p(1)
@@ -838,37 +861,46 @@ def test_bring_uia_named_element_into_view_impl_still_zero_after_scroll(
     name_cond = ctypes.c_void_p(3)
     found = ctypes.c_void_p(4)
     element = ctypes.c_void_p(5)
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         uia_mod, "_create_uia_automation", lambda: automation
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         uia_mod, "_element_from_handle", lambda *_a, **_k: root
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         uia_mod, "_create_name_condition", lambda *_a, **_k: name_cond
     )
-    monkeypatch.setattr(uia_mod, "_com_release", lambda *_a, **_k: None)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, uia_mod, "_com_release", lambda *_a, **_k: None)
+    patch_package_global(
+        monkeypatch,
         uia_mod,
         "_element_bounding_xyxy",
         lambda el, *, cached=False: (0, 0, 800, 600) if el is root else None,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         uia_mod, "_positive_xywh_from_element", lambda *_a, **_k: None
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         uia_mod,
         "_element_label_parts",
         lambda *_a, **_k: ("葉", "葉", ""),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         uia_mod, "_element_control_type", lambda *_a, **_k: 50025
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         uia_mod, "_element_scroll_into_view", lambda *_a, **_k: False
     )
     focus_calls: list[object] = []
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         uia_mod,
         "_element_set_focus",
         lambda el: focus_calls.append(el) or True,
@@ -881,7 +913,7 @@ def test_bring_uia_named_element_into_view_impl_still_zero_after_scroll(
 
         return _Arr()
 
-    monkeypatch.setattr(uia_mod, "_com_vtable", fake_vtable)
+    patch_package_global(monkeypatch, uia_mod, "_com_vtable", fake_vtable)
 
     def fake_winfunc(restype, *argtypes):
         def decorator(fn_ptr):
@@ -975,11 +1007,13 @@ def test_snapshot_uia_screen_refetch_on_efp_cover_miss(monkeypatch) -> None:
             ],
         }
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe._snapshot_uia_screen_impl",
         _impl,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe._element_from_point_name_value_impl",
         lambda x, y: {
             "element_from_point_s": 0.01,
@@ -993,7 +1027,7 @@ def test_snapshot_uia_screen_refetch_on_efp_cover_miss(monkeypatch) -> None:
     class _OsStub:
         name = "nt"
 
-    monkeypatch.setattr("src.recorder.uia_probe.os", _OsStub())
+    patch_package_global(monkeypatch, "src.recorder.uia_probe.os", _OsStub())
     snap = snapshot_uia_screen(99, cursor_xy=(150, 110))
     assert snap is not None
     assert snap.get("findall_refetch") == 1
@@ -1021,11 +1055,13 @@ def test_snapshot_uia_screen_refetch_miss_stays_without_efp_scan(monkeypatch) ->
             "texts": [{"bbox": [350, 280, 390, 295], "text": "遠方分頁"}],
         }
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe._snapshot_uia_screen_impl",
         _impl,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe._element_from_point_name_value_impl",
         lambda x, y: {
             "element_from_point_s": 0.01,
@@ -1039,7 +1075,7 @@ def test_snapshot_uia_screen_refetch_miss_stays_without_efp_scan(monkeypatch) ->
     class _OsStub:
         name = "nt"
 
-    monkeypatch.setattr("src.recorder.uia_probe.os", _OsStub())
+    patch_package_global(monkeypatch, "src.recorder.uia_probe.os", _OsStub())
     snap = snapshot_uia_screen(99, cursor_xy=(150, 110))
     assert snap is not None
     assert snap.get("findall_refetch") == 1
@@ -1050,7 +1086,8 @@ def test_snapshot_uia_screen_refetch_miss_stays_without_efp_scan(monkeypatch) ->
 
 
 def test_snapshot_uia_screen_keeps_expanded_labeled_control_types(monkeypatch) -> None:
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe.enumerate_edit_document_scrollbar_screen",
         lambda hwnd, **_kwargs: (
             [],
@@ -1063,7 +1100,8 @@ def test_snapshot_uia_screen_keeps_expanded_labeled_control_types(monkeypatch) -
             [],
         ),
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe._window_screen_xywh",
         lambda hwnd: (0, 0, 100, 100),
     )
@@ -1071,7 +1109,7 @@ def test_snapshot_uia_screen_keeps_expanded_labeled_control_types(monkeypatch) -
     class _OsStub:
         name = "nt"
 
-    monkeypatch.setattr("src.recorder.uia_probe.os", _OsStub())
+    patch_package_global(monkeypatch, "src.recorder.uia_probe.os", _OsStub())
     snap = snapshot_uia_screen(123)
     assert snap is not None
     assert snap["texts"] == [
@@ -1175,7 +1213,8 @@ def test_call_element_from_point_with_retry_skips_non_retryable() -> None:
 
 
 def test_element_from_point_name_value_extracts_raw_strings(monkeypatch) -> None:
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe._element_from_point_name_value_impl",
         lambda x, y: {
             "element_from_point_s": 0.01,
@@ -1205,7 +1244,8 @@ def test_element_from_point_name_value_extracts_raw_strings(monkeypatch) -> None
 
 
 def test_element_from_point_name_value_keeps_timing_when_empty(monkeypatch) -> None:
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         "src.recorder.uia_probe._element_from_point_name_value_impl",
         lambda x, y: {"element_from_point_s": 0.02},
     )
@@ -2436,7 +2476,6 @@ def test_efp_behind_flyout_fallthrough_detector() -> None:
 
 
 def test_flyout_hwnd_at_point_uses_resolve_click_window(monkeypatch) -> None:
-    from src.recorder import uia_probe as mod
     from src.recorder.window_snapshot import ClickWindowInfo
 
     calls: list[tuple[int, int]] = []
@@ -2456,7 +2495,7 @@ def test_flyout_hwnd_at_point_uses_resolve_click_window(monkeypatch) -> None:
             class_name="Microsoft.UI.Content.PopupWindowSiteBridge",
         )
 
-    monkeypatch.setattr(mod.os, "name", "nt")
+    monkeypatch.setattr(os, "name", "nt")
     monkeypatch.setattr(
         "src.recorder.window_snapshot.resolve_click_window", fake_resolve
     )
@@ -2499,16 +2538,16 @@ def test_try_flyout_hwnd_scoped_leaf_promotes_menu_item(monkeypatch) -> None:
         handle_calls.append((int(hwnd), int(x), int(y)))
         return menu_el, [dict(menu_payload)]
 
-    monkeypatch.setattr(mod, "_element_from_handle_point_leaf", fake_handle_leaf)
+    patch_package_global(monkeypatch, mod, "_element_from_handle_point_leaf", fake_handle_leaf)
 
     def fake_apply(out, element, automation=None):
         assert element is menu_el
         out.clear()
         out.update(menu_payload)
 
-    monkeypatch.setattr(mod, "_apply_efp_leaf_fields", fake_apply)
-    monkeypatch.setattr(mod, "_com_release", lambda ptr: released.append(ptr))
-    monkeypatch.setattr(mod, "_FLYOUT_EFP_RETRY_DELAY_S", 0.0)
+    patch_package_global(monkeypatch, mod, "_apply_efp_leaf_fields", fake_apply)
+    patch_package_global(monkeypatch, mod, "_com_release", lambda ptr: released.append(ptr))
+    patch_package_global(monkeypatch, mod, "_FLYOUT_EFP_RETRY_DELAY_S", 0.0)
 
     out: dict = {}
     promoted = mod._try_flyout_hwnd_scoped_leaf(None, 59642694, 923, 536, out)
@@ -2530,9 +2569,9 @@ def test_try_flyout_hwnd_scoped_leaf_retries_then_misses(monkeypatch) -> None:
         calls["n"] += 1
         return None, []
 
-    monkeypatch.setattr(mod, "_element_from_handle_point_leaf", fake_handle_leaf)
-    monkeypatch.setattr(mod, "_FLYOUT_EFP_RETRY_DELAY_S", 0.01)
-    monkeypatch.setattr(mod.time, "sleep", lambda s: sleeps.append(float(s)))
+    patch_package_global(monkeypatch, mod, "_element_from_handle_point_leaf", fake_handle_leaf)
+    patch_package_global(monkeypatch, mod, "_FLYOUT_EFP_RETRY_DELAY_S", 0.01)
+    monkeypatch.setattr(time, "sleep", lambda s: sleeps.append(float(s)))
 
     out: dict = {"keep": 1}
     promoted = mod._try_flyout_hwnd_scoped_leaf(None, 1, 10, 20, out)
@@ -2549,15 +2588,16 @@ def test_element_from_handle_point_leaf_releases_root(monkeypatch) -> None:
     promotee = object()
     released: list[object] = []
 
-    monkeypatch.setattr(mod, "_element_from_handle", lambda _a, _h: root)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, mod, "_element_from_handle", lambda _a, _h: root)
+    patch_package_global(
+        monkeypatch,
         mod,
         "_efp_point_children_and_promote",
         lambda _a, r, _x, _y: (promotee, [{"name": "新增"}])
         if r is root
         else (None, []),
     )
-    monkeypatch.setattr(mod, "_com_release", lambda ptr: released.append(ptr))
+    patch_package_global(monkeypatch, mod, "_com_release", lambda ptr: released.append(ptr))
 
     el, children = mod._element_from_handle_point_leaf(None, 99, 1, 2)
     assert el is promotee
@@ -2619,9 +2659,9 @@ def test_efp_point_children_and_promote_picks_smallest_from_walk(
         walk_roots.append(root)
         return [(el_large, large), (el_small, small)]
 
-    monkeypatch.setattr(mod, "_walk_efp_point_children", _fake_walk)
-    monkeypatch.setattr(mod, "_com_release", lambda ptr: released.append(ptr))
-    monkeypatch.setattr(mod, "_com_addref", lambda ptr: None)
+    patch_package_global(monkeypatch, mod, "_walk_efp_point_children", _fake_walk)
+    patch_package_global(monkeypatch, mod, "_com_release", lambda ptr: released.append(ptr))
+    patch_package_global(monkeypatch, mod, "_com_addref", lambda ptr: None)
 
     promoted, children = mod._efp_point_children_and_promote(None, leaf, 920, 590)
     assert walk_roots == [leaf]  # usable hit → no parent climb
@@ -2652,13 +2692,14 @@ def test_efp_point_children_and_promote_climbs_one_parent(monkeypatch) -> None:
             return [(child_el, child)]
         return []
 
-    monkeypatch.setattr(mod, "_walk_efp_point_children", _fake_walk)
-    monkeypatch.setattr(mod, "_control_view_parent", lambda _a, _e: parent)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, mod, "_walk_efp_point_children", _fake_walk)
+    patch_package_global(monkeypatch, mod, "_control_view_parent", lambda _a, _e: parent)
+    patch_package_global(
+        monkeypatch,
         mod, "_element_bounding_xyxy", lambda _e: (0, 0, 2000, 2000)
     )
-    monkeypatch.setattr(mod, "_com_release", lambda ptr: released.append(ptr))
-    monkeypatch.setattr(mod, "_com_addref", lambda ptr: None)
+    patch_package_global(monkeypatch, mod, "_com_release", lambda ptr: released.append(ptr))
+    patch_package_global(monkeypatch, mod, "_com_addref", lambda ptr: None)
 
     promoted, children = mod._efp_point_children_and_promote(None, leaf, 920, 590)
     assert walk_roots == [leaf, parent]
@@ -2699,8 +2740,9 @@ def test_promote_weak_efp_leaf_element_if_needed_replaces_coreinput(
                 }
             )
 
-    monkeypatch.setattr(mod, "_apply_efp_leaf_fields", fake_apply)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, mod, "_apply_efp_leaf_fields", fake_apply)
+    patch_package_global(
+        monkeypatch,
         mod,
         "_efp_point_children_and_promote",
         lambda _a, _e, _x, _y: (
@@ -2715,7 +2757,7 @@ def test_promote_weak_efp_leaf_element_if_needed_replaces_coreinput(
             ],
         ),
     )
-    monkeypatch.setattr(mod, "_com_release", lambda ptr: released.append(ptr))
+    patch_package_global(monkeypatch, mod, "_com_release", lambda ptr: released.append(ptr))
 
     out = mod._promote_weak_efp_leaf_element_if_needed(None, host, 940, 591)
     assert out is tile
@@ -2741,8 +2783,9 @@ def test_promote_weak_efp_leaf_element_if_needed_keeps_usable_leaf(
             }
         )
 
-    monkeypatch.setattr(mod, "_apply_efp_leaf_fields", fake_apply)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, mod, "_apply_efp_leaf_fields", fake_apply)
+    patch_package_global(
+        monkeypatch,
         mod,
         "_efp_point_children_and_promote",
         lambda *a, **k: promote_calls.append((a, k)) or (None, []),
@@ -3190,15 +3233,16 @@ def test_snapshot_uia_hover_subtree_uses_hover_budgets_and_roi(monkeypatch) -> N
         captured["hwnd"] = hwnd
         return {"window": [0, 0, 10, 10], "inputs": [], "scrollbars": [], "texts": []}
 
-    monkeypatch.setattr(uia, "snapshot_uia_screen", _fake_snap)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, uia, "snapshot_uia_screen", _fake_snap)
+    patch_package_global(
+        monkeypatch,
         uia,
         "hover_walk_budgets",
         lambda: uia.WalkBudgets(
             max_hits=120, max_nodes=1000, max_seconds=2.0, max_children_per_parent=80
         ),
     )
-    monkeypatch.setattr(uia, "hover_cursor_roi_half_px", lambda: 400)
+    patch_package_global(monkeypatch, uia, "hover_cursor_roi_half_px", lambda: 400)
     out = uia.snapshot_uia_hover_subtree(55, 100, 200)
     assert out is not None
     assert captured["hwnd"] == 55
@@ -3241,7 +3285,7 @@ def test_uia_text_element_at_point_marshals_impl(monkeypatch) -> None:
         uia_text_element_at_point,
     )
 
-    monkeypatch.setattr(uia_mod, "os", type("O", (), {"name": "nt"})())
+    patch_package_global(monkeypatch, uia_mod, "os", type("O", (), {"name": "nt"})())
     expected = ("Label", (10, 20, 30, 40), "text", "Label", "")
     calls: list[tuple] = []
 
@@ -3263,7 +3307,7 @@ def test_uia_focused_element_snapshot_marshals_impl(monkeypatch) -> None:
         uia_focused_element_snapshot,
     )
 
-    monkeypatch.setattr(uia_mod, "os", type("O", (), {"name": "nt"})())
+    patch_package_global(monkeypatch, uia_mod, "os", type("O", (), {"name": "nt"})())
     expected = {"name": "Docs", "bbox": [1, 2, 3, 4], "control_type": "tree_item"}
     calls: list[tuple] = []
 
@@ -3285,7 +3329,7 @@ def test_enumerate_ocr_clip_field_screen_xyxy_marshals_impl(monkeypatch) -> None
         enumerate_ocr_clip_field_screen_xyxy,
     )
 
-    monkeypatch.setattr(uia_mod, "os", type("O", (), {"name": "nt"})())
+    patch_package_global(monkeypatch, uia_mod, "os", type("O", (), {"name": "nt"})())
     expected = [(10, 20, 30, 40), (50, 60, 70, 80)]
     calls: list[tuple] = []
 
@@ -3580,21 +3624,22 @@ def test_parents_chain_and_leaf_meta_at_point_promote_weak_efp_host(
             out_ptr._obj.value = 111
             return uia_mod._S_OK
 
-    monkeypatch.setattr(uia_mod, "os", type("O", (), {"name": "nt"})())
+    patch_package_global(monkeypatch, uia_mod, "os", type("O", (), {"name": "nt"})())
     monkeypatch.setattr(
-        uia_mod.ctypes,
+        ctypes,
         "windll",
         type("W", (), {"ole32": _FakeOle32()})(),
         raising=False,
     )
-    monkeypatch.setattr(uia_mod, "_guid_from_string", lambda _s: ctypes.c_int(0))
-    monkeypatch.setattr(uia_mod, "_com_release", lambda _ptr: None)
+    patch_package_global(monkeypatch, uia_mod, "_guid_from_string", lambda _s: ctypes.c_int(0))
+    patch_package_global(monkeypatch, uia_mod, "_com_release", lambda _ptr: None)
 
     raw_host = ctypes.c_void_p(222)
     promoted_leaf = ctypes.c_void_p(333)
     promote_calls: list[tuple[int, int, int]] = []
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         uia_mod,
         "_element_from_point",
         lambda _auto, x, y: raw_host,
@@ -3604,7 +3649,8 @@ def test_parents_chain_and_leaf_meta_at_point_promote_weak_efp_host(
         promote_calls.append((int(el.value), int(x), int(y)))
         return promoted_leaf
 
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         uia_mod, "_promote_weak_efp_leaf_element_if_needed", fake_promote
     )
 
@@ -3614,13 +3660,15 @@ def test_parents_chain_and_leaf_meta_at_point_promote_weak_efp_host(
         seen_chain_el.append(int(el.value))
         return [{"control_type": "hyperlink", "name": "熱門應用程式"}]
 
-    monkeypatch.setattr(uia_mod, "_element_parents_chain", fake_parents_chain)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, uia_mod, "_element_parents_chain", fake_parents_chain)
+    patch_package_global(
+        monkeypatch,
         uia_mod,
         "_element_control_type",
         lambda el: 50005 if int(el.value) == 333 else 50033,
     )
-    monkeypatch.setattr(
+    patch_package_global(
+        monkeypatch,
         uia_mod,
         "_element_toggle_state",
         lambda el: "on" if int(el.value) == 333 else None,
@@ -3775,18 +3823,19 @@ def test_uia_text_element_at_point_promotes_same_bbox_wrapper(monkeypatch) -> No
             out_ptr._obj.value = 111
             return uia_mod._S_OK
 
-    monkeypatch.setattr(uia_mod, "os", type("O", (), {"name": "nt"})())
+    patch_package_global(monkeypatch, uia_mod, "os", type("O", (), {"name": "nt"})())
     monkeypatch.setattr(
-        uia_mod.ctypes,
+        ctypes,
         "windll",
         type("W", (), {"ole32": _FakeOle32()})(),
         raising=False,
     )
-    monkeypatch.setattr(uia_mod, "_guid_from_string", lambda _s: ctypes.c_int(0))
-    monkeypatch.setattr(uia_mod, "_com_release", lambda _ptr: None)
+    patch_package_global(monkeypatch, uia_mod, "_guid_from_string", lambda _s: ctypes.c_int(0))
+    patch_package_global(monkeypatch, uia_mod, "_com_release", lambda _ptr: None)
     leaf = ctypes.c_void_p(222)
-    monkeypatch.setattr(uia_mod, "_element_from_point", lambda _auto, _x, _y: leaf)
-    monkeypatch.setattr(
+    patch_package_global(monkeypatch, uia_mod, "_element_from_point", lambda _auto, _x, _y: leaf)
+    patch_package_global(
+        monkeypatch,
         uia_mod,
         "_promote_weak_efp_leaf_element_if_needed",
         lambda _a, el, _x, _y: el,
@@ -3796,7 +3845,7 @@ def test_uia_text_element_at_point_promotes_same_bbox_wrapper(monkeypatch) -> No
         out.clear()
         out.update(_unlabeled_textbox_wrapper_efp())
 
-    monkeypatch.setattr(uia_mod, "_apply_efp_leaf_fields", fake_apply)
+    patch_package_global(monkeypatch, uia_mod, "_apply_efp_leaf_fields", fake_apply)
     hit = uia_mod._uia_text_element_at_point_impl(500, 285)
     assert hit == (
         "財產編號|Textbox|txt_PC_AssetSN",

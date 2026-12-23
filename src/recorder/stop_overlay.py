@@ -1873,7 +1873,7 @@ class ReplayMonitorFrameOverlay:
         mon = badge.get("mon")
         if win is None or not isinstance(mon, dict):
             return
-        if self._capture_hidden:
+        if getattr(self, "_capture_hidden", False):
             self._force_hidden()
             return
         try:
@@ -1897,7 +1897,7 @@ class ReplayMonitorFrameOverlay:
             win.geometry(f"{width}x{height}+{ox}+{oy}")
         except Exception:
             pass
-        if self._capture_hidden:
+        if getattr(self, "_capture_hidden", False):
             self._force_hidden()
 
     def avoid_pointer(self, x: int, y: int) -> None:
@@ -2166,7 +2166,7 @@ class ReplayMonitorFrameOverlay:
             return
         self._destroyed = True
         _unregister_replay_overlay(self)
-        for hwnd in list(self._hidden_hwnds):
+        for hwnd in list(getattr(self, "_hidden_hwnds", ())):
             _capture_hidden_hwnds.discard(int(hwnd))
         self._hidden_hwnds = []
         self._capture_hidden = False

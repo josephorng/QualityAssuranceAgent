@@ -385,6 +385,7 @@ def test_schedule_idle_efp_skips_inside_position_thumb_bbox() -> None:
     session._idle_efp_payload = {
         "name": "Position",
         "value": "",
+        "control_type": "thumb",
         "bbox": [1900, 400, 17, 200],
     }
     session._schedule_idle_efp(1908, 500)

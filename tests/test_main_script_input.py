@@ -84,7 +84,7 @@ def test_recording_script_helpers(tmp_path: Path) -> None:
     events.mkdir()
     analysis.mkdir()
     (events / "event_001.json").write_text(
-        '{"index": 1, "kind": "click"}',
+        '{"index": 1, "timestamp_utc": "2026-07-21T04:00:00+00:00", "kind": "click"}',
         encoding="utf-8",
     )
     (analysis / "event_001.json").write_text(

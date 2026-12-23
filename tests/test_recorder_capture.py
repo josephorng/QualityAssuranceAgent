@@ -304,6 +304,9 @@ def test_os_reconcile_missed_left_up_emits_click_not_drag(tmp_path) -> None:
     ), patch(
         "src.recorder.capture._os_mouse_button_down",
         return_value=False,
+    ), patch(
+        "src.recorder.capture._STICKY_PRESS_OS_TRUST_AFTER_S",
+        0.0,
     ):
         run_dir = session.start()
         try:

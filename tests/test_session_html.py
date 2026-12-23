@@ -3947,7 +3947,8 @@ def test_write_runs_index_refreshes_recording_html_when_events_are_newer(tmp_pat
     _write_recording_fixture(recording, with_html=False)
     html_path = recording / "recording_steps.html"
     html_path.write_text("<html>stale</html>", encoding="utf-8")
-    (recording / "events" / "event_001.json").write_text(
+    event_path = recording / "events" / "event_001.json"
+    event_path.write_text(
         json.dumps(
             {
                 "index": 1,
@@ -3960,6 +3961,10 @@ def test_write_runs_index_refreshes_recording_html_when_events_are_newer(tmp_pat
         ),
         encoding="utf-8",
     )
+    import os
+
+    stamp = html_path.stat().st_mtime + 2.0
+    os.utime(event_path, (stamp, stamp))
 
     write_runs_index_html(tmp_path)
 

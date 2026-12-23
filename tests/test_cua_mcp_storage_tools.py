@@ -17,9 +17,10 @@ def test_store_text_writes_storage_json(tmp_path: Path) -> None:
 
     assert result["status"] == "stored"
     assert entry["type"] == "text"
-    assert entry["text"] == "important context"
+    stored_path = Path(entry["stored_path"])
+    assert stored_path.read_text(encoding="utf-8") == "important context"
     assert isinstance(rows, list)
-    assert rows[-1]["text"] == "important context"
+    assert rows[-1]["stored_path"] == str(stored_path)
 
 
 def test_store_clipboard_text_writes_file_and_indexes(tmp_path: Path, monkeypatch) -> None:
@@ -41,7 +42,6 @@ def test_store_clipboard_text_writes_file_and_indexes(tmp_path: Path, monkeypatc
     assert result["status"] == "stored"
     assert entry["type"] == "text"
     assert entry["source"] == "clipboard"
-    assert entry["text"] == "copied snippet"
     assert stored_path.read_text(encoding="utf-8") == "copied snippet"
     assert stored_path.parent == storage_root / "storage"
     assert stored_path.name == "clip.txt"

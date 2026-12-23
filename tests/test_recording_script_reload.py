@@ -307,5 +307,5 @@ def test_jump_to_script_step_clamps_and_moves_the_cursor() -> None:
     assert brain._script_step_index == 0
 
     brain.jump_to_script_step(99)
-    assert brain._script_step_index == 2
+    assert brain._script_step_index == 3
     assert any("Replay jump" in message for message in logs)

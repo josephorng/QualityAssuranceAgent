@@ -405,6 +405,7 @@ def test_session_report_records_smart_goal_filename(
 
     goal_file = tmp_path / "open_outlook.txt"
     goal_file.write_text("Open Outlook\n", encoding="utf-8")
+    monkeypatch.setenv("CUA_RUN_ROOT", str(tmp_path))
     monkeypatch.setenv(SMART_MODE_ENV, "1")
     monkeypatch.setenv(SMART_GOAL_ENV, "Open Outlook")
     monkeypatch.setenv(SCRIPT_PATH_ENV, str(goal_file))

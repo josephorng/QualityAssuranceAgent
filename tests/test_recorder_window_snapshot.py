@@ -3019,7 +3019,7 @@ def test_window_verify_ignores_title_when_class_and_process_match() -> None:
         "appeared": [
             {
                 "class_name": "CabinetWClass",
-                "title": "常用 - 檔案總管",
+                "title": "",
                 "process_name": "explorer.exe",
             }
         ]
@@ -3036,6 +3036,21 @@ def test_window_verify_ignores_title_when_class_and_process_match() -> None:
         live_windows_after=[renamed],
     )
     assert ok is True
+    titled_appeared = {
+        "appeared": [
+            {
+                "class_name": "CabinetWClass",
+                "title": "常用 - 檔案總管",
+                "process_name": "explorer.exe",
+            }
+        ]
+    }
+    ok, _reason = window_verify_satisfied(
+        titled_appeared,
+        {},
+        live_windows_after=[renamed],
+    )
+    assert ok is False
     other_process = _win(
         4,
         "常用 - 檔案總管",
@@ -3043,7 +3058,7 @@ def test_window_verify_ignores_title_when_class_and_process_match() -> None:
         process_name="chrome.exe",
     )
     ok, reason = window_verify_satisfied(
-        recorded_appeared,
+        titled_appeared,
         {},
         live_windows_after=[other_process],
     )

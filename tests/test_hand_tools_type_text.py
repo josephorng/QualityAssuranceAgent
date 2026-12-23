@@ -100,6 +100,7 @@ def test_backup_and_restore_clipboard_around_type_text(monkeypatch: pytest.Monke
         "pyperclip",
         type("P", (), {"paste": staticmethod(fake_paste), "copy": staticmethod(fake_copy)})(),
     )
+    monkeypatch.setattr(hand_tools, "read_clipboard_text", fake_paste)
     monkeypatch.setattr(hand_tools.pyautogui, "hotkey", lambda *keys: None)
     monkeypatch.setattr(hand_tools, "sleep", lambda _s: None)
 
@@ -152,6 +153,7 @@ def test_restore_is_noop_when_backup_read_fails(monkeypatch: pytest.MonkeyPatch)
         "pyperclip",
         type("P", (), {"paste": staticmethod(boom_paste), "copy": staticmethod(fake_copy)})(),
     )
+    monkeypatch.setattr(hand_tools, "read_clipboard_text", lambda: None)
 
     backup = hand_tools.backup_clipboard()
     assert backup["backed_up"] is False

@@ -259,6 +259,30 @@ def test_uia_value_matches_plain_text_stays_strict() -> None:
     assert uia_value_matches("https://example.com/a", "Red-Hat10") is False
 
 
+def test_uia_value_matches_placeholder_hash_url() -> None:
+    # YouTube guide「更多」toggle: href="#" resolves against document/base,
+    # so recorded results-page URL vs live bare-root URL are the same link.
+    recorded = "https://www.youtube.com/results?search_query=weather#"
+    assert uia_value_matches(recorded, "https://www.youtube.com/#") is True
+    assert uia_value_matches("https://www.youtube.com/#", recorded) is True
+    # Different host, non-empty fragments, and non-root #-paths stay strict.
+    assert (
+        uia_value_matches(recorded, "https://example.com/#") is False
+    )
+    assert (
+        uia_value_matches(
+            "https://example.com/a#section", "https://example.com/#section"
+        )
+        is False
+    )
+    assert (
+        uia_value_matches(
+            "https://example.com/a#", "https://example.com/b#"
+        )
+        is False
+    )
+
+
 _OPEN_CUSTODIAN_PARENTS = [
     {"control_type": "combo_box"},
     {
@@ -3392,6 +3416,52 @@ def test_parents_chains_agree_single_mismatch_with_strong_deeper_anchor() -> Non
         },
     ]
     assert not parents_chains_agree(recorded_search, live_two_mismatches)
+
+
+def test_parents_chains_agree_skips_extra_live_generic_wrappers() -> None:
+    from src.recorder.uia_probe import parents_chains_agree
+
+    # Expanded YouTube guide「更多」: live inserts header-entry/header/guide
+    # generic groups before the document node that the recorded chain has
+    # earlier; skipping the extra unnamed wrappers must realign, not reject.
+    recorded = [
+        {"control_type": "group"},
+        {"control_type": "group"},
+        {"control_type": "group"},
+        {"control_type": "group"},
+        {
+            "control_type": "document",
+            "name": "weather - YouTube",
+            "automation_id": "RootWebArea",
+        },
+        {"control_type": "pane"},
+    ]
+    live_expanded = [
+        {"control_type": "group", "automation_id": "header-entry"},
+        {"control_type": "group", "automation_id": "header"},
+        {"control_type": "group", "automation_id": "guide"},
+        {"control_type": "group"},
+        {"control_type": "group"},
+        {
+            "control_type": "document",
+            "name": "weather - YouTube",
+            "automation_id": "RootWebArea",
+        },
+        {"control_type": "pane"},
+    ]
+    assert parents_chains_agree(recorded, live_expanded)
+
+    # A genuinely different document still rejects after the skipped wrappers.
+    live_other_doc = [
+        *live_expanded[:-2],
+        {
+            "control_type": "document",
+            "name": "Other - YouTube",
+            "automation_id": "RootWebArea",
+        },
+        {"control_type": "pane"},
+    ]
+    assert not parents_chains_agree(recorded, live_other_doc)
 
 
 def test_parents_chains_agree_tolerates_generic_list_row_after_agreed_parent() -> None:

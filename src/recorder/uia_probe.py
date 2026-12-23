@@ -2677,6 +2677,15 @@ def parents_chains_agree(recorded: Any, live: Any) -> bool:
                     strong_anchor_after_mismatch = True
                 live_i += 1
             continue
+        # Skip extra live generic wrappers (unnamed pane/group/...) that the
+        # recorded climb omitted: they cannot agree/disagree with a usable
+        # recorded node on type, and consuming one would shift every later
+        # peer out of lockstep (e.g. expanded YouTube guide inserts
+        # header-entry/header/guide groups before the document node).
+        while live_i < len(liv_chain) and not parent_signature_usable(
+            liv_chain[live_i]
+        ) and not parent_signatures_agree(rec, liv_chain[live_i]):
+            live_i += 1
         if live_i >= len(liv_chain):
             # Non-empty live prefix: every returned node already agreed.
             if liv_chain:
@@ -5560,14 +5569,38 @@ def uia_value_matches(recorded: Any, live: Any) -> bool:
     scheme, host, path, fragment, and every query parameter outside
     ``_VOLATILE_URL_QUERY_KEYS``. Chrome hyperlinks expose their ``href`` as
     Value, and Google results URLs change ``sxsrf``/``ei``/``ved`` on each
-    session, so exact equality rejects the same link on replay.
+    session, so exact equality rejects the same link on replay. Placeholder
+    ``href="#"`` URLs also match across differing path/query when one side is
+    the bare same-host root ending in ``#`` (see below).
     """
     rec = str(recorded or "").strip()
     liv = str(live or "").strip()
     if rec == liv:
         return True
     rec_id = _http_url_identity(rec)
-    return rec_id is not None and rec_id == _http_url_identity(liv)
+    liv_id = _http_url_identity(liv)
+    if rec_id is not None and rec_id == liv_id:
+        return True
+    # Placeholder ``href="#"`` links (e.g. the YouTube guide「更多」toggle):
+    # Chrome resolves "#" against the document/base URL, so the same element
+    # reports ``https://www.youtube.com/results?search_query=weather#`` in one
+    # state and ``https://www.youtube.com/#`` in another. When one side is the
+    # bare host root with no query and both raw values end in ``#`` (empty
+    # fragment), path/query are resolution artifacts, not page identity.
+    if (
+        rec_id is not None
+        and liv_id is not None
+        and rec.endswith("#")
+        and liv.endswith("#")
+        and rec_id[0] == liv_id[0]
+        and rec_id[1] == liv_id[1]
+        and (
+            (rec_id[2] in ("", "/") and not rec_id[3])
+            or (liv_id[2] in ("", "/") and not liv_id[3])
+        )
+    ):
+        return True
+    return False
 
 
 def _unique_data_item_hit_by_value(

@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw, ImageTk
 
 from src.common.canvas_zoom import CanvasZoomMixin as _CanvasZoomMixin
 
-from app_ocr_viewer_tk import (
+from src.ocr_viewer import (
     DEFAULT_TEST_IMAGES_DIR,
     OCR_EXPORT_DEFAULT_DIR,
     OCR_EXPORT_ICONS_DIR,

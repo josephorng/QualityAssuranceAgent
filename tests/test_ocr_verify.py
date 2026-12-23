@@ -21,7 +21,7 @@ from app_ocr_verify_tk import (
     visible_line_indices_for_filter,
 )
 from cua_mcp.yolo_onnx import YOLO_CLASS_ELEMENT, YOLO_CLASS_TEXT
-from app_ocr_viewer_tk import _unknown_icon_label
+from src.ocr_viewer import _unknown_icon_label
 
 
 def test_text_lines_from_yolo_filters_non_text_classes() -> None:

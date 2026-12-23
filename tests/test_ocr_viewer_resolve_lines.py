@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app_ocr_viewer_tk import (
+from src.ocr_viewer import (
     OcrLine,
     _discover_run_images,
     _smallest_box_hit_index,
@@ -43,7 +43,7 @@ def test_resolve_prefers_json_over_yolo(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    with patch("app_ocr_viewer_tk.load_yolo_lines") as load_yolo:
+    with patch("src.ocr_viewer.loading.load_yolo_lines") as load_yolo:
         lines, status = resolve_image_lines(
             image_path,
             yolo_conf_threshold=0.5,
@@ -60,7 +60,7 @@ def test_resolve_without_json_skips_yolo_when_not_allowed(tmp_path: Path) -> Non
     image_path = tmp_path / "shot.png"
     image_path.write_bytes(b"png")
 
-    with patch("app_ocr_viewer_tk.load_yolo_lines") as load_yolo:
+    with patch("src.ocr_viewer.loading.load_yolo_lines") as load_yolo:
         lines, status = resolve_image_lines(
             image_path,
             yolo_conf_threshold=0.5,
@@ -78,7 +78,7 @@ def test_resolve_uses_yolo_cache(tmp_path: Path) -> None:
     cache: dict[tuple[str, float], tuple[list[OcrLine], str]] = {}
     yolo_result = ([OcrLine(box=(0, 0, 1, 1), text="cached")], "Loaded 1 YOLO detections")
 
-    with patch("app_ocr_viewer_tk.load_yolo_lines", return_value=yolo_result) as load_yolo:
+    with patch("src.ocr_viewer.loading.load_yolo_lines", return_value=yolo_result) as load_yolo:
         first = resolve_image_lines(
             image_path,
             yolo_conf_threshold=0.25,
@@ -107,7 +107,7 @@ def test_resolve_force_yolo_bypasses_json(tmp_path: Path) -> None:
     )
     yolo_result = ([OcrLine(box=(5, 6, 7, 8), text="from yolo")], "Loaded 1 YOLO detections")
 
-    with patch("app_ocr_viewer_tk.load_yolo_lines", return_value=yolo_result) as load_yolo:
+    with patch("src.ocr_viewer.loading.load_yolo_lines", return_value=yolo_result) as load_yolo:
         lines, status = resolve_image_lines(
             image_path,
             yolo_conf_threshold=0.5,
@@ -259,7 +259,7 @@ def test_load_yolo_lines_reads_unicode_path(tmp_path: Path) -> None:
     image_path = folder / "截图.png"
     Image.new("RGB", (8, 8), (0, 128, 255)).save(image_path)
 
-    with patch("app_ocr_viewer_tk._detect_mouse_targets_from_bgr", return_value=[]) as build:
+    with patch("src.ocr_viewer.loading._detect_mouse_targets_from_bgr", return_value=[]) as build:
         lines, status = load_yolo_lines(image_path, yolo_conf_threshold=0.5)
 
     build.assert_called_once()

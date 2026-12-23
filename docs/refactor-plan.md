@@ -93,7 +93,10 @@ surprises cheaply, then move to the high-risk ones.
 - Tests: 2,495 passed, 3 skipped, 1 failed in about 2 min 46 s. The failure,
   `tests/test_recorder_capture.py::test_ime_zh_to_en_keeps_shift_typed_letters`,
   is a known flaky test (it passed 2 of 3 runs in isolation), so ignore it when
-  comparing results unless it fails consistently.
+  comparing results unless it fails consistently. A second flaky test,
+  `tests/test_recorder_capture.py::test_right_hold_records_hold_event`, showed
+  up later: a Windows "access denied" error while renaming a pending screenshot.
+  It also passed 2 of 3 runs in isolation.
 - Build: `nuitka-dev.bat` succeeded in 11 min 57 s (cold compile). The app
   launched and was still running after 15 s, and the fault log held only the
   normal `session_start` marker.
@@ -101,7 +104,7 @@ surprises cheaply, then move to the high-risk ones.
 ### Phase 1: Low-risk splits
 - [x] 1. `src/recorder/stop_overlay.py` (first split: also validates the Nuitka build)
 - [x] 2. `src/common/runs_report_server.py`
-- [ ] 3. `app_ocr_viewer_tk.py` (top-level script: move into a package such as `apps/ocr_viewer/` and keep a thin `app_ocr_viewer_tk.py` entry point)
+- [x] 3. `app_ocr_viewer_tk.py` (moved into `src/ocr_viewer/`; `app_ocr_viewer_tk.py` is now a thin launcher)
 - [ ] 4. `src/common/session_html.py` (likely split into data loading, HTML/CSS/JS templates, and per-section renderers)
 - [ ] 5. `app_main_hub.py` (keep a thin entry point; split large classes into mixins or helper modules)
 
@@ -139,3 +142,4 @@ surprises cheaply, then move to the high-risk ones.
 |------|------|----------------|
 | 2026-12-23 | `src/recorder/stop_overlay.py` | Split into 8 submodules (61 to 1,048 lines each): `_constants`, `geometry`, `edge_reveal`, `recording_stop`, `win32_helpers`, `uia_status`, `replay_frame`, `replay_control`. All 102 top-level statements moved unchanged (AST check). Retargeted 14 test references in `test_uia_status_led.py` and `test_recording_stop_overlay.py`. Full suite: 2,496 passed, 3 skipped. `nuitka-dev.bat` built all 8 submodules in 9 min 31 s, and the app launched cleanly. |
 | 2026-12-23 | `src/common/runs_report_server.py` | Split into 9 submodules (83 to 695 lines each): `_constants`, `_shared`, `server`, `run_folders`, `event_delete`, `event_add`, `event_edits`, `event_targets`, `http_handler`. All 94 top-level statements moved unchanged (AST check). `__init__.py` re-exports 26 names, including `_delete_recording_event_files` for `rerecord_step.py`. Retargeted 8 patch strings in `test_runs_report_server.py`. Full suite: 2,496 passed, 3 skipped. |
+| 2026-12-23 | `app_ocr_viewer_tk.py` | Moved into `src/ocr_viewer/` (13 submodules, 56 to 1,249 lines each), because `src/` is where the other packages live. `app_ocr_viewer_tk.py` is a 9-line launcher that still re-exports everything. `app_ocr_verify_tk.py` and two test files now import from `src.ocr_viewer`. Moved 3 line-classification helpers from `drawing` to `lines` to break an import cycle. All 100 top-level statements moved unchanged; the `__main__` block stays in the launcher. Both GUIs start. Avoided `test_*.py` module names because pytest has no config and would collect them. Full suite: 2,495 passed, 3 skipped, 1 flaky failure (see below). |

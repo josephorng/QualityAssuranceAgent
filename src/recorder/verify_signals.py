@@ -1697,7 +1697,25 @@ def signal_assertions_satisfied(
         miss = "window verify missed focused"
         if recorded_name:
             miss = f"{miss}: {recorded_name}"
-        if not isinstance(live_focused, dict):
+        live_fg_after = live_after.get("foreground")
+        live_fg_title = (
+            str(live_fg_after.get("title") or "").strip()
+            if isinstance(live_fg_after, dict)
+            else ""
+        )
+        if (
+            recorded_type == "document"
+            and recorded_name
+            and "value" not in focused
+            and (
+                live_fg_title == recorded_name
+                or live_fg_title.startswith(f"{recorded_name} - ")
+            )
+        ):
+            # A browser may keep focus on the clicking link after an in-page
+            # navigation; the window title still proves the document loaded.
+            pass
+        elif not isinstance(live_focused, dict):
             # Click assertions carry control_type. A temporary UIA read failure
             # is not a wrong click; typing assertions still fail closed.
             if recorded_type:

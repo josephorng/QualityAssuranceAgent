@@ -842,8 +842,8 @@ def test_replay_insert_done_jumps_past_inserted_block(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Insert keeps the anchor step and resumes after the whole inserted block."""
-    import app_main_hub
     from app_main_hub import MainHub
+    from src.hub import replay_edit
 
     hub = MainHub.__new__(MainHub)
     hub._replay_overlay = None
@@ -866,7 +866,7 @@ def test_replay_insert_done_jumps_past_inserted_block(
         lambda *, prefer_step_1based=None: refreshed.append(prefer_step_1based)
     )
     hub._status = type("S", (), {"configure": lambda *a, **k: None})()
-    monkeypatch.setattr(app_main_hub, "request_step_jump", lambda index: jumps.append(index))
+    monkeypatch.setattr(replay_edit, "request_step_jump", lambda index: jumps.append(index))
 
     MainHub._on_replay_rerecord_done(
         hub,
@@ -893,8 +893,8 @@ def test_replay_replace_done_jumps_past_rerecord_block(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Replace splices 1→N and resumes after the new block."""
-    import app_main_hub
     from app_main_hub import MainHub
+    from src.hub import replay_edit
 
     hub = MainHub.__new__(MainHub)
     hub._replay_overlay = None
@@ -916,7 +916,7 @@ def test_replay_replace_done_jumps_past_rerecord_block(
         lambda *, prefer_step_1based=None: None
     )
     hub._status = type("S", (), {"configure": lambda *a, **k: None})()
-    monkeypatch.setattr(app_main_hub, "request_step_jump", lambda index: jumps.append(index))
+    monkeypatch.setattr(replay_edit, "request_step_jump", lambda index: jumps.append(index))
 
     MainHub._on_replay_rerecord_done(
         hub,
@@ -940,8 +940,8 @@ def test_replay_replace_done_past_end_jumps_to_script_length(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """When repair ends the script, jump to len(steps) so 繼續 finishes."""
-    import app_main_hub
     from app_main_hub import MainHub
+    from src.hub import replay_edit
 
     hub = MainHub.__new__(MainHub)
     hub._replay_overlay = None
@@ -962,7 +962,7 @@ def test_replay_replace_done_past_end_jumps_to_script_length(
         lambda *, prefer_step_1based=None: None
     )
     hub._status = type("S", (), {"configure": lambda *a, **k: None})()
-    monkeypatch.setattr(app_main_hub, "request_step_jump", lambda index: jumps.append(index))
+    monkeypatch.setattr(replay_edit, "request_step_jump", lambda index: jumps.append(index))
 
     MainHub._on_replay_rerecord_done(
         hub,

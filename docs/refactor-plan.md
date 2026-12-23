@@ -1,0 +1,116 @@
+# Plan: Split Large Modules into Packages
+
+Goal: turn each multi-thousand-line module into a package folder of focused
+submodules, **without changing behavior** and without breaking existing imports.
+
+## Ground rules
+
+1. **One file per PR/commit.** Each split is purely mechanical: move code, fix
+   imports, nothing else. No renames, no logic changes, no "while I'm here" cleanups.
+2. **Keep the old import path working.** `foo.py` becomes `foo/__init__.py`
+   plus submodules, and `__init__.py` re-exports every name used outside the
+   package (including `_private` names used by other modules or tests, because
+   `from .x import *` skips underscore names, so list them explicitly).
+3. **Split by responsibility, not by line count.** Aim for roughly 300 to 1,500
+   lines per submodule. Put constants, dataclasses, and types in leaf modules
+   (for example `_types.py` or `constants.py`) that import nothing else from
+   the package, which prevents circular imports.
+4. **Fix mock patch targets.** After a split, a function defined in
+   `foo/scoring.py` looks up its helpers in `foo.scoring`, not `foo`. A test
+   that does `patch("pkg.foo._helper")` then silently stops taking effect.
+   Point patches at the submodule where the helper is *looked up*.
+5. **Green before and after.** Run the module's tests before the split
+   (baseline) and after. Run the full suite before merging.
+6. **Verify the build.** `nuitka.bat` follows imports (no per-module
+   `--include-module` flags), so new packages should be picked up automatically.
+   Still, build once after the first split and once at the end, and smoke-test
+   the executable.
+
+## Inventory and order
+
+These counts were measured on 2026-12-23. "Test refs" counts occurrences of
+`module.` in `tests/`, which is mostly `patch(...)` targets and shows how much
+test churn a split will cause.
+
+| # | File | Lines | Top-level defs | Test refs | Risk |
+|---|------|------:|------:|------:|------|
+| 1 | `src/recorder/stop_overlay.py` | 3,028 | 37 | 6 | Low |
+| 2 | `src/common/runs_report_server.py` | 2,537 | 66 | 8 | Low |
+| 3 | `app_ocr_viewer_tk.py` | 4,620 | 72 | 5 | Low |
+| 4 | `src/common/session_html.py` | 8,965 | 190 | 3 | Low |
+| 5 | `app_main_hub.py` | 5,622 | 15 | 0 | Low to medium (few, very large classes) |
+| 6 | `src/recorder/verify_signals.py` | 4,635 | 170 | 39 | Medium |
+| 7 | `src/recorder/uia_probe.py` | 6,944 | 231 | 50 | Medium |
+| 8 | `src/recorder/vision_context.py` | 6,241 | 217 | 87 | Medium |
+| 9 | `src/brain/module.py` | 3,146 | 13 | 114 | High (few huge classes, many patches) |
+| 10 | `src/recorder/window_snapshot.py` | 3,017 | 137 | 173 | High |
+| 11 | `src/recorder/capture.py` | 7,760 | 78 | 299 | High |
+| 12 | `cua_mcp/select_mouse_target.py` | 10,594 | 244 | 194 | High (also 185 import lines repo-wide) |
+
+Start with the low-risk files to settle on the pattern and catch tooling
+surprises cheaply, then move to the high-risk ones.
+
+## Per-file procedure (repeat for each file)
+
+1. **Baseline:** run `pytest tests/test_<module>*.py -q` and record the result.
+2. **Map the file:** list top-level functions and classes, group them by
+   responsibility, and write the proposed submodule layout in the PR description.
+3. **Find external users:** `rg "from <module> import|import <module>|<module>\."`
+   across the repository to collect every name that must stay re-exported.
+4. **Create the package:** `git mv foo.py foo/__init__.py` (this preserves
+   history for the largest chunk), then move groups out into submodules.
+5. **Wire imports:** submodules import each other relatively; `__init__.py`
+   re-exports the public and externally used names and defines `__all__`.
+6. **Fix tests:** update `patch(...)` and `monkeypatch.setattr(...)` targets to
+   the submodule path where needed.
+7. **Verify:** run the module's tests, then the full `pytest -q`, then
+   `python main.py` (and the relevant `app_*.py`) as a smoke test.
+8. **Commit** with a message like `refactor(<module>): split into package (no behavior change)`.
+
+## To-do list
+
+### Phase 0: Preparation
+- [ ] Make sure the working tree is clean and create branch `refactor/split-large-modules`
+- [ ] Run the full test suite and save the baseline result (note pre-existing failures)
+- [ ] Build once with `nuitka.bat` and confirm the baseline executable runs
+
+### Phase 1: Low-risk splits
+- [ ] 1. `src/recorder/stop_overlay.py` (first split: also validates the Nuitka build)
+- [ ] 2. `src/common/runs_report_server.py`
+- [ ] 3. `app_ocr_viewer_tk.py` (top-level script: move into a package such as `apps/ocr_viewer/` and keep a thin `app_ocr_viewer_tk.py` entry point)
+- [ ] 4. `src/common/session_html.py` (likely split into data loading, HTML/CSS/JS templates, and per-section renderers)
+- [ ] 5. `app_main_hub.py` (keep a thin entry point; split large classes into mixins or helper modules)
+
+### Phase 2: Medium-risk splits
+- [ ] 6. `src/recorder/verify_signals.py`
+- [ ] 7. `src/recorder/uia_probe.py`
+- [ ] 8. `src/recorder/vision_context.py`
+
+### Phase 3: High-risk splits
+- [ ] 9. `src/brain/module.py` (classes split into mixins; patches need careful retargeting)
+- [ ] 10. `src/recorder/window_snapshot.py`
+- [ ] 11. `src/recorder/capture.py`
+- [ ] 12. `cua_mcp/select_mouse_target.py`
+
+### Phase 4: Split the large test files to mirror the new packages
+- [ ] `tests/test_select_mouse_target.py` (10,247 lines)
+- [ ] `tests/test_recorder_capture.py` (5,772 lines)
+- [ ] `tests/test_recorder_analyze.py` (5,440 lines)
+- [ ] `tests/test_recorder_window_snapshot.py` (4,505 lines)
+- [ ] `tests/test_session_html.py` (4,268 lines)
+- [ ] `tests/test_recorder_vision_context.py` (3,731 lines)
+- [ ] `tests/test_uia_probe.py` (3,312 lines)
+- [ ] `tests/test_runs_report_server.py` (2,734 lines)
+
+### Phase 5: Wrap-up
+- [ ] Full test suite is green (or matches the Phase 0 baseline)
+- [ ] Final `nuitka.bat` build, then a smoke test of record and replay (in the VM if needed)
+- [ ] Optionally update callers to import from submodules directly, then slim down the re-exports
+- [ ] Update `README.md` / `docs/` with the new layout
+- [ ] Add a guideline (for example a Cursor rule) such as "keep modules under ~1,500 lines; split into a package when larger"
+
+## Progress log
+
+| Date | File | Result / notes |
+|------|------|----------------|
+| | | |

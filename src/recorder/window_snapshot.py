@@ -1485,7 +1485,7 @@ def _verify_noise_class(class_name: str) -> bool:
     return any(class_name.endswith(suffix) for suffix in _QT_TOOLTIP_CLASS_SUFFIXES)
 
 
-# Internal Tkinter overlay windows created by src/recorder/stop_overlay.py.
+# Internal Tkinter overlay windows created by src/recorder/stop_overlay/.
 _AGENT_OVERLAY_CLASS_NAME = "TkTopLevel"
 _AGENT_OVERLAY_TITLES = frozenset(
     {

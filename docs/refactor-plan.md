@@ -59,15 +59,28 @@ surprises cheaply, then move to the high-risk ones.
    responsibility, and write the proposed submodule layout in the PR description.
 3. **Find external users:** `rg "from <module> import|import <module>|<module>\."`
    across the repository to collect every name that must stay re-exported.
-4. **Create the package:** `git mv foo.py foo/__init__.py` (this preserves
-   history for the largest chunk), then move groups out into submodules.
-5. **Wire imports:** submodules import each other relatively; `__init__.py`
-   re-exports the public and externally used names and defines `__all__`.
+4. **Create the package:** slice the file by line ranges into submodules.
+   Give each submodule the original import block plus imports of every
+   top-level name from its siblings, then run
+   `python -m ruff check <pkg> --select F401 --fix` to drop the unused ones.
+   `git rm` the old file and write a short `__init__.py`. (`git mv` to
+   `__init__.py` doesn't help: the facade is too small for git to detect a rename.)
+5. **Wire imports:** use absolute imports (`from src.recorder.foo.bar import x`),
+   because `src/` has no relative imports. `__init__.py` re-exports the public
+   and externally used names and defines `__all__`. Check that sibling imports
+   form no cycle, and that any global reassigned with `global x` is only used
+   inside its own submodule (importing it elsewhere copies a stale value).
 6. **Fix tests:** update `patch(...)` and `monkeypatch.setattr(...)` targets to
-   the submodule path where needed.
-7. **Verify:** run the module's tests, then the full `pytest -q`, then
+   the submodule where the name is *looked up*. Also watch for string targets
+   such as `"pkg.foo.pyautogui.position"`, which break when `__init__.py` no
+   longer imports `pyautogui`. When a test imports the module as an alias
+   (`so`), pointing the alias at the right submodule is the smallest change.
+7. **Prove nothing changed:** compare `ast.dump` of every non-import top-level
+   statement in `git show HEAD:<old file>` against the new submodules. The
+   lists must match exactly, and `ruff --select F` must report no undefined names.
+8. **Verify:** run the module's tests, then the full `pytest -q`, then
    `python main.py` (and the relevant `app_*.py`) as a smoke test.
-8. **Commit** with a message like `refactor(<module>): split into package (no behavior change)`.
+9. **Commit** with a message like `refactor(<module>): split into package (no behavior change)`.
 
 ## To-do list
 
@@ -86,7 +99,7 @@ surprises cheaply, then move to the high-risk ones.
   normal `session_start` marker.
 
 ### Phase 1: Low-risk splits
-- [ ] 1. `src/recorder/stop_overlay.py` (first split: also validates the Nuitka build)
+- [x] 1. `src/recorder/stop_overlay.py` (first split: also validates the Nuitka build)
 - [ ] 2. `src/common/runs_report_server.py`
 - [ ] 3. `app_ocr_viewer_tk.py` (top-level script: move into a package such as `apps/ocr_viewer/` and keep a thin `app_ocr_viewer_tk.py` entry point)
 - [ ] 4. `src/common/session_html.py` (likely split into data loading, HTML/CSS/JS templates, and per-section renderers)
@@ -124,4 +137,4 @@ surprises cheaply, then move to the high-risk ones.
 
 | Date | File | Result / notes |
 |------|------|----------------|
-| | | |
+| 2026-12-23 | `src/recorder/stop_overlay.py` | Split into 8 submodules (61 to 1,048 lines each): `_constants`, `geometry`, `edge_reveal`, `recording_stop`, `win32_helpers`, `uia_status`, `replay_frame`, `replay_control`. All 102 top-level statements moved unchanged (AST check). Retargeted 14 test references in `test_uia_status_led.py` and `test_recording_stop_overlay.py`. Full suite: 2,496 passed, 3 skipped. `nuitka-dev.bat` built all 8 submodules in 9 min 31 s, and the app launched cleanly. |

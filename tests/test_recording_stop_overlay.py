@@ -129,7 +129,7 @@ def test_replay_overlay_uses_the_same_top_edge(monkeypatch) -> None:
         {"left": 1920, "top": -200, "width": 1920, "height": 1080},
     ]
     monkeypatch.setattr(
-        "src.recorder.stop_overlay._cached_monitors",
+        "src.recorder.stop_overlay.geometry._cached_monitors",
         lambda force=False: monitors,
     )
     overlay = ReplayControlOverlay.__new__(ReplayControlOverlay)
@@ -195,7 +195,7 @@ def test_error_overlay_stays_up_for_three_seconds(monkeypatch) -> None:
     hidden: list[bool] = []
     overlay._hide = lambda: hidden.append(True)
     monkeypatch.setattr(
-        "src.recorder.stop_overlay.pyautogui.position",
+        "src.recorder.stop_overlay.replay_control.pyautogui.position",
         lambda: type("Pos", (), {"x": 100, "y": 400})(),
     )
     overlay._cursor_at_top_edge = lambda x, y: False
@@ -228,7 +228,7 @@ def test_retry_countdown_pins_until_cleared(monkeypatch) -> None:
     hidden: list[bool] = []
     overlay._hide = lambda: hidden.append(True)
     monkeypatch.setattr(
-        "src.recorder.stop_overlay.pyautogui.position",
+        "src.recorder.stop_overlay.replay_control.pyautogui.position",
         lambda: type("Pos", (), {"x": 100, "y": 400})(),
     )
     overlay._cursor_at_top_edge = lambda x, y: False
@@ -267,7 +267,7 @@ def test_editing_keeps_overlay_pinned(monkeypatch) -> None:
     overlay._hide = lambda: hidden.append(True)
     overlay._measure_and_hide_if_hidden = lambda: None
     monkeypatch.setattr(
-        "src.recorder.stop_overlay.pyautogui.position",
+        "src.recorder.stop_overlay.replay_control.pyautogui.position",
         lambda: type("Pos", (), {"x": 100, "y": 400})(),
     )
     overlay._cursor_at_top_edge = lambda x, y: False
@@ -286,7 +286,7 @@ def test_cursor_at_top_edge_uses_monitor_top(monkeypatch) -> None:
         {"left": 1920, "top": -200, "width": 1920, "height": 1080},
     ]
     monkeypatch.setattr(
-        "src.recorder.stop_overlay._cached_monitors",
+        "src.recorder.stop_overlay.geometry._cached_monitors",
         lambda force=False: monitors,
     )
     overlay = RecordingStopOverlay.__new__(RecordingStopOverlay)
@@ -540,7 +540,7 @@ def test_replay_control_avoid_pointer_keeps_visible_overlay_on_the_top_edge(
 ) -> None:
     monitors = [{"left": 0, "top": 0, "width": 1920, "height": 1080}]
     monkeypatch.setattr(
-        "src.recorder.stop_overlay._cached_monitors",
+        "src.recorder.stop_overlay.geometry._cached_monitors",
         lambda force=False: monitors,
     )
 

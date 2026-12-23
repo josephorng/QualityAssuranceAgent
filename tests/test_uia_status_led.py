@@ -448,7 +448,7 @@ def test_emit_uia_status_tracks_bg_activities() -> None:
 
 
 def test_recording_uia_status_overlay_efp_only() -> None:
-    from src.recorder import stop_overlay as so
+    from src.recorder.stop_overlay import uia_status as so
 
     class _FakeLabel:
         def __init__(self) -> None:
@@ -534,7 +534,7 @@ def test_recording_uia_status_overlay_efp_only() -> None:
 
 def test_recording_uia_status_overlay_led_and_ring_color_sync() -> None:
     """set_state / pulse update both LED text_color and ring canvas outline."""
-    from src.recorder import stop_overlay as so
+    from src.recorder.stop_overlay import uia_status as so
 
     class _FakeLed:
         def __init__(self) -> None:
@@ -603,7 +603,7 @@ def test_recording_uia_status_overlay_led_and_ring_color_sync() -> None:
 
 
 def test_recording_uia_status_overlay_place_cursor_ring() -> None:
-    from src.recorder import stop_overlay as so
+    from src.recorder.stop_overlay import uia_status as so
 
     class _FakeRing:
         def __init__(self) -> None:
@@ -635,7 +635,7 @@ def test_recording_uia_status_overlay_place_cursor_ring() -> None:
 
 
 def test_suspend_recording_hud_hides_only_when_affinity_misses() -> None:
-    from src.recorder import stop_overlay as so
+    from src.recorder.stop_overlay import win32_helpers as so
 
     class _Hud:
         def __init__(self, *, excluded: bool) -> None:
@@ -677,7 +677,7 @@ def test_suspend_recording_hud_hides_only_when_affinity_misses() -> None:
 
 def test_suspend_hides_replay_overlay_even_when_affinity_excludes() -> None:
     """Replay badge/frame must leave BitBlt captures even if WDA affinity is set."""
-    from src.recorder import stop_overlay as so
+    from src.recorder.stop_overlay import win32_helpers as so
 
     class _Replay:
         def __init__(self) -> None:
@@ -724,7 +724,7 @@ def test_suspend_hides_replay_overlay_even_when_affinity_excludes() -> None:
 def test_mss_grab_guard_suspends_hud(monkeypatch) -> None:
     from mss.base import MSSBase
 
-    from src.recorder import stop_overlay as so
+    from src.recorder.stop_overlay import win32_helpers as so
 
     entered = {"n": 0}
 
@@ -758,7 +758,7 @@ def test_mss_grab_guard_suspends_hud(monkeypatch) -> None:
 
 
 def test_pin_window_topmost_stays_hidden_during_capture() -> None:
-    from src.recorder import stop_overlay as so
+    from src.recorder.stop_overlay import win32_helpers as so
 
     calls: list[tuple] = []
     hidden: list[int] = []
@@ -792,7 +792,7 @@ def test_pin_window_topmost_stays_hidden_during_capture() -> None:
 
 
 def test_pin_window_topmost_moves_and_pins() -> None:
-    from src.recorder import stop_overlay as so
+    from src.recorder.stop_overlay import win32_helpers as so
 
     calls: list[tuple] = []
 

@@ -226,7 +226,7 @@ def test_runs_report_server_bug_endpoint(tmp_path: Path, monkeypatch: pytest.Mon
     write_runs_index_html(runs_root)
 
     monkeypatch.setattr(
-        "src.common.runs_report_server.BUG_REPORT_SHARE_DIR",
+        "src.common.runs_report_server.run_folders.BUG_REPORT_SHARE_DIR",
         share,
     )
 
@@ -762,7 +762,7 @@ def test_rerun_recording_event_yolo_ocr_rebuilds_instruction(tmp_path: Path, mon
         return payload
 
     monkeypatch.setattr(
-        "src.common.runs_report_server.run_pointer_event_yolo_ocr",
+        "src.common.runs_report_server.event_targets.run_pointer_event_yolo_ocr",
         fake_yolo,
     )
 
@@ -851,7 +851,7 @@ def test_rerun_recording_event_yolo_ocr_refreshes_yolo_ocr_fallback(
         return payload
 
     monkeypatch.setattr(
-        "src.common.runs_report_server.run_pointer_event_yolo_ocr",
+        "src.common.runs_report_server.event_targets.run_pointer_event_yolo_ocr",
         fake_yolo,
     )
 
@@ -867,7 +867,7 @@ def test_rerun_recording_event_yolo_ocr_raises_when_empty(tmp_path: Path, monkey
     _make_recording_landmark_run(runs_root, "recording_yolo_empty")
 
     monkeypatch.setattr(
-        "src.common.runs_report_server.run_pointer_event_yolo_ocr",
+        "src.common.runs_report_server.event_targets.run_pointer_event_yolo_ocr",
         lambda *args, **kwargs: {
             "used_vision": True,
             "candidates": [],
@@ -884,7 +884,7 @@ def test_runs_report_server_yolo_ocr_endpoint(tmp_path: Path, monkeypatch) -> No
     _make_recording_landmark_run(runs_root, "recording_http_yolo")
 
     monkeypatch.setattr(
-        "src.common.runs_report_server.rerun_recording_event_yolo_ocr",
+        "src.common.runs_report_server.http_handler.rerun_recording_event_yolo_ocr",
         lambda *args, **kwargs: {
             "instruction": "將滑鼠移到「搜尋」文字，並點擊滑鼠一下。",
             "detection_count": 4,
@@ -2758,7 +2758,7 @@ def test_rerun_recording_event_yolo_ocr_null_cursor_needs_pick(
         }
 
     monkeypatch.setattr(
-        "src.common.runs_report_server.run_pointer_event_yolo_ocr",
+        "src.common.runs_report_server.event_targets.run_pointer_event_yolo_ocr",
         fake_yolo,
     )
 
@@ -2847,7 +2847,7 @@ def test_pick_recording_event_target_sets_cursor_and_rebuilds(
         }
 
     monkeypatch.setattr(
-        "src.common.runs_report_server.run_pointer_event_yolo_ocr",
+        "src.common.runs_report_server.event_targets.run_pointer_event_yolo_ocr",
         fake_yolo,
     )
 
@@ -2876,7 +2876,7 @@ def test_runs_report_server_pick_target_endpoint(tmp_path: Path, monkeypatch) ->
     _make_recording_landmark_run(runs_root, "recording_http_pick")
 
     monkeypatch.setattr(
-        "src.common.runs_report_server.pick_recording_event_target",
+        "src.common.runs_report_server.http_handler.pick_recording_event_target",
         lambda *args, **kwargs: {
             "instruction": "將滑鼠移到「確定」文字，並點擊滑鼠一下。",
             "cursor_xy": [50, 60],

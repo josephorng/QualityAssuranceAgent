@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from __future__ import annotations
-
 import ctypes
 from ctypes import wintypes
 from typing import Any, Callable

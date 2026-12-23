@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from __future__ import annotations
-
 from typing import Any
 
 from src.recorder.uia_thread import skip_if_caller_gave_up

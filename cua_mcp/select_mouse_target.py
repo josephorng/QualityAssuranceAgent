@@ -1280,14 +1280,16 @@ def _subtarget_skip_flags(
     hub_source: str | None,
     control_type_token: str | None,
 ) -> tuple[bool, bool, bool, bool]:
-    """``(is_offset_click, skip_empty_offset, skip_efp_input, skip_scrollbar)``.
+    """``(is_offset_click, skip_empty_offset, require_ocr_input, skip_scrollbar)``.
 
     Leaf/input/scrollbar hubs may still have an in-hub twin. The subtarget YOLO
     pass is skipped for: an empty-EFP relative-offset click (empty-space click
-    committed as anchor+(dx,dy)); a non-offset click on an EFP-named input (its
-    Name is not on-screen text); and a non-offset click on a scrollbar hub (the
-    track itself). Depends only on instruction/recording fields, so it can be
-    evaluated before UIA runs.
+    committed as anchor+(dx,dy)); and a non-offset click on a scrollbar hub (the
+    track itself). A non-offset click on an EFP input / combo box runs the pass
+    with ``require_ocr_input``: only an OCR match against the twin text may move
+    the click off the hub center, since any glyph inside the field probes back
+    to the same Edit leaf. Depends only on instruction/recording fields, so it
+    can be evaluated before UIA runs.
     """
     is_offset_click = bool(offset_dx or offset_dy) or _is_relative_offset_position(
         instruction_text
@@ -1298,13 +1300,13 @@ def _subtarget_skip_flags(
         is_offset_click
         and not _recorded_efp_present(recorded_efp_name, recorded_efp_value)
     )
-    skip_efp_input = bool(
+    require_ocr_input = bool(
         not is_offset_click and hub == "uia_efp" and ctype in {"input", "combo_box"}
     )
     skip_scrollbar = bool(
         not is_offset_click and hub == "uia_efp" and ctype == "scrollbar"
     )
-    return is_offset_click, skip_empty_offset, skip_efp_input, skip_scrollbar
+    return is_offset_click, skip_empty_offset, require_ocr_input, skip_scrollbar
 
 
 def _yolo_prefetch_kwargs(prefetch: "_YoloPrefetch | None") -> dict[str, Any]:
@@ -9244,7 +9246,7 @@ async def _find_mouse_point_attempt(
                 enabled=True,
                 has_crop=len(_pf_crops) == 1,
                 ocr_fallback_present=ocr_fallback is not None,
-                skip_subtarget=bool(_pf_skip[1] or _pf_skip[2] or _pf_skip[3]),
+                skip_subtarget=bool(_pf_skip[1] or _pf_skip[3]),
                 constellation_joint=bool(constellation_joint),
             ):
                 try:
@@ -9489,7 +9491,7 @@ async def _find_mouse_point_attempt(
         (
             is_offset_click,
             skip_yolo_subtarget_empty_offset,
-            skip_yolo_subtarget_efp_input,
+            require_ocr_input,
             skip_yolo_subtarget_scrollbar,
         ) = _subtarget_skip_flags(
             offset_dx=offset_dx,
@@ -9502,7 +9504,6 @@ async def _find_mouse_point_attempt(
         )
         skip_yolo_subtarget = bool(
             skip_yolo_subtarget_empty_offset
-            or skip_yolo_subtarget_efp_input
             or skip_yolo_subtarget_scrollbar
         )
         # EFP-verified constellation synth / neighbor / data_item is the click
@@ -9606,11 +9607,6 @@ async def _find_mouse_point_attempt(
                     _log_info(
                         "move_mouse uia_first=hit; skip uia_yolo_subtarget "
                         "for empty-EFP relative-offset"
-                    )
-                elif skip_yolo_subtarget_efp_input:
-                    _log_info(
-                        "move_mouse uia_first=hit; skip uia_yolo_subtarget "
-                        "for EFP-named input"
                     )
                 else:
                     _log_info(
@@ -9968,7 +9964,11 @@ async def _find_mouse_point_attempt(
                 )
                 toggle_opposite_id = _toggle_subtarget_opposite_icon_id(fb_anchor)
                 unique_box: UiDetection | None = None
-                if preferred_cls is not None and toggle_opposite_id is None:
+                if (
+                    preferred_cls is not None
+                    and toggle_opposite_id is None
+                    and not require_ocr_input
+                ):
                     unique_box = _unique_yolo_box_inside_uia(
                         sub_hub,
                         deferred_pendings,
@@ -10151,6 +10151,12 @@ async def _find_mouse_point_attempt(
                         vision_timing["uia_yolo_subtarget_force_ocr"] = True
                         ocr_finished_for_subtarget = True
                     choose_efp_fallback = efp_fallback_det
+                    if choose_efp_fallback is not None and require_ocr_input:
+                        _log_info(
+                            "move_mouse uia_yolo_subtarget skip_efp_fallback; "
+                            "input hub requires OCR twin match"
+                        )
+                        choose_efp_fallback = None
                     # Refuse unlabeled EFP ocr_miss when OCR never ran.
                     if (
                         choose_efp_fallback is not None

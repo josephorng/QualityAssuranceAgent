@@ -105,7 +105,16 @@ def test_subtarget_skip_flags() -> None:
     assert smt._subtarget_skip_flags(**common, control_type_token="button") == (
         False, False, False, False,
     )
+    # Index 2 is require_ocr_input: inputs run the subtarget pass, OCR-gated.
     assert smt._subtarget_skip_flags(**common, control_type_token="input")[2] is True
+    assert (
+        smt._subtarget_skip_flags(**common, control_type_token="combo_box")[2] is True
+    )
+    offset_input = {**common, "offset_dx": 5}
+    assert (
+        smt._subtarget_skip_flags(**offset_input, control_type_token="input")[2]
+        is False
+    )
     assert (
         smt._subtarget_skip_flags(**common, control_type_token="scrollbar")[3] is True
     )

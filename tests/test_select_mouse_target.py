@@ -8537,10 +8537,14 @@ async def test_uia_hit_input_hub_no_unique_twin_keeps_hub(
 
 
 @pytest.mark.asyncio
-async def test_uia_efp_named_input_skips_ocr_twin(
+async def test_uia_efp_named_input_lone_glyph_keeps_hub_center(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Non-offset EFP input click commits the leaf and does not hunt a text twin."""
+    """A lone unmatched glyph inside an EFP input never replaces the hub center.
+
+    Neither the unique-box shortcut nor the EFP ocr_miss fallback may commit the
+    right-edge glyph of a wide field (formula bar); only an OCR twin match may.
+    """
     import numpy as np
 
     from cua_mcp import select_mouse_target as smt
@@ -8549,22 +8553,47 @@ async def test_uia_efp_named_input_skips_ocr_twin(
         bind_yolo_ocr_fallbacks,
     )
 
+    hub_bbox = (220, 214, 1700, 84)
     uia_input = _detection_from_bbox(
-        (220, 214, 1700, 84),
+        hub_bbox,
         YOLO_CLASS_INPUT,
         text="資料編輯列",
         source="uia_efp",
     )
+    glyph = (1890, 246, 18, 18)
+    glyph_det = _detection_from_bbox(glyph, YOLO_CLASS_TEXT, text="", source="yolo")
+    ocr_calls: list[int] = []
 
     def fake_grab(*_a, **_k):
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
         return [1], ["shot.png"], [(1, frame)], 0.01
 
-    def boom_finish(*_a, **_k):
-        raise AssertionError(
-            "EFP-named input must not enter uia_yolo_subtarget"
+    def fake_finish(*_a, **_k):
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        pending = _ocr_pending_for_boxes([(glyph, YOLO_CLASS_TEXT)])
+        timing = {
+            "capture_s": 0.01,
+            "yolo_s": 0.05,
+            "line_s": 0.0,
+            "uia_input_s": 0.0,
+            "uia_scrollbar_s": 0.0,
+            "uia_text_s": 0.0,
+            "ocr_s": 0.0,
+            "icon_ocr_retry_s": 0.0,
+            "total_s": 0.05,
+            "_ocr_pending": [pending],
+            "debug_layers": {"yolo": [{"bbox": list(glyph), "class_name": "text"}]},
+        }
+        return [1], ["shot.png"], [(1, frame)], [], timing
+
+    def fake_finish_ocr(pendings, *, timing_base, **_k):
+        ocr_calls.append(len(pendings))
+        return (
+            [_detection_from_bbox(glyph, YOLO_CLASS_TEXT, text="▾", source="ocr")],
+            {**timing_base, "ocr_s": 0.02},
         )
 
+    monkeypatch.setattr(smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
     monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
     monkeypatch.setattr(
         smt,
@@ -8574,13 +8603,25 @@ async def test_uia_efp_named_input_skips_ocr_twin(
     monkeypatch.setattr(
         smt,
         "_try_uia_first_unique_select",
-        lambda *_a, **_k: (uia_input, "landmark_efp_hit"),
+        lambda *_a, **_k: (uia_input, "efp_path_hit"),
     )
-    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", boom_finish)
+    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
+    monkeypatch.setattr(smt, "_finish_deferred_ocr_pendings", fake_finish_ocr)
+    # Every glyph inside the field probes back to the same Edit leaf.
+    monkeypatch.setattr(
+        smt,
+        "_verify_geometry_candidates_with_efp",
+        lambda *_a, **_k: (glyph_det, (glyph_det.cx, glyph_det.cy), "hit"),
+    )
+    monkeypatch.setattr(
+        smt, "_probe_efp_leaf_at", lambda x, y: ("資料編輯列", "", hub_bbox)
+    )
+    monkeypatch.setattr(smt, "_parents_agree_at_point", lambda *_a, **_k: True)
     monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
 
     fallback = YoloOcrMoveFallback(
-        instruction="（YOLO+OCR）將滑鼠移到輸入欄，並點擊滑鼠一下。",
+        instruction="（YOLO+OCR）將滑鼠移到「=SUM(A1:A3)」文字，並點擊滑鼠一下。",
+        hub_source="uia_efp",
     )
     with bind_yolo_ocr_fallbacks([fallback]):
         found = await smt.find_mouse_point(
@@ -8599,8 +8640,121 @@ async def test_uia_efp_named_input_skips_ocr_twin(
             hub_source="uia_efp",
         )
     assert found is not None
+    assert ocr_calls, "input hub subtarget must OCR the lone box"
     assert found[0:2] == (uia_input.cx, uia_input.cy)
-    assert found[2]["selection_method"] == "landmark_efp_hit"
+    assert found[2]["selection_method"] == "efp_path_hit"
+
+
+@pytest.mark.asyncio
+async def test_uia_efp_input_explorer_name_cell_clicks_ocr_twin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Explorer Name cell: the wide input hub refines onto the OCR'd filename."""
+    import numpy as np
+
+    from cua_mcp import select_mouse_target as smt
+    from src.recorder.uia_replay_repair import (
+        YoloOcrMoveFallback,
+        bind_yolo_ocr_fallbacks,
+    )
+
+    hub_bbox = (375, 981, 462, 21)
+    uia_input = _detection_from_bbox(
+        hub_bbox,
+        YOLO_CLASS_INPUT,
+        text="名稱|活頁簿1.xlsx",
+        source="uia_efp",
+    )
+    filename = (378, 984, 76, 15)
+    filename_det = _detection_from_bbox(
+        filename, YOLO_CLASS_TEXT, text="", source="yolo"
+    )
+
+    def fake_grab(*_a, **_k):
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        return [1], ["shot.png"], [(1, frame)], 0.01
+
+    def fake_finish(*_a, **_k):
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        pending = _ocr_pending_for_boxes([(filename, YOLO_CLASS_TEXT)])
+        timing = {
+            "capture_s": 0.01,
+            "yolo_s": 0.05,
+            "line_s": 0.0,
+            "uia_input_s": 0.0,
+            "uia_scrollbar_s": 0.0,
+            "uia_text_s": 0.0,
+            "ocr_s": 0.0,
+            "icon_ocr_retry_s": 0.0,
+            "total_s": 0.05,
+            "_ocr_pending": [pending],
+            "debug_layers": {
+                "yolo": [{"bbox": list(filename), "class_name": "text"}]
+            },
+        }
+        return [1], ["shot.png"], [(1, frame)], [], timing
+
+    monkeypatch.setattr(smt, "EMPTY_IN_HUB_YOLO_SLEEP_S", 0)
+    monkeypatch.setattr(smt, "_grab_selected_monitors", fake_grab)
+    monkeypatch.setattr(
+        smt,
+        "_uia_only_detections_for_click_window",
+        lambda *_a, **_k: [uia_input],
+    )
+    monkeypatch.setattr(
+        smt,
+        "_try_uia_first_unique_select",
+        lambda *_a, **_k: (uia_input, "efp_path_hit"),
+    )
+    monkeypatch.setattr(smt, "_finish_captured_mouse_candidates", fake_finish)
+    monkeypatch.setattr(
+        smt,
+        "_finish_deferred_ocr_pendings",
+        lambda pendings, *, timing_base, **_k: (
+            [
+                _detection_from_bbox(
+                    filename, YOLO_CLASS_TEXT, text="活頁簿1.xlsx", source="ocr"
+                )
+            ],
+            {**timing_base, "ocr_s": 0.02},
+        ),
+    )
+    monkeypatch.setattr(
+        smt,
+        "_verify_geometry_candidates_with_efp",
+        lambda *_a, **_k: (filename_det, (filename_det.cx, filename_det.cy), "hit"),
+    )
+    monkeypatch.setattr(
+        smt,
+        "_probe_efp_leaf_at",
+        lambda x, y: ("名稱", "活頁簿1.xlsx", hub_bbox),
+    )
+    monkeypatch.setattr(smt, "_parents_agree_at_point", lambda *_a, **_k: True)
+    monkeypatch.setattr(smt, "_run_manager", _quiet_run_manager)
+
+    fallback = YoloOcrMoveFallback(
+        instruction="（YOLO+OCR）將滑鼠移到「活頁簿1.xix」文字，並點擊滑鼠一下。",
+        hub_source="uia_efp",
+    )
+    with bind_yolo_ocr_fallbacks([fallback]):
+        found = await smt.find_mouse_point(
+            "（UIA）將滑鼠移到「名稱|活頁簿1.xlsx」輸入欄，並點擊滑鼠一下。",
+            click_window={
+                "hwnd": 5,
+                "title": "文件 - 檔案總管",
+                "process_name": "explorer.exe",
+                "rect": [-8, -8, 1936, 1048],
+            },
+            vision_mode="uia",
+            anchor_text="名稱|活頁簿1.xlsx",
+            control_type="input",
+            recorded_efp_name="名稱",
+            recorded_efp_value="活頁簿1.xlsx",
+            hub_source="uia_efp",
+        )
+    assert found is not None
+    assert found[0:2] == (filename_det.cx, filename_det.cy)
+    assert found[0:2] != (uia_input.cx, uia_input.cy)
 
 
 @pytest.mark.asyncio

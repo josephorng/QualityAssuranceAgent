@@ -1065,7 +1065,7 @@ def _targets_or_no_match(
 ) -> tuple[list[tuple[Any, str]], str]:
     if not idxs:
         raise ValueError(f"no window matched {needle!r}")
-    return _as_title_pairs([candidates[i] for i in idxs]), selection_mode
+    return _as_title_pairs([candidates[i] for i in sorted(idxs)]), selection_mode
 
 
 async def _select_by_process_fallback(
@@ -1221,11 +1221,13 @@ async def _mutate_selected_windows(
     action: str,
     visit,
     count_already_minimized: bool = False,
+    max_windows: int = 0,
 ) -> dict[str, Any]:
     """Select windows, run ``visit`` on each, and build the tool result.
 
     ``visit(window)`` returns a status string. ``already_minimized`` is counted
-    separately and is not a success or a failure.
+    separately and is not a success or a failure. ``max_windows > 0`` keeps only
+    the first (topmost in z-order) selected windows.
     """
     needle = (window_title_contains or "").strip()
     if not needle:
@@ -1237,6 +1239,8 @@ async def _mutate_selected_windows(
         action=action,
         process_name=process_name,
     )
+    if max_windows > 0:
+        targets = targets[:max_windows]
     target_rows: list[dict[str, Any]] = []
     succeeded = 0
     failed = 0
@@ -1314,6 +1318,7 @@ async def close_windows(
     window_title_contains: str,
     instruction: str = "",
     process_name: str = "",
+    max_windows: int = 0,
 ) -> dict[str, Any]:
     """Close matching top-level windows. An empty selection raises."""
     return await _mutate_selected_windows(
@@ -1322,6 +1327,7 @@ async def close_windows(
         process_name,
         action="close",
         visit=_close_one,
+        max_windows=max_windows,
     )
 
 

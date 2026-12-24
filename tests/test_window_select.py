@@ -72,6 +72,24 @@ async def test_close_windows_uses_unique_title_without_llm(
 
 
 @pytest.mark.asyncio
+async def test_close_windows_max_windows_closes_only_topmost_duplicate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    top = _Window("104企業大師 - 私人秘書", "msedge.exe")
+    below = _Window("104企業大師 - 私人秘書", "msedge.exe")
+    _install_windows(monkeypatch, [top, below])
+    monkeypatch.setattr(hand_tools, "get_llm_client", lambda: _llm('{"indices": [1, 0]}'))
+
+    result = await hand_tools.close_windows(
+        "104企業大師 - 私人秘書", process_name="msedge.exe", max_windows=1
+    )
+
+    assert result["matched_count"] == 1
+    assert top.closed is True
+    assert below.closed is False
+
+
+@pytest.mark.asyncio
 async def test_close_windows_fails_when_selector_returns_no_match(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

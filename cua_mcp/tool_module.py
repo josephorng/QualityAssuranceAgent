@@ -1074,11 +1074,13 @@ async def _close_windows(
     window_title_contains: str,
     instruction: str = "",
     process_name: str = "",
+    max_windows: int = 0,
 ) -> dict[str, Any]:
     return await hand_tools.close_windows(
         window_title_contains=window_title_contains,
         instruction=instruction,
         process_name=process_name,
+        max_windows=max_windows,
     )
 
 

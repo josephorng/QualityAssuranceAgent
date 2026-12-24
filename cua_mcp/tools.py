@@ -474,7 +474,9 @@ def left_mouse_up(
 def scroll(
     clicks: int = 0,
     instruction: str = "",
-    scroll_host: dict[str, Any] | None = None,
+    # Plain ``dict``: ollama builds a schema model from these string annotations
+    # in its own module, where ``Any`` is undefined.
+    scroll_host: dict | None = None,
     vertical: float | None = None,
     horizontal: float | None = None,
     scroll_source: str | None = None,
@@ -568,17 +570,20 @@ async def close_windows(
     window_title_contains: str,
     instruction: str = "",
     process_name: str = "",
+    max_windows: int = 0,
 ):
     '''
     Close windows matching the title text. Set the window_title_contains to
     "all" to close all windows. Optional process_name (e.g. Notepad.exe)
     narrows many title matches or falls back when the title is not found.
+    Optional max_windows > 0 closes at most that many (topmost first).
     '''
     return _with_instruction(
         await _close_windows(
             window_title_contains=window_title_contains,
             instruction=instruction,
             process_name=process_name,
+            max_windows=max_windows,
         ),
         instruction,
     )

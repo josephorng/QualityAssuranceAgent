@@ -466,6 +466,7 @@ def test_compile_office_caption_close_recovers_close_windows() -> None:
                 "window_title_contains": "活頁簿1.xlsx - Excel",
                 "instruction": instruction,
                 "process_name": "EXCEL.EXE",
+                "max_windows": 1,
             },
         }
     ]
@@ -491,6 +492,7 @@ def test_compile_window_close_emits_process_name_from_window_change() -> None:
                 "window_title_contains": "未命名 - 記事本",
                 "instruction": instruction,
                 "process_name": "Notepad.exe",
+                "max_windows": 1,
             },
         }
     ]

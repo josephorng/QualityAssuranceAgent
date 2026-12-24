@@ -250,6 +250,10 @@ def _compile_window_change(
     )
     if process_name:
         args["process_name"] = process_name
+    if action == "close":
+        # One recorded close removes one window; same-titled siblings get their
+        # own recorded close step.
+        args["max_windows"] = 1
     return [_call(tool, **args)]
 
 

@@ -7,6 +7,7 @@ from typing import Any
 from src.recorder.verify_signals._constants import (
     _SCROLL_TOLERANCE_PERCENT,
 )
+from src.recorder.window_snapshot.types import _normalize_class_name
 from src.recorder.verify_signals.identity import (
     _is_agent_identity,
     identity_matches_recorded,
@@ -75,7 +76,13 @@ def signal_assertions_satisfied(
         live_caret = _caret_verify_identity(
             live_after.get("caret") if isinstance(live_after, dict) else None
         )
-        if live_caret != recorded_caret:
+        caret_match = (
+            live_caret is not None
+            and _normalize_class_name(live_caret["class_name"])
+            == _normalize_class_name(recorded_caret["class_name"])
+            and live_caret["process_name"] == recorded_caret["process_name"]
+        )
+        if not caret_match:
             return False, (
                 "window verify missed caret: "
                 f"{recorded_caret['class_name']} / {recorded_caret['process_name']}"

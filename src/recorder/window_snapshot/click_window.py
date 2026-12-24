@@ -13,6 +13,7 @@ from src.recorder.window_snapshot._constants import (
 from src.recorder.window_snapshot.types import (
     WindowInfo,
     ClickWindowInfo,
+    _normalize_class_name,
     _normalize_title,
 )
 from src.recorder.window_snapshot.win32 import (
@@ -195,7 +196,7 @@ def find_matching_click_window(
         elif use_class_fallback:
             # Prefer WindowInfo.class_name (snapshot already filled it); live
             # GetClassName can be empty for ephemeral/test hwnds.
-            if live_class != class_name:
+            if _normalize_class_name(live_class) != _normalize_class_name(class_name):
                 continue
             if process_name:
                 live_proc = (win.process_name or "").lower()
@@ -254,7 +255,15 @@ def find_matching_click_window(
             live_class = (win.class_name or "").strip() or (
                 _window_class_name(int(win.hwnd or 0)) or ""
             ).strip()
-            class_matches = 1 if (class_name and live_class == class_name) else 0
+            class_matches = (
+                1
+                if (
+                    class_name
+                    and _normalize_class_name(live_class)
+                    == _normalize_class_name(class_name)
+                )
+                else 0
+            )
             live = _click_window_from_window_info(win)
             area_delta = abs(live.area() - info.area())
             rank = (class_matches, ratio, -area_delta)
@@ -307,9 +316,9 @@ def _foreground_matches_recorded_click_window(
         live_proc = (foreground.process_name or "").lower()
         if not live_proc or live_proc != process_name:
             return False
-    class_name = (recorded.class_name or "").strip()
+    class_name = _normalize_class_name(recorded.class_name or "")
     if class_name:
-        live_class = (foreground.class_name or "").strip()
+        live_class = _normalize_class_name(foreground.class_name or "")
         if live_class and live_class != class_name:
             return False
     if int(foreground.width) <= 0 or int(foreground.height) <= 0:

@@ -6,6 +6,7 @@ from typing import Any
 from src.recorder.window_snapshot.types import (
     WindowInfo,
     WindowStateChange,
+    _normalize_class_name,
     _normalize_title,
 )
 from src.recorder.window_snapshot.diff import (
@@ -51,10 +52,10 @@ def _signal_matches_window_entry(
     identity: dict[str, Any],
     entry: dict[str, Any],
 ) -> bool:
-    id_class = str(identity.get("class_name") or "").strip()
+    id_class = _normalize_class_name(str(identity.get("class_name") or ""))
     id_process = str(identity.get("process_name") or "").strip()
     id_title = str(identity.get("title") or "")
-    entry_class = str(entry.get("class_name") or "").strip()
+    entry_class = _normalize_class_name(str(entry.get("class_name") or ""))
     entry_process = str(entry.get("process_name") or "").strip()
     entry_title = str(entry.get("title") or "")
     if id_class and entry_class and id_class != entry_class:

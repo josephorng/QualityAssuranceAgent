@@ -8,6 +8,7 @@ from typing import Any
 
 from src.recorder.window_snapshot import ClickWindowInfo, WindowInfo, window_at_point
 from src.recorder.window_snapshot.snapshot import _window_info_from_hwnd
+from src.recorder.window_snapshot.types import _normalize_class_name
 from src.recorder.window_snapshot.win32 import _process_name_for_pid
 from src.recorder.verify_signals._constants import (
     _AGENT_APP_WINDOW_TITLE,
@@ -57,7 +58,8 @@ def identities_equal(left: Any, right: Any) -> bool:
     if not isinstance(left, dict) or not isinstance(right, dict):
         return left is None and right is None
     return (
-        str(left.get("class_name") or "").strip() == str(right.get("class_name") or "").strip()
+        _normalize_class_name(str(left.get("class_name") or ""))
+        == _normalize_class_name(str(right.get("class_name") or ""))
         and _normalize_title(str(left.get("title") or ""))
         == _normalize_title(str(right.get("title") or ""))
         and str(left.get("process_name") or "").strip()
@@ -73,8 +75,8 @@ def identity_matches_recorded(recorded: Any, live: Any) -> bool:
     """
     if not isinstance(recorded, dict) or not isinstance(live, dict):
         return False
-    recorded_class = str(recorded.get("class_name") or "").strip()
-    live_class = str(live.get("class_name") or "").strip()
+    recorded_class = _normalize_class_name(str(recorded.get("class_name") or ""))
+    live_class = _normalize_class_name(str(live.get("class_name") or ""))
     recorded_process = str(recorded.get("process_name") or "").strip()
     live_process = str(live.get("process_name") or "").strip()
     if not recorded_class and not recorded_process:

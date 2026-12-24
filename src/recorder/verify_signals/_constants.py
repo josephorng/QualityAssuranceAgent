@@ -11,7 +11,8 @@ _CLIPBOARD_MAX_CHARS = 4000
 _SCROLL_TOLERANCE_PERCENT = 0.0
 _SCROLL_CHANGE_PERCENT = 0.5
 _UIA_PARENT_WALK_CONTROL = 4
-_UIA_PARENT_WALK_SCROLL = 8
+# Web page content (calendar cells, nested divs) sits 10+ levels below RootWebArea.
+_UIA_PARENT_WALK_SCROLL = 24
 # Web content under a recorded host's bbox center can sit far below the host.
 _SCROLL_HOST_BBOX_PARENT_WALK = 32
 _UIA_PARENT_WALK_COMBO = 12

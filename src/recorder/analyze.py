@@ -720,6 +720,17 @@ def scroll_host_instruction_from_signals(
     return f"在「{label}」元件滾動到{'、'.join(parts)}位置"
 
 
+def _middle_click_autoscroll_instruction(
+    event: RecordedEvent,
+    signals_before: dict[str, Any] | None,
+    signals_after: dict[str, Any] | None,
+) -> str | None:
+    """``在「…」元件滾動到…位置`` when a middle-click (autoscroll) moved a scroll host."""
+    if event.kind != "middle_click":
+        return None
+    return scroll_host_instruction_from_signals(signals_before, signals_after)
+
+
 def is_scroll_host_instruction(instruction: str) -> bool:
     """True for ``在「…」元件滾動到…位置`` after stripping vision mode and comments."""
     from cua_mcp.instruction_offset import split_vision_mode
@@ -1208,6 +1219,9 @@ def rebuild_pointer_instruction(
         after = signals_after
         if before is None and after is None:
             before, after = _event_signal_samples(run_dir, event)
+        autoscroll = _middle_click_autoscroll_instruction(event, before, after)
+        if autoscroll:
+            return autoscroll
         drag_phrase = _finish_scrollbar_track_click_drag(
             event,
             vision,
@@ -1372,6 +1386,11 @@ async def analyze_event_to_cache(
     if event.kind in _CLICK_POINTER_KINDS:
         ensure_click_primary_candidate(vision)
         signals_before, signals_after = _event_signal_samples(run_dir, event)
+        autoscroll = _middle_click_autoscroll_instruction(
+            event, signals_before, signals_after
+        )
+        if autoscroll:
+            return {"instruction": autoscroll}
         drag_phrase = _finish_scrollbar_track_click_drag(
             event,
             vision,

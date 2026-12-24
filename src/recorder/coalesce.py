@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from src.recorder.models import RecordedEvent
@@ -17,6 +18,8 @@ _FLYOUT_PICK_MAX_DIST_PX = 16
 # Consecutive same-direction scrolls are not time-gated. When both events resolve
 # the same owning scrollbar from ``uia_snapshot``, distance is skipped.
 _SCROLL_MAX_DIST_PX = 64
+# Browser autoscroll: middle-click to enter, move, middle-click to exit.
+_MIDDLE_CLICK_AUTOSCROLL_MAX_GAP_S = 30.0
 _COALESCABLE_CLICK_KINDS = frozenset({"click", "double_click", "triple_click"})
 _IME_CANDIDATE_KEYS = frozenset({"up", "down", "left", "right", "enter"})
 _TEXT_EDIT_BRIDGE_KEYS = frozenset({"backspace", "delete"})
@@ -717,22 +720,24 @@ def _can_merge_consecutive_scrolls(prev: RecordedEvent, event: RecordedEvent) ->
     return _points_within(prev.cursor_xy, event.cursor_xy, _SCROLL_MAX_DIST_PX)
 
 
-def _merge_scroll_window_debug(
+def _merge_window_debug_first_last(
     first_debug: dict[str, Any] | None,
     last_debug: dict[str, Any] | None,
+    *,
+    default_signal_kind: str = "scroll",
 ) -> dict[str, Any] | None:
-    """Combine first before-state with last after-state for a scroll burst."""
+    """Combine first before-state with last after-state for a merged gesture."""
     first = first_debug if isinstance(first_debug, dict) else None
     last = last_debug if isinstance(last_debug, dict) else None
     if first is None and last is None:
         return None
     if first is None:
         base = dict(last or {})
-        base["signal_kind"] = base.get("signal_kind") or "scroll"
+        base["signal_kind"] = base.get("signal_kind") or default_signal_kind
         return base
     if last is None:
         base = dict(first)
-        base["signal_kind"] = base.get("signal_kind") or "scroll"
+        base["signal_kind"] = base.get("signal_kind") or default_signal_kind
         return base
     base = dict(first)
     for key in ("windows_before", "windows_before_count", "signals_before"):
@@ -743,8 +748,13 @@ def _merge_scroll_window_debug(
             base[key] = last[key]
         elif key in first:
             base[key] = first[key]
-    base["signal_kind"] = first.get("signal_kind") or last.get("signal_kind") or "scroll"
+    base["signal_kind"] = (
+        first.get("signal_kind") or last.get("signal_kind") or default_signal_kind
+    )
     return base
+
+
+_merge_scroll_window_debug = _merge_window_debug_first_last
 
 
 def _merge_scroll_group(group: list[RecordedEvent]) -> RecordedEvent:
@@ -824,4 +834,139 @@ def coalesce_consecutive_scrolls(
         else:
             merged.append(event)
     flush()
+    return merged
+
+
+def _hydrated_signals(
+    event: RecordedEvent,
+    run_dir: Path | None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Before/after signal dicts for ``event`` (sidecar paths loaded from ``run_dir``)."""
+    debug = event.window_snapshot_debug if isinstance(event.window_snapshot_debug, dict) else {}
+    if run_dir is not None:
+        from src.recorder.models import hydrate_window_snapshot_debug
+
+        debug = hydrate_window_snapshot_debug(Path(run_dir), int(event.index), debug) or {}
+    before = debug.get("signals_before")
+    after = debug.get("signals_after")
+    return (
+        before if isinstance(before, dict) else None,
+        after if isinstance(after, dict) else None,
+    )
+
+
+def _scroll_host_identity(signals: dict[str, Any] | None) -> tuple[str, ...] | None:
+    from src.recorder.scroll_host import normalize_scroll_host
+
+    if not isinstance(signals, dict):
+        return None
+    host = normalize_scroll_host(signals.get("scroll_host"))
+    if host is None:
+        return None
+    return tuple(
+        str(host.get(key) or "")
+        for key in ("control_type", "automation_id", "class_name", "name")
+    )
+
+
+def _focused_value(signals: dict[str, Any] | None) -> str:
+    focused = signals.get("focused") if isinstance(signals, dict) else None
+    if not isinstance(focused, dict):
+        return ""
+    return str(focused.get("value") or "").strip()
+
+
+def _middle_click_autoscroll_signals(
+    first: RecordedEvent,
+    last: RecordedEvent,
+    run_dir: Path | None,
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """First-before / last-after signals when a middle-click pair scrolled one host."""
+    if first.kind != "middle_click" or last.kind != "middle_click":
+        return None
+    if first.modifiers or last.modifiers:
+        return None
+    elapsed = _elapsed_seconds(first.timestamp_utc, last.timestamp_utc)
+    if elapsed is None or elapsed > _MIDDLE_CLICK_AUTOSCROLL_MAX_GAP_S:
+        return None
+    before, _ = _hydrated_signals(first, run_dir)
+    _, after = _hydrated_signals(last, run_dir)
+    if before is None or after is None:
+        return None
+    host_before = _scroll_host_identity(before)
+    if host_before is None or host_before != _scroll_host_identity(after):
+        return None
+    # The last step's after sample comes from stop's fast seal (no hwnd / focus),
+    # so only a value present on both sides can veto the merge.
+    hwnd_before = before.get("point_window_hwnd")
+    hwnd_after = after.get("point_window_hwnd")
+    if hwnd_before and hwnd_after and hwnd_before != hwnd_after:
+        return None
+    url_before = _focused_value(before)
+    url_after = _focused_value(after)
+    if url_before and url_after and url_before != url_after:
+        return None
+    from src.recorder.analyze import scroll_host_instruction_from_signals
+
+    if scroll_host_instruction_from_signals(before, after) is None:
+        return None
+    return before, after
+
+
+def _merge_middle_click_autoscroll(
+    first: RecordedEvent,
+    last: RecordedEvent,
+    before: dict[str, Any],
+    after: dict[str, Any],
+) -> RecordedEvent:
+    debug = _merge_window_debug_first_last(
+        first.window_snapshot_debug if isinstance(first.window_snapshot_debug, dict) else None,
+        last.window_snapshot_debug if isinstance(last.window_snapshot_debug, dict) else None,
+        default_signal_kind="middle_click",
+    ) or {}
+    debug["signals_before"] = before
+    debug["signals_after"] = after
+    debug["signal_kind"] = "middle_click"
+    return replace(
+        first,
+        end_screenshot_path=last.end_screenshot_path or last.screenshot_path or first.end_screenshot_path,
+        end_monitor_index=(
+            last.end_monitor_index
+            if last.end_monitor_index is not None
+            else last.monitor_index
+        ),
+        end_monitor_offset=(
+            last.end_monitor_offset
+            if last.end_monitor_offset is not None
+            else last.monitor_offset
+        ),
+        window_snapshot_debug=debug,
+    )
+
+
+def coalesce_middle_click_autoscroll(
+    events: list[RecordedEvent],
+    run_dir: Path | None = None,
+) -> list[RecordedEvent]:
+    """Merge a middle-click autoscroll pair (enter, exit) into one middle-click.
+
+    Only merges adjacent unmodified middle-clicks when the first click's before
+    sample and the second click's after sample show a scroll change on the same
+    UIA ``scroll_host`` in the same window and URL. Analysis then turns the
+    merged step into ``在「…」元件滾動到…位置``. Other middle-clicks (open link in
+    new tab, close tab) are left untouched.
+    """
+    merged: list[RecordedEvent] = []
+    i = 0
+    while i < len(events):
+        event = events[i]
+        if i + 1 < len(events):
+            nxt = events[i + 1]
+            signals = _middle_click_autoscroll_signals(event, nxt, run_dir)
+            if signals is not None:
+                merged.append(_merge_middle_click_autoscroll(event, nxt, *signals))
+                i += 2
+                continue
+        merged.append(event)
+        i += 1
     return merged

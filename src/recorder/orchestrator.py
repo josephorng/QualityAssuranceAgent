@@ -31,6 +31,7 @@ from src.recorder.coalesce import (
     coalesce_consecutive_same_location_clicks,
     coalesce_consecutive_scrolls,
     coalesce_consecutive_text_inputs,
+    coalesce_middle_click_autoscroll,
     coalesce_text_inputs_bridged_by_edit_keys,
     reclassify_flyout_pick_drags_as_clicks,
     reclassify_negligible_drags_as_clicks,
@@ -1408,9 +1409,12 @@ async def analyze_recording_session(
                             coalesce_consecutive_text_inputs(
                                 coalesce_text_inputs_bridged_by_edit_keys(
                                     reclassify_flyout_pick_drags_as_clicks(
-                                        promote_scrollbar_holds_to_drags(
-                                            reclassify_negligible_drags_as_clicks(
-                                                _load_events(run_dir)
+                                        coalesce_middle_click_autoscroll(
+                                            promote_scrollbar_holds_to_drags(
+                                                reclassify_negligible_drags_as_clicks(
+                                                    _load_events(run_dir)
+                                                ),
+                                                run_dir,
                                             ),
                                             run_dir,
                                         )

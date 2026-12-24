@@ -930,8 +930,11 @@ def compile_tool_calls(
     elif kind == "scroll":
         compiled = _compile_scroll(event, goal, vision=resolved_vision)
     elif kind in _CLICK_POINTER_KINDS:
+        # Middle-click autoscroll recorded as 在「…」元件滾動到…位置.
+        if is_scroll_host_instruction(goal):
+            compiled = _compile_scroll_host(goal, analysis)
         # Instruction-shaped window actions (manual edits / added events).
-        if _WINDOW_INSTRUCTION_RE.match(goal):
+        elif _WINDOW_INSTRUCTION_RE.match(goal):
             compiled = _compile_window_change(event, goal, analysis)
         elif is_scrollbar_metric_drag_instruction(goal):
             # Track click rewritten to 從滾動條…拖到…; kind stays click.

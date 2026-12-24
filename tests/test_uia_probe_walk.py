@@ -1193,6 +1193,106 @@ def test_promote_efp_same_bbox_named_wrapper_skips_open_combo_and_empty_name() -
     assert promote_efp_same_bbox_named_wrapper(unnamed) is False
 
 
+def test_promote_efp_same_bbox_named_wrapper_promotes_hyperlink_parent() -> None:
+    """Chrome menu row: unnamed group leaf under a same-bbox hyperlink parent.
+
+    Shape from recording_20261223_005509 event_011: the leaf is an unnamed
+    ``group``, its only point-child is a same-bbox ``group`` named ``設定``,
+    and the immediate parent is a ``hyperlink`` (``設定`` / ``endpoint``) at
+    the identical bbox. The parent itself qualifies as a usable labeled
+    leaf, so the wrapper promote lends its Name/control_type and the leaf
+    opens the UIA hub instead of falling back to YOLO+OCR.
+    """
+    from src.recorder.uia_probe import (
+        efp_payload_opens_uia_hub,
+        promote_efp_same_bbox_named_wrapper,
+    )
+
+    bbox = [3376, 936, 345, 48]
+    payload = {
+        "bbox": list(bbox),
+        "control_type": "group",
+        "parents": [
+            {
+                "control_type": "hyperlink",
+                "name": "設定",
+                "automation_id": "endpoint",
+                "bbox": list(bbox),
+            }
+        ],
+        "efp_host": {"control_type": "group", "bbox": list(bbox)},
+        "children": [
+            {
+                "name": "設定",
+                "value": "",
+                "bbox": list(bbox),
+                "control_type": "group",
+            }
+        ],
+    }
+    assert efp_payload_opens_uia_hub(payload) is False
+    assert promote_efp_same_bbox_named_wrapper(payload) is True
+    assert payload["name"] == "設定"
+    assert payload["control_type"] == "hyperlink"
+    assert payload["bbox"] == bbox
+    assert payload["efp_host"]["control_type"] == "group"
+    assert efp_payload_opens_uia_hub(payload) is True
+    # Already-open leaves are unchanged on a second pass.
+    assert promote_efp_same_bbox_named_wrapper(payload) is False
+    assert payload["name"] == "設定"
+    assert payload["control_type"] == "hyperlink"
+
+
+def test_promote_efp_same_bbox_named_wrapper_usable_leaf_parent_types() -> None:
+    """Other usable-leaf parents (button/menu_item) promote; drift/larger do not."""
+    from src.recorder.uia_probe import (
+        efp_payload_opens_uia_hub,
+        promote_efp_same_bbox_named_wrapper,
+    )
+
+    bbox = [100, 200, 120, 32]
+
+    def _group_leaf(parent: dict) -> dict:
+        return {"bbox": list(bbox), "control_type": "group", "parents": [parent]}
+
+    for parent_type, parent_name in (("button", "確定"), ("menu_item", "設定")):
+        payload = _group_leaf(
+            {
+                "control_type": parent_type,
+                "name": parent_name,
+                "bbox": list(bbox),
+            }
+        )
+        assert efp_payload_opens_uia_hub(payload) is False
+        assert promote_efp_same_bbox_named_wrapper(payload) is True
+        assert payload["name"] == parent_name
+        assert payload["control_type"] == parent_type
+        assert efp_payload_opens_uia_hub(payload) is True
+
+    # Parent bbox drifted by 2px: no longer the same wrapper row.
+    drifted = _group_leaf(
+        {
+            "control_type": "hyperlink",
+            "name": "設定",
+            "automation_id": "endpoint",
+            "bbox": [bbox[0] + 2, bbox[1], bbox[2], bbox[3]],
+        }
+    )
+    assert promote_efp_same_bbox_named_wrapper(drifted) is False
+
+    # Larger hyperlink host covering the leaf must not steal the click.
+    larger = _group_leaf(
+        {
+            "control_type": "hyperlink",
+            "name": "設定",
+            "automation_id": "endpoint",
+            "bbox": [bbox[0], bbox[1], bbox[2] + 80, bbox[3]],
+        }
+    )
+    assert promote_efp_same_bbox_named_wrapper(larger) is False
+    assert not efp_payload_opens_uia_hub(larger)
+
+
 def test_uia_text_element_at_point_promotes_same_bbox_wrapper(monkeypatch) -> None:
     import ctypes
     from src.recorder import uia_probe as uia_mod

@@ -288,13 +288,35 @@ def _efp_wrapper_field_control_type(parent: dict[str, Any] | None) -> str:
     return ""
 
 
+def _efp_same_bbox_wrapper_promote_type(parent: dict[str, Any]) -> str:
+    """``control_type`` to stamp when promoting a same-bbox named wrapper.
+
+    Field hosts keep their ``input`` / ``combo_box`` token (WinForms
+    ``|Textbox|`` / ``|ComboBox|`` names). Otherwise an immediate parent that
+    itself qualifies as a usable labeled leaf lends its own token — e.g. a
+    Chrome ``hyperlink`` menu row (``設定`` / ``endpoint``) wrapping an
+    unlabeled ``group`` leaf at the identical bbox. Returns ``""`` when the
+    parent cannot promote the leaf.
+    """
+    field_type = _efp_wrapper_field_control_type(parent)
+    if field_type:
+        return field_type
+    if efp_payload_is_usable_labeled_leaf(parent):
+        return str(parent.get("control_type") or "").strip()
+    return ""
+
+
 def promote_efp_same_bbox_named_wrapper(payload: dict[str, Any] | None) -> bool:
-    """Copy a same-bbox named Textbox/ComboBox wrapper onto an unlabeled leaf.
+    """Copy a same-bbox named wrapper onto an unlabeled leaf.
 
     WinForms field hosts often expose the accessibility Name on an immediate
     parent Pane whose bbox matches the hover ``tree_item``. When the leaf
     cannot open the UIA hub, rewrite ``name`` / ``control_type`` so the
     recording LED and analysis treat the field as a named input/combo.
+    The same promotion applies when the immediate parent is itself a usable
+    labeled leaf (``hyperlink`` / ``button`` / ``menu_item`` / …) wrapping an
+    unlabeled ``group`` leaf at the identical bbox — the leaf then lends the
+    parent's Name and control type (Chrome menu rows).
     Mutates ``payload`` in place. Returns True when promotion ran.
 
     Leaves that already open the hub are unchanged. Only the immediate parent
@@ -327,13 +349,13 @@ def promote_efp_same_bbox_named_wrapper(payload: dict[str, Any] | None) -> bool:
         or is_uia_desktop_root_name(label)
     ):
         return False
-    field_type = _efp_wrapper_field_control_type(parent)
-    if not field_type:
+    promote_type = _efp_same_bbox_wrapper_promote_type(parent)
+    if not promote_type:
         return False
     host = _efp_host_snapshot_from_leaf_payload(payload)
     payload["name"] = parent_name
     payload["value"] = str(payload.get("value") or "").strip()
-    payload["control_type"] = field_type
+    payload["control_type"] = promote_type
     if host and not (
         isinstance(payload.get("efp_host"), dict) and payload.get("efp_host")
     ):

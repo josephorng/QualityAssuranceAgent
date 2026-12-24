@@ -138,7 +138,7 @@ surprises cheaply, then move to the high-risk ones.
 - [ ] `tests/test_recorder_analyze.py` (5,440 lines)
 - [ ] `tests/test_recorder_window_snapshot.py` (4,505 lines)
 - [ ] `tests/test_session_html.py` (4,268 lines)
-- [ ] `tests/test_recorder_vision_context.py` (3,731 lines)
+- [x] `tests/test_recorder_vision_context.py` (3,731 lines)
 - [x] `tests/test_uia_probe.py` (3,312 lines)
 - [x] `tests/test_runs_report_server.py` (2,734 lines)
 
@@ -170,3 +170,4 @@ surprises cheaply, then move to the high-risk ones.
 | 2026-12-24 | Nuitka check after Phase 3 | `nuitka-dev.bat` built every module of the four new Phase 3 packages (`src.brain.module` 16, `src.recorder.window_snapshot` 16, `src.recorder.capture` 27, `cua_mcp.select_mouse_target` 26, counting `__init__`) in 13 min 45 s, and `ComputerAgent.exe` launched and kept running. |
 | 2026-12-24 | `tests/test_runs_report_server.py` | Phase 4 layout (chosen): each big test file is cut into contiguous topic chunks in the original test order, with flat unique names (`tests/test_<area>_<topic>.py`, because pytest here imports test files by base name), and its non-test helpers/fixtures move in order to `tests/<area>_support.py` (no `test_` prefix, so it is not collected). Split into `test_runs_report_server_delete.py` (32 tests, deletion endpoints) and `test_runs_report_server_event_edits.py` (33 tests, event edits, adds, and replay-overlay changes); 9 helpers moved to `runs_report_server_support.py`. All 65 tests are AST-identical and collected under the same names; helper statements are identical and in order. 65 passed. |
 | 2026-12-24 | `tests/test_uia_probe.py` | Split into `test_uia_probe_find.py` (42 tests: control type sets, find by name/path, bring into view, element boxes), `test_uia_probe_efp_payloads.py` (46: EFP payloads, labels, scrollbar rects, rect filters), and `test_uia_probe_walk.py` (39: tree walks, EFP leaf promotion, parents, OCR clip); 6 helpers moved to `uia_probe_support.py`. All 127 tests AST-identical and collected under the same names; 127 passed. |
+| 2026-12-24 | `tests/test_recorder_vision_context.py` | Split into `test_recorder_vision_context_click_primary.py` (43 tests: click primary, vision at a point, nearest candidates), `test_recorder_vision_context_uia_ranking.py` (40: recording UIA detections, UIA ranking, per-event pipeline), and `test_recorder_vision_context_hints.py` (50: field hints, instruction text, drag destinations, scrollbar tracks); 4 helpers moved to `recorder_vision_context_support.py`. All 133 tests AST-identical and collected under the same names; 133 passed. |

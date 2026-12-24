@@ -42,8 +42,8 @@ flowchart TD
 
 | # | Stage | Where |
 |---|--------|--------|
-| 0 | Bind twin + optional EFP repair slots | `src/brain/module.py` |
-| 1 | `find_mouse_point` entry | `cua_mcp/select_mouse_target.py` |
+| 0 | Bind twin + optional EFP repair slots | `src/brain/module/cached_replay.py` |
+| 1 | `find_mouse_point` entry | `cua_mcp/select_mouse_target/find_point.py` |
 | 2 | Caption / parse / UIA gate | `_find_mouse_point_attempt` |
 | 3 | UIA-first unique select | `_try_uia_first_unique_select` |
 | 4 | Commit vs subtarget vs YOLO twin | after UIA-first |
@@ -56,7 +56,7 @@ flowchart TD
 
 ## 0. Cache replay arms slots
 
-When executing cached tool calls with `SCRIPT_PATH` set (`src/brain/module.py`):
+When executing cached tool calls with `SCRIPT_PATH` set (`src/brain/module/cached_replay.py`):
 
 1. Resolve `recording_dir` + `event_index` for the current script step.
 2. `replay_repair_slots(...)` → may arm for pure `vision_path=yolo_ocr` analysis (skipped when `hub_source=uia_efp`).
@@ -304,9 +304,9 @@ Targeted Name lookup (not a budgeted window walk):
 
 | Path | Symbols |
 |------|---------|
-| `src/brain/module.py` | Cache replay bind of repair + twin slots |
+| `src/brain/module/cached_replay.py` | Cache replay bind of repair + twin slots |
 | `src/recorder/uia_replay_repair.py` | `YoloOcrMoveFallback`, twin bind/take, `replay_repair_slots`, `attempt_uia_replay_repair` |
-| `src/recorder/uia_probe.py` | `find_uia_leaf_by_efp_path`, `parents_chains_agree`, `find_uia_data_item_by_name` |
-| `cua_mcp/select_mouse_target.py` | `find_mouse_point`, `_try_uia_first_unique_select`, constellation + path lookup |
-| `tests/test_select_mouse_target.py` | Contract tests for reasons / methods |
+| `src/recorder/uia_probe/` (`find_by_path.py`, `parents.py`, `find_by_name.py`) | `find_uia_leaf_by_efp_path`, `parents_chains_agree`, `find_uia_data_item_by_name` |
+| `cua_mcp/select_mouse_target/` (`find_point.py`, `attempt.py`, `uia_first.py`) | `find_mouse_point`, `_try_uia_first_unique_select`, constellation + path lookup |
+| `tests/test_select_mouse_target_*.py` | Contract tests for reasons / methods |
 | `tests/test_landmark_geometry_efp.py` | Constellation / parents / soft-miss gates |

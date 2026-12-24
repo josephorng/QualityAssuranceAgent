@@ -61,8 +61,8 @@ flowchart LR
 
 | Role | Path |
 |------|------|
-| Hub | `app_main_hub.py` → `_start_recording` / `_stop_recording` |
-| Capture | `src/recorder/capture.py` → `RecordingSession` |
+| Hub | `src/hub/recording.py` → `_start_recording` / `_stop_recording` |
+| Capture | `src/recorder/capture/` → `RecordingSession` |
 | Analyze entry | `main.py` → `analyze_screen_recording` → `orchestrator.analyze_recording_session` |
 
 Press-time FindAll caches are removed (Phase 2); new recordings never attach a budgeted window FindAll snapshot.
@@ -126,7 +126,7 @@ Prefix via `_prefix_instruction_vision_mode`: `（UIA）` or `（YOLO+OCR）`.
 
 ## 4. UIA vs YOLO at analyze time
 
-Core decision in `_detect_recording_mouse_targets` (`vision_context.py`):
+Core decision in `_detect_recording_mouse_targets` (`vision_context/detect.py`):
 
 ```mermaid
 flowchart TD
@@ -198,12 +198,12 @@ sequenceDiagram
 
 | Concern | File | Functions |
 |---------|------|-----------|
-| Start/stop | `src/recorder/capture.py` | `RecordingSession.start`, `begin_stop`, `finalize_stop` |
-| Hub | `app_main_hub.py` | `_start_recording`, `_stop_recording` |
+| Start/stop | `src/recorder/capture/lifecycle.py` | `RecordingSession.start`, `begin_stop`, `finalize_stop` |
+| Hub | `src/hub/recording.py` | `_start_recording`, `_stop_recording` |
 | Analyze | `src/recorder/orchestrator.py` | `analyze_recording_session`, `prepare_event_vision`, `_write_event_analysis` |
 | Instructions | `src/recorder/analyze.py` | `analyze_event_to_cache`, `instruction_for_click` |
-| UIA vs YOLO | `src/recorder/vision_context.py` | `_detect_recording_mouse_targets`, `_press_efp_opens_uia_hub`, `_maybe_demote_uia_path_for_weak_efp_ocr_disagree` |
-| EFP probe | `src/recorder/uia_probe.py` | `element_from_point_name_value`, `efp_payload_opens_uia_hub` |
+| UIA vs YOLO | `src/recorder/vision_context/` (`detect.py`, `uia_ranking.py`) | `_detect_recording_mouse_targets`, `_press_efp_opens_uia_hub`, `_maybe_demote_uia_path_for_weak_efp_ocr_disagree` |
+| EFP probe | `src/recorder/uia_probe/` (`element_from_point.py`, `efp_payload.py`) | `element_from_point_name_value`, `efp_payload_opens_uia_hub` |
 | Tool compile | `src/recorder/compile_tool_calls.py` | `compile_tool_calls`, `_move_mouse_call`, `_hub_source_from_vision` |
 | Twin / repair | `src/recorder/uia_replay_repair.py` | `build_yolo_ocr_fallback_from_vision`, `yolo_ocr_fallback_slots`, `replay_repair_slots` |
 | Geometry | `src/recorder/landmark_geometry.py` | `build_landmark_geometry` |

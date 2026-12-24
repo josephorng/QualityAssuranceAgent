@@ -1,6 +1,6 @@
 # Verification points
 
-What a replay step can check, and where each value comes from. Window and signal checks live in `src/recorder/window_snapshot.py` and `src/recorder/verify_signals.py`. The step order lives in `BrainModule.process_step` in `src/brain/module.py`.
+What a replay step can check, and where each value comes from. Window and signal checks live in the `src/recorder/window_snapshot/` and `src/recorder/verify_signals/` packages. The step order lives in `BrainModule.process_step` in `src/brain/module/process_step.py`.
 
 A missing field asserts nothing. Extra live window changes are ignored. A recorded field must match the live after-sample.
 

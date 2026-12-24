@@ -1,6 +1,6 @@
 # Recording loops
 
-What runs while a session is being recorded, and how a click moves between them. All of this lives in `src/recorder/capture.py` unless noted.
+What runs while a session is being recorded, and how a click moves between them. All of this lives in the `src/recorder/capture/` package (`RecordingSession` and its mixins) unless noted.
 
 ## Threads
 

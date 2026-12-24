@@ -342,7 +342,7 @@
         sub: "（UIA） → move_mouse args",
         phase: "compile",
         reason: "uia_efp or omitted",
-        file: "compile_tool_calls.py / vision_context.py",
+        file: "compile_tool_calls.py / vision_context/click_primary.py",
         fn: "_move_mouse_call · select_click_primary_candidate",
         gate: "usable EFP → hub_source=uia_efp\nelse omit hub_source",
         bullets: [
@@ -369,7 +369,7 @@
         sub: "window + OCR twin prep",
         phase: "選取 · 標題列 / FindAll",
         reason: "caption early exit",
-        file: "select_mouse_target.py",
+        file: "select_mouse_target/attempt.py",
         fn: "_find_mouse_point_attempt",
         gate: "allow_uia_select && refine_with_uia && hwnd",
         bullets: [
@@ -382,7 +382,7 @@
         sub: "landmarks for EFP path",
         phase: "選取 · YOLO",
         reason: "no budgeted window FindAll",
-        file: "select_mouse_target.py",
+        file: "select_mouse_target/uia_first.py · uia_probe/find_by_path.py",
         fn: "_try_uia_first_unique_select · find_uia_leaf_by_efp_path",
         gate: "hub_source=uia_efp → constellation then path lookup",
         bullets: [
@@ -395,7 +395,7 @@
         sub: "offsets · char · scroll %",
         phase: "select_unique / uia_yolo_subtarget",
         reason: "uia_first_hit",
-        file: "select_mouse_target.py",
+        file: "select_mouse_target/attempt.py",
         fn: "_find_mouse_point_attempt (post UIA-first)",
         gate: "no OCR twin or input/scrollbar/EFP synth → commit",
         bullets: [
@@ -407,7 +407,7 @@
         sub: "twin · YOLO",
         phase: "選取 · YOLO / OCR",
         reason: "soft-miss → twin",
-        file: "select_mouse_target.py · uia_replay_repair.py",
+        file: "select_mouse_target/find_point.py · uia_replay_repair.py",
         fn: "take_yolo_ocr_fallback",
         gate: "OCR twin / force yolo_ocr (no FindAll repair)",
         bullets: [
@@ -434,7 +434,7 @@
         sub: "RecordingSession.start",
         phase: "start",
         reason: "folders + hooks",
-        file: "app_main_hub.py · capture.py",
+        file: "hub/recording.py · capture/lifecycle.py",
         fn: "_start_recording · RecordingSession.start",
         gate: "_accepting_input = True\n+ VisionPrefetchWorker",
         bullets: [
@@ -496,7 +496,7 @@
         sub: "_detect_recording_mouse_targets",
         phase: "vision_path",
         reason: "recording_uia_skip_reason",
-        file: "vision_context.py",
+        file: "vision_context/detect.py · vision_context/recording_uia.py",
         fn: "_detect_recording_mouse_targets · recording_uia_skip_reason",
         gate: "skip_reason is None → vision_path=uia\nelse yolo_ocr",
         bullets: [
@@ -528,7 +528,7 @@
           sub: "then efp_path + parents",
           phase: "選取 · YOLO / EFP",
           reason: "landmark_efp_* / efp_path_hit",
-          file: "select_mouse_target.py",
+          file: "select_mouse_target/uia_first.py",
           fn: "_try_uia_first_unique_select",
           gate: "hub_source=uia_efp → constellation first",
           bullets: [
@@ -542,7 +542,7 @@
         sub: "no UIA hub",
         phase: "選取 · YOLO / OCR",
         reason: "hub_source omitted",
-        file: "select_mouse_target.py",
+        file: "select_mouse_target/attempt.py",
         fn: "_find_mouse_point_attempt",
         gate: "pure YOLO — no constellation UIA path",
         bullets: [
@@ -559,7 +559,7 @@
           sub: "usable press EFP leaf",
           phase: "primary",
           reason: "EFP hub",
-          file: "vision_context.py",
+          file: "vision_context/detect.py · vision_context/click_primary.py",
           fn: "_detect_recording_mouse_targets · select_click_primary_candidate",
           gate: "usable EFP → candidates[0].source=uia_efp",
           bullets: [
@@ -573,7 +573,7 @@
         sub: "no usable EFP",
         phase: "primary",
         reason: "vision_path=yolo_ocr",
-        file: "vision_context.py",
+        file: "vision_context/detect.py",
         fn: "_detect_recording_mouse_targets",
         gate: "omit hub_source (never findall)",
         bullets: [

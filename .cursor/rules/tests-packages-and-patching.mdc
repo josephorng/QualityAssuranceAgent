@@ -1,0 +1,28 @@
+---
+description: How to patch names in split packages and where to put tests and shared test helpers
+globs: tests/**/*.py
+alwaysApply: false
+---
+
+# Tests for split packages
+
+A patch on the package facade alone does not reach the submodules that already imported the name. Use the helpers in `tests/package_patch.py`, which replace the name in the package and in every submodule that holds it:
+
+```python
+from package_patch import patch_package, patch_package_global
+
+# ❌ only the facade changes; submodules keep the real function
+monkeypatch.setattr("src.recorder.capture.read_scroll_sample", fake)
+smt._probe_efp_leaf_at = fake
+
+# ✅
+patch_package_global(monkeypatch, "src.recorder.capture.read_scroll_sample", fake)
+patch_package_global(monkeypatch, smt, "_probe_efp_leaf_at", fake)
+with patch_package("cua_mcp.select_mouse_target.find_matching_click_window", return_value=None) as m:
+    ...
+```
+
+- To patch a shared stdlib or third-party object, target it directly (`"asyncio.sleep"`, `"pyautogui.position"`), not through a package (`"src.brain.module.asyncio.sleep"` fails).
+- Never assign to a module attribute directly; always go through `monkeypatch` or the helpers so the change is undone.
+- Test files: `tests/test_<area>_<topic>.py`. Base names must be unique across `tests/` (pytest imports them by base name).
+- Shared helpers and fixtures for an area live in `tests/<area>_support.py` (no `test_` prefix). Import them by plain name (`from select_mouse_target_support import _quiet_run_manager`); never import from another `test_*.py` file.

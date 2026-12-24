@@ -1,0 +1,23 @@
+---
+description: Keep Python modules small; split large ones into a package with a facade __init__.py
+globs: src/**/*.py,cua_mcp/**/*.py,app_*.py
+alwaysApply: false
+---
+
+# Module size and package layout
+
+- Keep a module under about 1,500 lines. When one grows past that, turn it into a package instead of adding more.
+- Package layout: `foo.py` becomes `foo/__init__.py` (facade) plus submodules with one concern each (`_constants.py`, `types.py`, ...).
+  - The facade re-exports every name callers import, including private ones other modules or tests use, so `from src.x.foo import Name` keeps working.
+  - Submodules import from each other by absolute path (`from src.x.foo.helpers import _bar`), never through the facade, and must not form import cycles. Move a shared helper or constant down into a leaf module to break one.
+- A class with thousands of lines becomes a main class (state and `__init__`) plus method-only mixins:
+
+```python
+# src/x/foo/session.py
+class Session(LifecycleMixin, CallbacksMixin):
+    def __init__(self) -> None: ...
+```
+
+- A name rebound with `global` must stay in the module that rebinds it; other modules read it through that module, not by `from ... import`.
+- No `self.__name` attributes in mixins (name mangling would differ per class).
+- Existing packages split this way: `src/hub/`, `src/brain/module/`, `src/recorder/{capture,window_snapshot,verify_signals,uia_probe,vision_context,stop_overlay}/`, `src/common/{session_html,runs_report_server}/`, `src/ocr_viewer/`, `cua_mcp/select_mouse_target/`. Add new code to the submodule that owns the concern.

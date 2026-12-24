@@ -32,6 +32,11 @@ def _focused_signals_snapshot(
     return name, value, hwnd
 
 
+_BROWSER_PROCESSES = frozenset(
+    {"msedge.exe", "chrome.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe"}
+)
+
+
 def _looks_like_url(value: str) -> bool:
     """True for ``scheme://...`` strings such as a browser page URL."""
     scheme, sep, _rest = value.strip().partition("://")
@@ -58,15 +63,21 @@ def _focused_is_browser_page_document(signals: dict[str, Any] | None) -> bool:
         return False
     foreground = signals.get("foreground")
     title = ""
+    process = ""
     if isinstance(foreground, dict):
         title = str(foreground.get("title") or "").strip()
-    # Window title is "<page title> - Google Chrome" (or another browser suffix).
-    if not title or not (title == name or title.startswith(f"{name} - ")):
-        return False
+        process = str(foreground.get("process_name") or "").strip().lower()
     focused = signals.get("focused")
     control_type = ""
     if isinstance(focused, dict):
         control_type = str(focused.get("control_type") or "").strip()
+    # App windows (Edge/Chrome PWAs) show the app name as the window title, and
+    # it lags the page title during navigation, so the title check can miss.
+    if control_type == "document" and process in _BROWSER_PROCESSES:
+        return True
+    # Window title is "<page title> - Google Chrome" (or another browser suffix).
+    if not title or not (title == name or title.startswith(f"{name} - ")):
+        return False
     return control_type in ("", "document")
 
 

@@ -92,11 +92,8 @@ def _parents_agree_at_point(
 
     Empty recorded chain never vetoes (same as UIA-first). Probe errors veto.
     """
-    from src.recorder.uia_probe import (
-        _normalize_parents_chain,
-        parents_chain_at_point,
-        parents_chains_agree,
-    )
+    from src.recorder.uia_probe import parents_chain_at_point, parents_chains_agree
+    from src.recorder.uia_probe.parents import _normalize_parents_chain
 
     parents = _normalize_parents_chain(recorded_efp_parents)
     if not parents:
@@ -307,7 +304,7 @@ def _recorded_efp_sidecar_present(
         return True
     if str(recorded_efp_toggle_state or "").strip():
         return True
-    from src.recorder.uia_probe import _normalize_parents_chain
+    from src.recorder.uia_probe.parents import _normalize_parents_chain
 
     return bool(_normalize_parents_chain(recorded_efp_parents))
 
@@ -327,10 +324,10 @@ def _scrollbar_identity_probe(
     empty Value, and the ScrollBar track bbox. Returns ``None`` when no
     ScrollBar ancestor (with bbox) is found.
     """
-    from src.recorder.uia_probe import (
+    from src.recorder.uia_probe import parents_chain_at_point
+    from src.recorder.uia_probe.parents import (
         _efp_parent_signature_is_scrollbar,
         _normalize_parent_bbox_xywh,
-        parents_chain_at_point,
     )
 
     chain_probe = parents_probe_fn or parents_chain_at_point

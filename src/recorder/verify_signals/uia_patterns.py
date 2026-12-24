@@ -502,7 +502,7 @@ def _uia_focused_root_hwnd(
     walker: ctypes.c_void_p | None,
 ) -> int:
     """Root hwnd of the focused control. Child elements often have no handle."""
-    from src.recorder.uia_probe import _element_native_hwnd
+    from src.recorder.uia_probe.element_props import _element_native_hwnd
 
     current: ctypes.c_void_p | None = element
     owned = False

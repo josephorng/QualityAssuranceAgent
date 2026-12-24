@@ -5,10 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from cua_mcp.select_mouse_target import (
-    _detections_from_uia_prefetched,
-    _detections_same_place,
-)
+from cua_mcp.select_mouse_target.landmarks import _detections_same_place
+from cua_mcp.select_mouse_target.uia_subtargets import _detections_from_uia_prefetched
 from cua_mcp.select_ui_element import UiDetection
 from cua_mcp.yolo_onnx import (
     YOLO_CLASS_SCROLLBAR,

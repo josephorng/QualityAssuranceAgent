@@ -35,7 +35,7 @@ _SPIN_SEGMENT_MAX = 16
 
 def _spin_segments(walker: ctypes.c_void_p, root: ctypes.c_void_p) -> list[dict[str, Any]]:
     """Spinner descendants of ``root`` in tree order: ``{name, value, bbox}``."""
-    from src.recorder.uia_probe import _element_bounding_xyxy
+    from src.recorder.uia_probe.element_props import _element_bounding_xyxy
 
     vtable = _com_vtable(walker, 7)
     first_child = ctypes.WINFUNCTYPE(
@@ -99,10 +99,10 @@ def _edit_value_at_impl(
     walker: ctypes.c_void_p | None = None
     current: ctypes.c_void_p | None = None
     try:
-        from src.recorder.uia_probe import (
+        from src.recorder.uia_probe.bring_into_view import _element_set_focus
+        from src.recorder.uia_probe.com_core import (
             _create_uia_automation,
             _element_from_point,
-            _element_set_focus,
         )
 
         automation = _create_uia_automation()

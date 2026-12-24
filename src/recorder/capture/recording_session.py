@@ -299,10 +299,8 @@ class RecordingSession(
         """
         if not isinstance(payload, dict):
             return False
-        from src.recorder.uia_probe import (
-            _EFP_USABLE_LABELED_LEAF_CONTROL_TYPES,
-            efp_payload_screen_bbox_xywh,
-        )
+        from src.recorder.uia_probe import efp_payload_screen_bbox_xywh
+        from src.recorder.uia_probe.labels import _EFP_USABLE_LABELED_LEAF_CONTROL_TYPES
 
         control_type = str(payload.get("control_type") or "").strip().lower()
         if control_type not in _EFP_USABLE_LABELED_LEAF_CONTROL_TYPES:

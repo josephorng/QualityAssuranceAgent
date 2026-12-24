@@ -45,16 +45,16 @@ def _uia_thumb_center_under_element(
     if track is None:
         return None
     try:
-        from src.recorder.uia_probe import (
+        from src.recorder.uia_probe import match_scrollbar_thumb_center
+        from src.recorder.uia_probe._constants import (
             _UIA_ARRAY_GET_ELEMENT,
             _UIA_ARRAY_GET_LENGTH,
             _UIA_FIND_ALL,
             _UIA_THUMB_CONTROL_TYPE_ID,
             _TREE_SCOPE_DESCENDANTS,
-            _create_control_type_condition,
-            _element_bounding_xyxy,
-            match_scrollbar_thumb_center,
         )
+        from src.recorder.uia_probe.conditions import _create_control_type_condition
+        from src.recorder.uia_probe.element_props import _element_bounding_xyxy
     except Exception:
         return None
 

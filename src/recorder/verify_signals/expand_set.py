@@ -164,7 +164,7 @@ def _set_expand_state_impl(
         if hr != _S_OK or not automation_ptr:
             return False
         automation = automation_ptr
-        from src.recorder.uia_probe import _element_from_point
+        from src.recorder.uia_probe.com_core import _element_from_point
 
         point_element = _element_from_point(
             automation, int(cursor_xy[0]), int(cursor_xy[1])

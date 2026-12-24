@@ -10,10 +10,10 @@ from cua_mcp.gemma_roi_refine import (
     resolve_target_via_gemma_roi,
 )
 from cua_mcp.screen_context import capture_screen_context
-from cua_mcp.select_mouse_target import (
-    _detections_similar_to,
+from cua_mcp.select_mouse_target.disambiguate import (
     _maybe_disambiguate_similar_selection,
 )
+from cua_mcp.select_mouse_target.similarity import _detections_similar_to
 from src.common.run_state import get_run_state_manager, ts_name
 
 

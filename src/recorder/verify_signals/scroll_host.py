@@ -22,10 +22,10 @@ from src.recorder.focus_point import (
 )
 from src.recorder.window_snapshot import (
     WindowInfo,
-    _process_name_for_pid,
     snapshot_top_level_windows,
     window_at_point,
 )
+from src.recorder.window_snapshot.win32 import _process_name_for_pid
 from src.recorder.verify_signals._constants import (
     _SCROLL_HOST_BBOX_PARENT_WALK,
     _UIA_GET_RAW_VIEW_WALKER,
@@ -190,7 +190,10 @@ def _uia_sibling_index(
     budget: list[int],
 ) -> int | None:
     """Index of ``child`` among ``parent``'s children of the same control type."""
-    from src.recorder.uia_probe import _walker_first_child, _walker_next_sibling
+    from src.recorder.uia_probe.enumeration import (
+        _walker_first_child,
+        _walker_next_sibling,
+    )
 
     count = 0
     visited = 0
@@ -341,7 +344,10 @@ def _scroll_host_children(
     node properties are read only for children of ``want_type`` (others cannot
     match); ``keep_all`` also returns the rest so a search can descend them.
     """
-    from src.recorder.uia_probe import _walker_first_child, _walker_next_sibling
+    from src.recorder.uia_probe.enumeration import (
+        _walker_first_child,
+        _walker_next_sibling,
+    )
 
     out: list[tuple[ctypes.c_void_p, dict[str, Any], bool]] = []
     counters: dict[str, int] = {}
@@ -837,7 +843,10 @@ def _scroll_child_under_point(
     """
     if walker is None or cursor_xy is None:
         return None
-    from src.recorder.uia_probe import _walker_first_child, _walker_next_sibling
+    from src.recorder.uia_probe.enumeration import (
+        _walker_first_child,
+        _walker_next_sibling,
+    )
 
     px, py = int(cursor_xy[0]), int(cursor_xy[1])
     child = _walker_first_child(walker, element)

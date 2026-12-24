@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 
 from cua_mcp.read_screen_text.get_coordinates import _yolo_classed_boxes
-from cua_mcp.select_mouse_target import _detect_mouse_targets_from_bgr
+from cua_mcp.select_mouse_target.detect_bgr import _detect_mouse_targets_from_bgr
 from cua_mcp.yolo_onnx import (
     DEFAULT_CONF_YOLOV26_END2END,
     MOUSE_TARGET_CLASS_IDS,

@@ -14,10 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from src.recorder.models import RecordedEvent
-from src.recorder.verify_signals import (
-    _SCROLL_CHANGE_PERCENT,
-    _scroll_axis_percents,
-)
+from src.recorder.verify_signals._constants import _SCROLL_CHANGE_PERCENT
+from src.recorder.verify_signals.scroll_format import _scroll_axis_percents
 
 # Marker kept in ``window_snapshot_debug`` so later passes (and re-analysis of
 # the persisted events) do not turn the promoted drag back into a click.

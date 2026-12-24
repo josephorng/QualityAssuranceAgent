@@ -13,7 +13,7 @@ from cua_mcp.icon_map import (
     text_is_pua_only,
     unknown_icon_record,
 )
-from cua_mcp.select_mouse_target import (
+from cua_mcp.select_mouse_target.detections import (
     _dedupe_overlapping_detections,
     _detection_from_bbox,
 )

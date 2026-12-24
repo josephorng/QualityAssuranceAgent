@@ -157,10 +157,8 @@ def relabel_caption_button_detections(
     if not pool:
         return detections
 
-    from src.recorder.window_snapshot import (
-        _CAPTION_HIT_SLACK_PX,
-        dwm_caption_button_bounds,
-    )
+    from src.recorder.window_snapshot import dwm_caption_button_bounds
+    from src.recorder.window_snapshot._constants import _CAPTION_HIT_SLACK_PX
 
     def _hits_system_caption_strip(sx: int, sy: int, win: WindowInfo) -> bool:
         """True only for stored/DWM caption strips — never geometry fallback."""

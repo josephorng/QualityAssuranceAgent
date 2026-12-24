@@ -24,10 +24,12 @@ from src.recorder.vision_context import (
     primary_candidate_char_target,
     primary_candidate_offset,
     scrollbar_track_percent_phrase,
+)
+from src.recorder.vision_context.detections import (
     _candidate_text_from_dicts,
-    _promote_scrollbar_track_candidate,
     _visible_text,
 )
+from src.recorder.vision_context.fallback import _promote_scrollbar_track_candidate
 from cua_mcp.char_target import format_char_target_anchor, parse_char_target_instruction
 from src.recorder.window_snapshot import (
     WindowInfo,
@@ -680,10 +682,10 @@ def scroll_host_instruction_from_signals(
         scroll_host_display_label,
     )
     from src.recorder.verify_signals import (
-        _scroll_changed_field,
         recorded_scroll_axis_targets,
         scroll_source_uses_absolute_value,
     )
+    from src.recorder.verify_signals.verify_fields import _scroll_changed_field
 
     changed = _scroll_changed_field(signals_before, signals_after)
     if changed is None:
@@ -1015,10 +1017,8 @@ def scrollbar_track_click_drag_phrase(
         return None
     if not scrollbar_track_percent_phrase(vision):
         return None
-    from src.recorder.verify_signals import (
-        _scroll_verify_field,
-        scrollbar_drag_scroll_percent_instruction,
-    )
+    from src.recorder.verify_signals import scrollbar_drag_scroll_percent_instruction
+    from src.recorder.verify_signals.verify_fields import _scroll_verify_field
 
     if _scroll_verify_field(signals_before, signals_after) is None:
         return None

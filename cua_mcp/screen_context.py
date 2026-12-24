@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 
-from cua_mcp.select_mouse_target import _collect_monitor_detections
+from cua_mcp.select_mouse_target.monitor_detect import _collect_monitor_detections
 from cua_mcp.select_ui_element import (
     UiDetection,
     _format_ui_candidates_text,

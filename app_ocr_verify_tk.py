@@ -24,22 +24,25 @@ from src.ocr_viewer import (
     OcrLine,
     YOLO_TRITON_MODEL_UI,
     YOLO_TRITON_MODEL_UI_SMALL,
-    _apply_yolo_triton_model,
-    _configure_ui_fonts,
-    _discover_folder_images,
-    _discover_run_images,
-    _discover_runs,
-    _display_label_for_line,
-    _icon_labels_for_text,
-    _is_pua_icon_identity_text,
-    _normalize_yolo_triton_model,
-    _parse_conf_0_to_1,
-    _unknown_icon_label,
-    _smallest_box_hit_index,
-    _undo_export_files,
     load_yolo_lines,
     YOLO_UNDONE_IMAGES,
 )
+from src.ocr_viewer.config import _apply_yolo_triton_model, _normalize_yolo_triton_model
+from src.ocr_viewer.drawing import _configure_ui_fonts
+from src.ocr_viewer.lines import (
+    _display_label_for_line,
+    _icon_labels_for_text,
+    _is_pua_icon_identity_text,
+    _unknown_icon_label,
+    _undo_export_files,
+)
+from src.ocr_viewer.loading import (
+    _discover_folder_images,
+    _discover_run_images,
+    _discover_runs,
+    _parse_conf_0_to_1,
+)
+from src.ocr_viewer.ui_helpers import _smallest_box_hit_index
 from cua_mcp.read_screen_text.ocr_image import _expand_box
 from cua_mcp.selection_engine import request_json_with_retry
 from cua_mcp.vision_backend import triton_yolo_model_name

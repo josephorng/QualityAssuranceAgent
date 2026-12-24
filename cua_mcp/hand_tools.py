@@ -963,7 +963,7 @@ def _hwnd_for_window(w: Any) -> int | None:
 
 
 def _process_name_for_window(w: Any) -> str | None:
-    from src.recorder.window_snapshot import _pid_for_hwnd, _process_name_for_pid
+    from src.recorder.window_snapshot.win32 import _pid_for_hwnd, _process_name_for_pid
 
     hwnd = _hwnd_for_window(w)
     if hwnd is None:

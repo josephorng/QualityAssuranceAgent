@@ -144,7 +144,7 @@ def _screen_xyxy_to_image_roi(
     monitor_offset: tuple[int, int],
 ) -> tuple[int, int, int, int] | None:
     """Clip a screen ``(left, top, right, bottom)`` rect to image-local xywh."""
-    from src.recorder.window_snapshot import _clip_xywh_to_image
+    from src.recorder.window_snapshot.ocr_roi import _clip_xywh_to_image
 
     left, top, right, bottom = (int(v) for v in screen_xyxy)
     ox, oy = int(monitor_offset[0]), int(monitor_offset[1])

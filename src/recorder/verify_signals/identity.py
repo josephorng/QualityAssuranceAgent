@@ -6,13 +6,9 @@ import ctypes
 import os
 from typing import Any
 
-from src.recorder.window_snapshot import (
-    ClickWindowInfo,
-    WindowInfo,
-    _process_name_for_pid,
-    _window_info_from_hwnd,
-    window_at_point,
-)
+from src.recorder.window_snapshot import ClickWindowInfo, WindowInfo, window_at_point
+from src.recorder.window_snapshot.snapshot import _window_info_from_hwnd
+from src.recorder.window_snapshot.win32 import _process_name_for_pid
 from src.recorder.verify_signals._constants import (
     _AGENT_APP_WINDOW_TITLE,
     _GA_ROOT,

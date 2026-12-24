@@ -5,10 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 from cua_mcp.geometry import point_in_rect_xywh
-from cua_mcp.select_mouse_target import (
-    _detection_from_bbox,
-    _detections_same_place,
-)
+from cua_mcp.select_mouse_target.detections import _detection_from_bbox
+from cua_mcp.select_mouse_target.landmarks import _detections_same_place
 from cua_mcp.select_ui_element import UiDetection
 from cua_mcp.yolo_onnx import (
     YOLO_CLASS_INPUT,

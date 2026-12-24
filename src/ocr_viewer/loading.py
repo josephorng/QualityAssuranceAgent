@@ -11,9 +11,7 @@ from typing import Any
 from cua_mcp.color_spatial_segment import (
     _sidecar_json_path,
 )
-from cua_mcp.select_mouse_target import (
-    _detect_mouse_targets_from_bgr,
-)
+from cua_mcp.select_mouse_target.detect_bgr import _detect_mouse_targets_from_bgr
 from cua_mcp.vision_backend import triton_yolo_model_name
 from cua_mcp.yolo_onnx import (
     YOLO_CLASS_INPUT,

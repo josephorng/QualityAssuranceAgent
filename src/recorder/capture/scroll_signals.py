@@ -18,10 +18,8 @@ from src.recorder.verify_signals import (
     read_uia_fields,
     strip_combo_if_combolbox,
 )
-from src.recorder.window_snapshot import (
-    WindowInfo,
-    _windows_debug_list,
-)
+from src.recorder.window_snapshot import WindowInfo
+from src.recorder.window_snapshot.diff import _windows_debug_list
 
 
 def _window_resolve_failure_debug(
@@ -424,7 +422,7 @@ def _reread_event_scroll(
     Returns ``(sample, point)``. An empty sample means keep any scroll the
     step already stored, rather than a later gesture's bar.
     """
-    from src.recorder.verify_signals import _log_scroll_host
+    from src.recorder.verify_signals.scroll_host import _log_scroll_host
 
     points = _scroll_reread_points(event)
     next_press = _event_press_epoch(next_event) if next_event is not None else None

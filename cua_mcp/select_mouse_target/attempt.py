@@ -237,7 +237,7 @@ async def _find_mouse_point_attempt(
         str(recorded_efp_value).strip() if isinstance(recorded_efp_value, str) else ""
     )
     hub_source = _normalize_hub_source(hub_source)
-    from src.recorder.uia_probe import _normalize_parents_chain
+    from src.recorder.uia_probe.parents import _normalize_parents_chain
 
     recorded_efp_parents = _normalize_parents_chain(recorded_efp_parents) or None
     recorded_anchor_match = structured_anchor_text is not None

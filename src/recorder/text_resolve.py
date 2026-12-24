@@ -11,13 +11,15 @@ from cua_mcp.select_ui_element import UiDetection
 from cua_mcp.yolo_onnx import YOLO_CLASS_INPUT
 from src.recorder.models import RecordedEvent
 from src.recorder.vision_context import (
-    _global_to_local,
-    _global_to_local_end,
-    _point_inside_bbox,
     build_vision_context_at_point,
     extract_nearest_text,
     resolve_event_screenshot_path,
     vision_source_fingerprint,
+)
+from src.recorder.vision_context.detections import (
+    _global_to_local,
+    _global_to_local_end,
+    _point_inside_bbox,
 )
 
 # System caret is typically 1–3px on one axis; real edit fields are wider/taller.

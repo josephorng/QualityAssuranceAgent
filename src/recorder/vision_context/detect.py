@@ -9,9 +9,7 @@ if TYPE_CHECKING:
     import numpy as np
 
 from cua_mcp.read_screen_text.ocr_image import _ocr_boxes_on_bgr
-from cua_mcp.select_mouse_target import (
-    _detect_mouse_targets_from_bgr,
-)
+from cua_mcp.select_mouse_target.detect_bgr import _detect_mouse_targets_from_bgr
 from cua_mcp.select_ui_element import UiDetection
 from cua_mcp.yolo_onnx import (
     YOLO_CLASS_INPUT,

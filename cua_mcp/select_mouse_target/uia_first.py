@@ -235,12 +235,12 @@ def _try_uia_first_unique_select(
     del filter_by_control_type, recorded_anchor
 
     from src.recorder.uia_probe import (
-        _normalize_parents_chain,
         control_type_id_from_token,
         is_child_hosting_container_control_type,
         split_uia_name_value_label,
         uia_label_combine_name_value,
     )
+    from src.recorder.uia_probe.parents import _normalize_parents_chain
 
     token = (control_type_token or "").strip().lower()
     container_hub = is_child_hosting_container_control_type(token)
@@ -365,7 +365,9 @@ def _try_uia_first_unique_select(
         type_id = control_type_id_from_token(efp_ct_token or token)
         lookup_parents = parents
         if token == "scrollbar" and parents:
-            from src.recorder.uia_probe import _efp_parent_signature_is_scrollbar
+            from src.recorder.uia_probe.parents import (
+                _efp_parent_signature_is_scrollbar,
+            )
 
             if _efp_parent_signature_is_scrollbar(parents[0]):
                 # The recorded chain starts at the ScrollBar itself (the target).

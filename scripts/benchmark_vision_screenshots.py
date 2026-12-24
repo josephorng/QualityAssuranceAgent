@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from cua_mcp.select_mouse_target import _detect_mouse_targets_from_bgr
+from cua_mcp.select_mouse_target.detect_bgr import _detect_mouse_targets_from_bgr
 from src.common.io_utils import imread_bgr
 
 

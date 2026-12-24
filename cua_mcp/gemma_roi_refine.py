@@ -286,7 +286,7 @@ async def resolve_target_via_gemma_roi(
         return None
 
     # Lazy import avoids circular import with select_mouse_target.
-    from cua_mcp.select_mouse_target import _detect_mouse_targets_from_bgr
+    from cua_mcp.select_mouse_target.detect_bgr import _detect_mouse_targets_from_bgr
 
     bgr_by_monitor: dict[int, np.ndarray] = {}
     if captured:

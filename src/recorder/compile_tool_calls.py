@@ -295,7 +295,7 @@ def _element_from_point_args(
     efp_expand_state = str(element_from_point.get("expand_state") or "").strip().lower()
     if efp_expand_state:
         out["efp_expand_state"] = efp_expand_state
-    from src.recorder.uia_probe import _normalize_parents_chain
+    from src.recorder.uia_probe.parents import _normalize_parents_chain
 
     # Landmark-ranking parent bboxes are recording-time only; keep ScrollBar ones.
     parents = _normalize_parents_chain(
@@ -507,7 +507,7 @@ def _scroll_host_scrollbar_chain(scroll_host: Any) -> list[dict[str, Any]]:
     of press-EFP parent chains.
     """
     from src.recorder.scroll_host import normalize_scroll_host
-    from src.recorder.uia_probe import _normalize_parent_signature
+    from src.recorder.uia_probe.parents import _normalize_parent_signature
 
     host = normalize_scroll_host(scroll_host)
     if host is None or str(host.get("control_type") or "").strip() != "scrollbar":
@@ -549,10 +549,10 @@ def _scrollbar_drag_start_identity(
     ``（UIA）`` drag falls back to the recorded ``scroll_host`` identity. Returns
     ``{}`` otherwise, including for the YOLO+OCR twin compile.
     """
-    from src.recorder.uia_probe import (
+    from src.recorder.uia_probe import efp_payload_is_scrollbar_part
+    from src.recorder.uia_probe.parents import (
         _efp_parent_signature_is_scrollbar,
         _normalize_parents_chain,
-        efp_payload_is_scrollbar_part,
     )
 
     hub_src = _hub_source_from_vision(vision)

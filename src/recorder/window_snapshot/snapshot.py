@@ -102,7 +102,7 @@ def _attach_process_names(windows: list[WindowInfo]) -> list[WindowInfo]:
     """
     if not windows:
         return windows
-    from src.recorder.verify_signals import _process_names_by_pid
+    from src.recorder.verify_signals.win32_reads import _process_names_by_pid
 
     names = _process_names_by_pid()
     filled: list[WindowInfo] = []

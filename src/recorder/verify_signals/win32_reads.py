@@ -7,7 +7,7 @@ import os
 from ctypes import wintypes
 from typing import Any, Callable
 
-from src.recorder.window_snapshot import (
+from src.recorder.window_snapshot.win32 import (
     _pid_for_hwnd,
     _process_name_for_pid,
     _window_class_name,

@@ -134,10 +134,8 @@ def _window_verify_condition_rows(
     disabled: Any,
 ) -> list[tuple[str, int | None, str, str, bool]]:
     """Return ``(key, index, label, value_html, enabled)`` for each check."""
-    from src.recorder.window_snapshot import (
-        _ITEMIZED_VERIFY_KEYS,
-        window_verify_condition_enabled,
-    )
+    from src.recorder.window_snapshot import window_verify_condition_enabled
+    from src.recorder.window_snapshot.verify_selectors import _ITEMIZED_VERIFY_KEYS
 
     if not isinstance(predicate, dict) or not predicate:
         return []

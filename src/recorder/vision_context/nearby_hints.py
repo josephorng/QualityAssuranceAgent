@@ -12,13 +12,15 @@ if TYPE_CHECKING:
 
 from cua_mcp.char_target import detect_clicked_char
 from cua_mcp.icon_map import is_pua_char, is_unknown_icon_record
-from cua_mcp.select_mouse_target import (
-    _MOUSE_FILTER_SIMILARITY_THRESHOLD,
+from cua_mcp.select_mouse_target.landmarks import (
     _box_edge_gap,
-    _detection_similarity_to_query,
-    _detections_label_similar,
     _detections_same_place,
     _prefilter_anchors_by_nearby,
+)
+from cua_mcp.select_mouse_target.similarity import (
+    _MOUSE_FILTER_SIMILARITY_THRESHOLD,
+    _detection_similarity_to_query,
+    _detections_label_similar,
 )
 from cua_mcp.select_ui_element import UiDetection
 from src.common.nearby_side import (

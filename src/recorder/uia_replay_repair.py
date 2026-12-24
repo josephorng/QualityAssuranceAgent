@@ -912,7 +912,7 @@ def _pick_most_ocr_similar_containing(
     recorded_text: str,
 ) -> tuple[tuple[RectXywh, str, str] | None, float]:
     """Most OCR-similar containing label, or None when best score is below floor."""
-    from cua_mcp.select_mouse_target import _label_similarity
+    from cua_mcp.select_mouse_target.similarity import _label_similarity
 
     scores: dict[str, float] = {}
     for _box, label, _control in containing:
@@ -1331,7 +1331,7 @@ def write_uia_replay_repair(
         return None
     # Stamp live EFP onto the event so compile emits hub_source=uia_efp + parents.
     if isinstance(element_from_point, dict) and element_from_point:
-        from src.recorder.uia_probe import _normalize_parents_chain
+        from src.recorder.uia_probe.parents import _normalize_parents_chain
 
         efp_out: dict[str, Any] = {}
         if "name" in element_from_point:
@@ -1751,7 +1751,9 @@ def _recorded_scrollbar_primary(
     if not isinstance(candidates, list):
         return None
     cursor = _payload_local_cursor(payload)
-    from src.recorder.vision_context import _forced_scrollbar_covers_release
+    from src.recorder.vision_context.scrollbar_press import (
+        _forced_scrollbar_covers_release,
+    )
 
     bars: list[RectXywh] = []
     for cand in candidates:
@@ -2167,10 +2169,8 @@ def _copy_stored_vision_mode(
     side: str,
 ) -> None:
     """Keep the other drag side on the path already stored in its yolo_ocr file."""
-    from src.recorder.vision_context import (
-        _copy_recorded_vision_mode,
-        load_yolo_ocr_payload,
-    )
+    from src.recorder.vision_context import load_yolo_ocr_payload
+    from src.recorder.vision_context.detections import _copy_recorded_vision_mode
 
     suffix = "_end" if side == "end" else ""
     _copy_recorded_vision_mode(
@@ -2226,7 +2226,7 @@ def _ocr_confirms(mapped: RectXywh, recorded_text: str, ocr_boxes: list[LabeledB
     or a reading-order stitch (space / no-space join) of those labels.
     """
     from cua_mcp.geometry import boxes_overlap, sort_by_reading_order
-    from cua_mcp.select_mouse_target import _label_similarity
+    from cua_mcp.select_mouse_target.similarity import _label_similarity
 
     floor = float(_REPAIR_OCR_CONFIRM_SIMILARITY_THRESHOLD)
     recorded = str(recorded_text or "").strip()

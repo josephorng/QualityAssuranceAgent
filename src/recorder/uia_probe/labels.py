@@ -276,7 +276,7 @@ def ocr_uia_labels_soft_agree(ocr_text: str | None, uia_text: str | None) -> boo
         return False
     if left.casefold() == right.casefold():
         return True
-    from cua_mcp.select_mouse_target import _label_similarity
+    from cua_mcp.select_mouse_target.similarity import _label_similarity
 
     return float(_label_similarity(left, right)) >= float(
         OCR_UIA_LABEL_SOFT_AGREE_THRESHOLD

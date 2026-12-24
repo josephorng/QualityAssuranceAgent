@@ -289,7 +289,7 @@ def _set_scroll_percents_impl(
         if cursor_xy is None:
             return False, None, None
 
-        from src.recorder.uia_probe import _element_from_point
+        from src.recorder.uia_probe.com_core import _element_from_point
 
         point_element = _element_from_point(
             automation, int(cursor_xy[0]), int(cursor_xy[1])

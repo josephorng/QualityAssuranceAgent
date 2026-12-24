@@ -155,7 +155,7 @@ def _capture_before_shot(
     event_index: int,
     cursor_xy: tuple[int, int],
 ) -> tuple[str, int, tuple[int, int]]:
-    from src.recorder.capture import _capture_screenshot_at_point
+    from src.recorder.capture.screenshots import _capture_screenshot_at_point
 
     dest = screenshot_path_for_event(run_dir, event_index)
     return _capture_screenshot_at_point(cursor_xy[0], cursor_xy[1], dest)
@@ -391,7 +391,7 @@ def _copy_temp_event_into_run(
 
 
 def _delete_event_files(run_dir: Path, event_index: int) -> None:
-    from src.common.runs_report_server import _delete_recording_event_files
+    from src.common.runs_report_server.event_delete import _delete_recording_event_files
 
     raw = read_json(event_json_path(run_dir, event_index), None)
     if not isinstance(raw, dict):

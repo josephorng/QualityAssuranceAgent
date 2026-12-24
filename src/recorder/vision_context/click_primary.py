@@ -5,9 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from cua_mcp.geometry import intersection_area_xywh, iou_xywh
-from cua_mcp.select_mouse_target import (
-    _GENERIC_CONTAINER_EFP_NAMES,
-)
+from cua_mcp.select_mouse_target.landmarks import _GENERIC_CONTAINER_EFP_NAMES
 from cua_mcp.select_ui_element import UiDetection
 from cua_mcp.yolo_onnx import (
     YOLO_CLASS_ELEMENT,

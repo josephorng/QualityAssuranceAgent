@@ -111,7 +111,7 @@ def _read_uia_fields_impl(
 
         need_point = want_control or want_scroll or want_combo
         if need_point and cursor_xy is not None:
-            from src.recorder.uia_probe import _element_from_point
+            from src.recorder.uia_probe.com_core import _element_from_point
 
             point_element = _element_from_point(
                 automation, int(cursor_xy[0]), int(cursor_xy[1])

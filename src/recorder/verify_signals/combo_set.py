@@ -63,7 +63,9 @@ def _apply_combo_value_set(
                     break
                 if _uia_control_type_id(current) == _UIA_COMBOBOX_CONTROL_TYPE_ID:
                     if focus:
-                        from src.recorder.uia_probe import _element_set_focus
+                        from src.recorder.uia_probe.bring_into_view import (
+                            _element_set_focus,
+                        )
 
                         _element_set_focus(current)
                     if _uia_value_pattern_set(current, value):
@@ -188,7 +190,9 @@ def _select_combo_descendant_by_name(
                 break
             if _uia_control_type_id(current) == _UIA_COMBOBOX_CONTROL_TYPE_ID:
                 if focus:
-                    from src.recorder.uia_probe import _element_set_focus
+                    from src.recorder.uia_probe.bring_into_view import (
+                        _element_set_focus,
+                    )
 
                     _element_set_focus(current)
                 if _walk_combo_list_item(walker, current, target):
@@ -253,7 +257,7 @@ def _set_combo_value_impl(
             return False
         automation = automation_ptr
 
-        from src.recorder.uia_probe import _element_from_point
+        from src.recorder.uia_probe.com_core import _element_from_point
 
         point_element = _element_from_point(
             automation, int(cursor_xy[0]), int(cursor_xy[1])

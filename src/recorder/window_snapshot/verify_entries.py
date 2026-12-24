@@ -12,6 +12,7 @@ from src.recorder.window_snapshot._constants import (
 from src.recorder.window_snapshot.types import (
     WindowInfo,
     WindowStateChange,
+    _normalize_class_name,
     _normalize_title,
 )
 from src.recorder.window_snapshot.win32 import (
@@ -74,7 +75,7 @@ def is_agent_app_minimize(change: WindowStateChange | dict[str, Any] | None) -> 
 def _verify_identity(win: WindowInfo) -> tuple[str, str, str]:
     process = win.process_name or ""
     return (
-        (win.class_name or "").strip(),
+        _normalize_class_name(win.class_name or ""),
         _normalize_title(win.title),
         process.strip(),
     )
@@ -160,8 +161,8 @@ def _windows_from_raw(raw_list: list[Any]) -> list[WindowInfo]:
 
 def _same_class_and_process(left: dict[str, Any], right: dict[str, Any]) -> bool:
     """True when both entries name the same non-empty class and executable."""
-    left_class = str(left.get("class_name") or "").strip()
-    right_class = str(right.get("class_name") or "").strip()
+    left_class = _normalize_class_name(str(left.get("class_name") or ""))
+    right_class = _normalize_class_name(str(right.get("class_name") or ""))
     left_process = str(left.get("process_name") or "").strip()
     right_process = str(right.get("process_name") or "").strip()
     if not left_class or not left_process:
@@ -194,7 +195,7 @@ def _is_titled_replacement(
 def _entry_identity(entry: dict[str, Any]) -> tuple[str, str, str]:
     process = entry.get("process_name")
     return (
-        str(entry.get("class_name", "") or "").strip(),
+        _normalize_class_name(str(entry.get("class_name", "") or "")),
         _normalize_title(str(entry.get("title", "") or "")),
         str(process).strip() if process else "",
     )

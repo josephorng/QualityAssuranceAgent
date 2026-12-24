@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass
 from typing import Any
 from src.recorder.window_snapshot._constants import (
@@ -221,6 +222,16 @@ class WindowDiffResult:
 
 def _normalize_title(title: str) -> str:
     return " ".join(title.strip().lower().split())
+
+
+# WPF registers ``HwndWrapper[App.exe;;<guid>]`` with a fresh GUID per launch.
+_CLASS_NAME_GUID_RE = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+
+
+def _normalize_class_name(class_name: str) -> str:
+    return _CLASS_NAME_GUID_RE.sub("", class_name.strip())
 
 
 def _window_identity_key(win: WindowInfo) -> tuple[int | None, str]:

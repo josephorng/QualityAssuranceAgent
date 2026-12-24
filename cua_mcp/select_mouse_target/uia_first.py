@@ -545,30 +545,25 @@ def _try_uia_first_unique_select(
                 recorded_efp_parents=recorded_efp_parents,
                 parents_probe_fn=parents_probe_fn,
             )
+            # _verify_geometry_candidates_with_efp already enforced
+            # recorded_efp_parents (including at the matching probe point when
+            # the leaf-bbox snap lands on a nested child).
             if efp_reason == "hit" and efp_det is not None:
-                committed, commit_reason = _commit_with_parents(
-                    efp_det, "landmark_efp_hit"
+                _log_info(
+                    "move_mouse uia_first landmark_efp_hit "
+                    f"center=[{efp_det.cx},{efp_det.cy}] "
+                    f"text={efp_det.text!r}"
                 )
-                if committed is not None:
-                    _log_info(
-                        "move_mouse uia_first landmark_efp_hit "
-                        f"center=[{committed.cx},{committed.cy}] "
-                        f"text={committed.text!r}"
-                    )
-                    return committed, commit_reason
+                return efp_det, "landmark_efp_hit"
             elif efp_reason == "synth_hit" and efp_point is not None:
                 synth_det = _synth_detection_at_point(
                     efp_point, text=str(recorded_efp_name or "").strip() or None
                 )
-                committed, commit_reason = _commit_with_parents(
-                    synth_det, "landmark_efp_synth_hit"
+                _log_info(
+                    "move_mouse uia_first landmark_efp_synth_hit "
+                    f"point=[{efp_point[0]},{efp_point[1]}]"
                 )
-                if committed is not None:
-                    _log_info(
-                        "move_mouse uia_first landmark_efp_synth_hit "
-                        f"point=[{efp_point[0]},{efp_point[1]}]"
-                    )
-                    return committed, commit_reason
+                return synth_det, "landmark_efp_synth_hit"
             if container_hub:
                 # Synth sits on a child / non-hub: resolve container bbox via
                 # efp_path (bbox only), scan for empty host background, then

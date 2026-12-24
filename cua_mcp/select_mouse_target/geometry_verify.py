@@ -262,6 +262,8 @@ def _verify_geometry_candidates_with_efp(
 
     def _parents_ok_for_commit(
         committed: tuple[UiDetection | None, tuple[int, int] | None, str],
+        *,
+        probe_xy: tuple[int, int] | None = None,
     ) -> bool:
         if committed[2] == "miss":
             return False
@@ -272,13 +274,25 @@ def _verify_geometry_candidates_with_efp(
             px, py = int(det.cx), int(det.cy)
         else:
             return False
-        return _parents_agree_at_point(
+        if _parents_agree_at_point(
             px,
             py,
             recorded_efp_parents,
             parents_probe_fn=parents_probe_fn,
             log_prefix="move_mouse landmark_geometry_efp",
-        )
+        ):
+            return True
+        if probe_xy is not None:
+            qx, qy = int(probe_xy[0]), int(probe_xy[1])
+            if (qx, qy) != (px, py):
+                return _parents_agree_at_point(
+                    qx,
+                    qy,
+                    recorded_efp_parents,
+                    parents_probe_fn=parents_probe_fn,
+                    log_prefix="move_mouse landmark_geometry_efp",
+                )
+        return False
 
     if not rn and not rv:
         if geom_det is not None:
@@ -329,7 +343,9 @@ def _verify_geometry_candidates_with_efp(
                 empty_container_xy=empty_xy,
                 container_hub=True,
             )
-            if committed[2] != "miss" and _parents_ok_for_commit(committed):
+            if committed[2] != "miss" and _parents_ok_for_commit(
+                committed, probe_xy=(int(synth[0]), int(synth[1]))
+            ):
                 return committed
         probe_dump = "\n".join(probed) if probed else "(no probes)"
         _log_info(
@@ -366,7 +382,7 @@ def _verify_geometry_candidates_with_efp(
                         via="pool_after_synth",
                     )
                     if committed[2] != "miss" and _parents_ok_for_commit(
-                        committed
+                        committed, probe_xy=(int(det.cx), int(det.cy))
                     ):
                         return committed
             committed = _commit_geometry_efp_hit(
@@ -379,7 +395,9 @@ def _verify_geometry_candidates_with_efp(
                 recorded_value=rv,
                 via="synth",
             )
-            if committed[2] != "miss" and _parents_ok_for_commit(committed):
+            if committed[2] != "miss" and _parents_ok_for_commit(
+                committed, probe_xy=(int(synth[0]), int(synth[1]))
+            ):
                 return committed
 
     candidates = _order_geometry_efp_candidates(pool, synth, geom_det)
@@ -399,7 +417,9 @@ def _verify_geometry_candidates_with_efp(
                 recorded_value=rv,
                 via="pool",
             )
-            if committed[2] != "miss" and _parents_ok_for_commit(committed):
+            if committed[2] != "miss" and _parents_ok_for_commit(
+                committed, probe_xy=(int(det.cx), int(det.cy))
+            ):
                 return committed
 
     # Synth last: pool-first constellation contract (also when pool was empty).
@@ -419,7 +439,9 @@ def _verify_geometry_candidates_with_efp(
                 recorded_value=rv,
                 via="synth",
             )
-            if committed[2] != "miss" and _parents_ok_for_commit(committed):
+            if committed[2] != "miss" and _parents_ok_for_commit(
+                committed, probe_xy=(int(synth[0]), int(synth[1]))
+            ):
                 return committed
 
     probe_dump = "\n".join(probed) if probed else "(no probes)"

@@ -136,7 +136,7 @@ surprises cheaply, then move to the high-risk ones.
 - [ ] `tests/test_select_mouse_target.py` (10,247 lines)
 - [ ] `tests/test_recorder_capture.py` (5,772 lines)
 - [ ] `tests/test_recorder_analyze.py` (5,440 lines)
-- [ ] `tests/test_recorder_window_snapshot.py` (4,505 lines)
+- [x] `tests/test_recorder_window_snapshot.py` (4,505 lines)
 - [x] `tests/test_session_html.py` (4,268 lines)
 - [x] `tests/test_recorder_vision_context.py` (3,731 lines)
 - [x] `tests/test_uia_probe.py` (3,312 lines)
@@ -172,3 +172,4 @@ surprises cheaply, then move to the high-risk ones.
 | 2026-12-24 | `tests/test_uia_probe.py` | Split into `test_uia_probe_find.py` (42 tests: control type sets, find by name/path, bring into view, element boxes), `test_uia_probe_efp_payloads.py` (46: EFP payloads, labels, scrollbar rects, rect filters), and `test_uia_probe_walk.py` (39: tree walks, EFP leaf promotion, parents, OCR clip); 6 helpers moved to `uia_probe_support.py`. All 127 tests AST-identical and collected under the same names; 127 passed. |
 | 2026-12-24 | `tests/test_recorder_vision_context.py` | Split into `test_recorder_vision_context_click_primary.py` (43 tests: click primary, vision at a point, nearest candidates), `test_recorder_vision_context_uia_ranking.py` (40: recording UIA detections, UIA ranking, per-event pipeline), and `test_recorder_vision_context_hints.py` (50: field hints, instruction text, drag destinations, scrollbar tracks); 4 helpers moved to `recorder_vision_context_support.py`. All 133 tests AST-identical and collected under the same names; 133 passed. |
 | 2026-12-24 | `tests/test_session_html.py` | Split into `test_session_html_session_and_index.py` (25 tests: session step pages, runs index), `test_session_html_recording_page.py` (24: recording page screenshots, overlays, verify conditions), and `test_session_html_recording_details.py` (36: tool calls, typed text candidates, step summaries); 9 helpers moved to `session_html_support.py`. All 85 tests AST-identical and collected under the same names; 85 passed. The one ruff warning (unused local `live`) was already in the original. |
+| 2026-12-24 | `tests/test_recorder_window_snapshot.py` | Split into `test_recorder_window_snapshot_diff.py` (62 tests: diffs, caption buttons, window changes, OCR regions), `test_recorder_window_snapshot_click_window.py` (33: click-window matching), and `test_recorder_window_snapshot_verify.py` (45: window-verify predicates and selectors); 4 helpers moved to `recorder_window_snapshot_support.py`. The autouse fixture `_no_live_window_at_point` is imported into every chunk, and `pytest --setup-plan` confirms it runs for all 140 tests. All 140 tests AST-identical and collected under the same names; 140 passed. |

@@ -522,11 +522,20 @@ def parents_chains_agree(recorded: Any, live: Any) -> bool:
         # recorded node on type, and consuming one would shift every later
         # peer out of lockstep (e.g. expanded YouTube guide inserts
         # header-entry/header/guide groups before the document node).
+        skip_from = live_i
         while live_i < len(liv_chain) and not parent_signature_usable(
             liv_chain[live_i]
         ) and not parent_signatures_agree(rec, liv_chain[live_i]):
             live_i += 1
         if live_i >= len(liv_chain):
+            # A live chain of only generic wrappers never reached any usable
+            # recorded ancestor (e.g. Chrome window 關閉 vs a tab_item 關閉).
+            if (
+                live_i > skip_from
+                and not agreed_usable_before_mismatch
+                and not tolerated_mismatch
+            ):
+                return False
             # Non-empty live prefix: every returned node already agreed.
             if liv_chain:
                 if tolerated_mismatch and not tolerated_generic_row:

@@ -927,6 +927,7 @@ def _merge_middle_click_autoscroll(
     debug["signals_before"] = before
     debug["signals_after"] = after
     debug["signal_kind"] = "middle_click"
+    debug["scroll_gesture"] = True
     return replace(
         first,
         end_screenshot_path=last.end_screenshot_path or last.screenshot_path or first.end_screenshot_path,

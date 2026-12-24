@@ -179,3 +179,22 @@ def test_stop_sealed_last_pair_merges_without_after_hwnd_or_url() -> None:
     assert len(merged) == 1
     assert merged[0].window_snapshot_debug["signals_after"]["scroll"] == {"vertical": 71.4}
 
+
+def test_merged_autoscroll_keeps_scroll_verify_when_focus_moves() -> None:
+    from src.recorder.verify_signals import signal_verify_fields
+
+    after = _signals(58.9, url="")
+    after["focused"] = {"name": "step button", "value": "", "control_type": "button"}
+    event = coalesce_middle_click_autoscroll(_pair(after=after))[0]
+    debug = event.window_snapshot_debug
+    assert debug["scroll_gesture"] is True
+    fields = signal_verify_fields(
+        debug["signals_before"],
+        debug["signals_after"],
+        kind="middle_click",
+        scroll_gesture=bool(debug.get("scroll_gesture")),
+    )
+    assert fields.get("scroll") == {"vertical": 58.9}
+    assert fields.get("scroll_host") == _host()
+
+

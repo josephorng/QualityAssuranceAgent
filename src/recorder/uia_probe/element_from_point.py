@@ -58,7 +58,7 @@ from src.recorder.uia_probe.parents import (
 )
 from src.recorder.uia_probe.labels import (
     control_type_token_from_id,
-    is_usable_uia_landmark_label,
+    is_usable_efp_leaf_label,
     is_weak_efp_hub_label,
     resolve_usable_uia_probe_label,
     control_type_id_from_token,
@@ -435,7 +435,7 @@ def _efp_point_child_hit_dict(
     label = resolve_usable_uia_probe_label(name=name, value=value)
     if (
         not label
-        or not is_usable_uia_landmark_label(label)
+        or not is_usable_efp_leaf_label(label)
         or is_weak_efp_hub_label(label)
     ):
         return None

@@ -240,7 +240,7 @@ def _uia_primary_is_not_uia_sourced(
     if not label:
         return False
     efp_labels = {
-        _visible_text(det.text)
+        _detection_meaningful_label(det)
         for det in detections
         if _detection_source(det) == "uia_efp"
     }

@@ -145,11 +145,17 @@ def _usable_uia_landmark_label(text: str | None) -> bool:
     """True when a UIA string is short/stable enough to seed recording landmarks.
 
     Rejects URL-like names and ultra-long AutomationIds that replay soft-match
-    poorly and should not count toward the UIA-sufficiency gate.
+    poorly and should not count toward the UIA-sufficiency gate. Icon-glyph
+    Names (only FindAll-free EFP peers carry them) stay usable.
     """
-    from src.recorder.uia_probe import is_usable_uia_landmark_label
+    from src.recorder.uia_probe import (
+        is_icon_glyph_uia_label,
+        is_usable_uia_landmark_label,
+    )
 
-    return is_usable_uia_landmark_label(_visible_text(text))
+    return is_usable_uia_landmark_label(
+        _visible_text(text)
+    ) or is_icon_glyph_uia_label(text)
 
 
 def _detection_source(det: UiDetection) -> str:

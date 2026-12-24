@@ -19,6 +19,7 @@ from src.recorder.uia_probe.parents import (
 )
 from src.recorder.uia_probe.labels import (
     canonicalize_uia_shell_status_label,
+    is_usable_efp_leaf_label,
     is_usable_uia_landmark_label,
     is_weak_efp_hub_label,
     resolve_usable_uia_probe_label,
@@ -222,7 +223,7 @@ def efp_payload_is_usable_labeled_leaf(payload: dict[str, Any] | None) -> bool:
     )
     if (
         not label
-        or not is_usable_uia_landmark_label(label)
+        or not is_usable_efp_leaf_label(label)
         or is_weak_efp_hub_label(label)
         or is_uia_desktop_root_name(label)
     ):

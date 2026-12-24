@@ -131,6 +131,7 @@ def _detect_recording_mouse_targets(
             # Drag-release analysis passes the press bar so slight off-track
             # drops stay UIA (click/start leaves this None → strict inside).
             forced_scrollbar_bbox=forced_scrollbar_bbox,
+            icon_detections=detections,
         )
 
     if efp_peer is not None:

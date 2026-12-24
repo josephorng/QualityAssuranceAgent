@@ -15,6 +15,8 @@ from cua_mcp.yolo_onnx import (
 )
 from src.recorder.vision_context.detections import (
     _bbox_area,
+    _detection_source,
+    _is_uia_family_source,
     _visible_text,
     _is_usable_uia_text_detection,
     _parse_screen_bbox_xywh,
@@ -136,6 +138,38 @@ def _efp_peer_local_bbox(
     )
 
 
+def _glyph_peer_icons(
+    glyph: str,
+    *,
+    local_bbox: tuple[int, int, int, int],
+    local_x: int,
+    local_y: int,
+    icon_detections: list[UiDetection] | None,
+) -> list[dict[str, Any]]:
+    """Icon metadata for an icon-glyph EFP peer.
+
+    Tightest non-UIA icon detection overlapping the leaf (click-containing
+    first); else the icon map's record for the glyph (the ``unknown_icon``
+    entry when the icon font is not in the map).
+    """
+    best: UiDetection | None = None
+    best_key: tuple[int, int] | None = None
+    for det in icon_detections or []:
+        if not det.icons or _is_uia_family_source(_detection_source(det)):
+            continue
+        if not _bboxes_overlap_xywh(local_bbox, det.bbox):
+            continue
+        covers = point_in_rect_xywh(int(local_x), int(local_y), det.bbox)
+        key = (0 if covers else 1, _bbox_area(det.bbox))
+        if best_key is None or key < best_key:
+            best, best_key = det, key
+    if best is not None:
+        return [dict(icon) for icon in best.icons if isinstance(icon, dict)]
+    from cua_mcp.icon_map import describe_text_icons
+
+    return describe_text_icons(glyph)
+
+
 def _efp_peer_detection_from_payload(
     element_from_point: dict[str, Any] | None,
     *,
@@ -146,6 +180,7 @@ def _efp_peer_detection_from_payload(
     focused_element: dict[str, Any] | None = None,
     timing_out: dict[str, Any] | None = None,
     forced_scrollbar_bbox: tuple[int, int, int, int] | None = None,
+    icon_detections: list[UiDetection] | None = None,
 ) -> UiDetection | None:
     """Build a FindAll-shaped UIA peer from stored press-time EFP.
 
@@ -168,6 +203,10 @@ def _efp_peer_detection_from_payload(
     ``focused_element`` bounds (label must agree) or a small click-local
     synthetic leaf for non-input peers.
 
+    Icon-glyph Names (``\\uf0f3``) keep the raw glyph as ``text`` for replay
+    and borrow ``icons`` from the overlapping YOLO/OCR icon in
+    ``icon_detections`` so the instruction reads 「通知鈴鐺」圖示.
+
     Returns ``None`` when bbox/label is missing or unusable, when a same-label
     labeled leaf already covers the click / overlaps the leaf, or when an
     overlapping FindAll input was named in place.
@@ -183,8 +222,9 @@ def _efp_peer_detection_from_payload(
         UIA_CONTROL_TYPE_SUFFIX,
         efp_payload_is_scrollbar_part,
         efp_scrollbar_parent_bbox_xywh,
+        is_icon_glyph_uia_label,
         is_input_host_control_type,
-        is_usable_uia_landmark_label,
+        is_usable_efp_leaf_label,
         is_weak_efp_hub_label,
         is_winforms_scrollbar_thumb_efp_name,
         ocr_uia_labels_soft_agree,
@@ -308,10 +348,11 @@ def _efp_peer_detection_from_payload(
     # Weak host generics (CoreInput) stay EFP-only; do not inject as FindAll peers.
     if (
         not label
-        or not is_usable_uia_landmark_label(label)
+        or not is_usable_efp_leaf_label(label)
         or is_weak_efp_hub_label(label)
     ):
         return None
+    glyph_label = is_icon_glyph_uia_label(label)
 
     # Note FindAll covering-label disagree for debug; still inject so both
     # channels remain editable and typed precedence can choose the primary.
@@ -373,7 +414,7 @@ def _efp_peer_detection_from_payload(
         )
 
     label_n = _visible_text(label).casefold()
-    for det in existing:
+    for det in existing if label_n else []:
         if _visible_text(det.text).casefold() != label_n:
             continue
         if point_in_rect_xywh(int(local_x), int(local_y), det.bbox):
@@ -385,10 +426,22 @@ def _efp_peer_detection_from_payload(
     peer_type = (
         control_type if control_type in UIA_CONTROL_TYPE_SUFFIX else None
     )
+    icons: list[dict[str, Any]] | None = None
+    if glyph_label:
+        icons = _glyph_peer_icons(
+            label,
+            local_bbox=local_bbox,
+            local_x=local_x,
+            local_y=local_y,
+            icon_detections=icon_detections,
+        )
+        if isinstance(timing_out, dict):
+            timing_out["efp_peer_icon_glyph"] = True
     return _detection_from_bbox(
         local_bbox,
         YOLO_CLASS_TEXT,
         text=label,
+        icons=icons,
         source="uia_efp",
         uia_control_type=peer_type,
     )

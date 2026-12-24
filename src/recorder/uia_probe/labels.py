@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from cua_mcp.icon_map import text_is_pua_only
 from src.recorder.uia_probe._constants import (
     DEFAULT_UIA_OVERSIZE_AREA_FRAC,
     DEFAULT_UIA_INPUT_CONTAINER_AREA_FRAC,
@@ -257,6 +258,32 @@ def is_usable_uia_landmark_label(text: str | None) -> bool:
     if visible.count("/") >= 3 and ("." in visible or "%" in visible):
         return False
     return True
+
+
+# Longer PUA runs are icon strips / decorative text, not one control.
+_MAX_ICON_GLYPH_LABEL_LEN = 2
+
+
+def is_icon_glyph_uia_label(text: str | None) -> bool:
+    """True when a UIA Name/Value is only icon-font Private Use Area glyphs.
+
+    Web icon fonts (Font Awesome bell ``\\uf0f3``, …) expose the glyph as the
+    accessibility Name. The glyph is a stable replay identity but unreadable,
+    so analysis names it from the overlapping YOLO/OCR icon instead.
+    """
+    visible = str(text or "").strip()
+    return 0 < len(visible) <= _MAX_ICON_GLYPH_LABEL_LEN and text_is_pua_only(
+        visible
+    )
+
+
+def is_usable_efp_leaf_label(text: str | None) -> bool:
+    """Landmark-usable label, or an icon-glyph Name on an ElementFromPoint leaf.
+
+    FindAll snapshots keep :func:`is_usable_uia_landmark_label` only; glyph
+    Names open the hub solely through the press/idle EFP leaf.
+    """
+    return is_usable_uia_landmark_label(text) or is_icon_glyph_uia_label(text)
 
 
 # Same floor as replay FindAll OCR-similarity picks (Search list-item Names, …).

@@ -195,7 +195,7 @@ async def _find_toggle_target(
         YoloOcrMoveFallback,
         bind_yolo_ocr_fallbacks,
     )
-    from test_select_mouse_target import _ocr_pending_for_boxes, _quiet_run_manager
+    from select_mouse_target_support import _ocr_pending_for_boxes, _quiet_run_manager
 
     uia_row = _detection_from_bbox(
         (10, 10, 120, 28), YOLO_CLASS_TEXT, text="龜速的網域|1", source="uia"

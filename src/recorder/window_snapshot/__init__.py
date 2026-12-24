@@ -4,11 +4,6 @@ from __future__ import annotations
 
 from src.recorder.window_snapshot._constants import (
     _CAPTION_HIT_SLACK_PX,
-    CaptionBounds,
-    CLICK_WINDOW_FUZZY_TITLE_MIN_LEN,
-    CLICK_WINDOW_FUZZY_TITLE_MIN_RATIO,
-    DESKTOP_SHELL_CLASS_NAMES,
-    RectXywh,
     _SW_MAXIMIZE,
     _SW_RESTORE,
     WINDOW_SETTLE_DELAY_S,
@@ -40,10 +35,8 @@ from src.recorder.window_snapshot.diff import (
     diff_snapshots,
     diff_snapshots_with_debug,
     settle_delay_for_click,
-    _windows_debug_list,
 )
 from src.recorder.window_snapshot.ocr_roi import (
-    _clip_xywh_to_image,
     resolve_live_ocr_roi_local,
     resolve_ocr_roi_local,
     resolve_recorded_ocr_roi_local,
@@ -56,12 +49,10 @@ from src.recorder.window_snapshot.snapshot import (
 )
 from src.recorder.window_snapshot.title_bar_close import (
     close_click_is_title_bar,
-    efp_close_click_hits_title_bar,
     _from_title_bar_close,
 )
 from src.recorder.window_snapshot.types import (
     ClickWindowInfo,
-    WindowDiffResult,
     WindowInfo,
     WindowStateChange,
 )
@@ -79,7 +70,6 @@ from src.recorder.window_snapshot.verify_predicate import (
     limit_state_to_step_windows,
     omit_click_window_for_chrome_tools,
     omit_foreground_when_structural,
-    predicate_has_structural_window_assertions,
     window_verify_from_debug,
     window_verify_has_assertions,
 )
@@ -92,16 +82,11 @@ from src.recorder.window_snapshot.verify_selectors import (
     click_window_identity_from_tool_calls,
     effective_window_verify_predicate,
     filter_disabled_window_verify,
-    _ITEMIZED_VERIFY_KEYS,
     normalize_window_verify_disabled,
     omit_click_window_from_tool_calls,
     window_verify_condition_enabled,
 )
-from src.recorder.window_snapshot.win32 import (
-    _pid_for_hwnd,
-    _process_name_for_pid,
-    _window_class_name,
-)
+from src.recorder.window_snapshot.win32 import _process_name_for_pid, _window_class_name
 from src.recorder.window_snapshot.window_change import (
     expected_outcome_for_window_change,
     format_window_change_hint,
@@ -117,21 +102,15 @@ __all__ = [
     "caption_button_bounds_for_window",
     "caption_button_role_at_point",
     "_CAPTION_HIT_SLACK_PX",
-    "CaptionBounds",
     "click_hits_caption_buttons",
-    "CLICK_WINDOW_FUZZY_TITLE_MIN_LEN",
-    "CLICK_WINDOW_FUZZY_TITLE_MIN_RATIO",
     "click_window_identity_from_tool_calls",
     "ClickWindowInfo",
-    "_clip_xywh_to_image",
     "close_click_is_title_bar",
-    "DESKTOP_SHELL_CLASS_NAMES",
     "diff_snapshots",
     "diff_snapshots_with_debug",
     "disappeared_windows_still_present",
     "dwm_caption_button_bounds",
     "effective_window_verify_predicate",
-    "efp_close_click_hits_title_bar",
     "ensure_recorded_click_window_maximized",
     "ensure_recorded_click_window_on_screen",
     "expected_outcome_for_window_change",
@@ -147,7 +126,6 @@ __all__ = [
     "is_agent_app_minimize",
     "is_agent_app_restore",
     "is_desktop_shell_click_window",
-    "_ITEMIZED_VERIFY_KEYS",
     "limit_appeared_to_later_foreground",
     "limit_disappeared_absent_from_next_before",
     "limit_state_to_step_windows",
@@ -158,11 +136,8 @@ __all__ = [
     "omit_click_window_for_chrome_tools",
     "omit_click_window_from_tool_calls",
     "omit_foreground_when_structural",
-    "_pid_for_hwnd",
-    "predicate_has_structural_window_assertions",
     "_process_name_for_pid",
     "reconcile_window_change_with_signals",
-    "RectXywh",
     "resolve_click_window",
     "resolve_live_ocr_roi_local",
     "resolve_ocr_roi_local",
@@ -184,8 +159,6 @@ __all__ = [
     "window_verify_from_debug",
     "window_verify_has_assertions",
     "window_verify_satisfied",
-    "WindowDiffResult",
     "WindowInfo",
-    "_windows_debug_list",
     "WindowStateChange",
 ]

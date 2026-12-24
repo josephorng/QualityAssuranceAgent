@@ -143,9 +143,9 @@ surprises cheaply, then move to the high-risk ones.
 - [x] `tests/test_runs_report_server.py` (2,734 lines)
 
 ### Phase 5: Wrap-up
-- [ ] Full test suite is green (or matches the Phase 0 baseline)
+- [x] Full test suite is green (or matches the Phase 0 baseline)
 - [ ] Final `nuitka.bat` build, then a smoke test of record and replay (in the VM if needed)
-- [ ] Optionally update callers to import from submodules directly, then slim down the re-exports
+- [x] Optionally update callers to import from submodules directly, then slim down the re-exports (private names only; public names still come from the facades)
 - [ ] Optional follow-up (needs real code changes, so outside this no-behavior-change refactor): break up `_find_mouse_point_attempt` in `cua_mcp/select_mouse_target/attempt.py`, one 2,634-line function
 - [x] Update `README.md` / `docs/` with the new layout
 - [x] Add a guideline (for example a Cursor rule) such as "keep modules under ~1,500 lines; split into a package when larger"
@@ -179,3 +179,4 @@ surprises cheaply, then move to the high-risk ones.
 | 2026-12-24 | Docs | `README.md` gained a "Code layout" section (the 12 packages and what each holds) and a note on the split test files and `tests/package_patch.py`. Old single-file paths in `docs/recording-flow.md`, `docs/replay-flow.md`, `docs/uia-replay-path.html`, `RECORDING_LOOPS.md`, and `VERIFICATION.md` now point to the submodule that defines each named function. |
 | 2026-12-24 | Cursor rules | Added `.cursor/rules/module-size-and-packages.mdc` (applies to `src/`, `cua_mcp/`, `app_*.py`: keep modules under ~1,500 lines, facade + submodule layout, mixins for huge classes, `global` and name-mangling cautions) and `.cursor/rules/tests-packages-and-patching.mdc` (applies to `tests/`: use `patch_package_global` / `patch_package`, patch stdlib/third-party objects directly, no direct module assignments, test file naming and `*_support.py` helpers). |
 | 2026-12-24 | Callers import private names from submodules | 60 imports in 41 production files (`src/`, `cua_mcp/`, `scripts/`, `app_ocr_verify_tk.py`) that took private names from a package facade now import them from the defining submodule; public names still come from the facade. `_log_info` still comes from `cua_mcp.select_mouse_target` because a test captures logs by patching it there. `app_ocr_viewer_tk.py` no longer star-imports `src.ocr_viewer` (nothing imports the launcher). Ruff output unchanged; all 40 changed modules import; full suite: 2,497 passed, 2 skipped. |
+| 2026-12-24 | Slimmed package facades | Removed 151 re-exports that nothing outside their package uses (mixin classes, internal helpers and constants, names whose callers now import from submodules) from 10 facades; `src.common.session_html` had none to drop and `src.hub` already exported nothing. Every removed name is still defined in its submodule. Kept `_pending_capture_path` (a test reads it through `__import__`). Ruff clean; all 306 modules under `src/`, `cua_mcp/` and the root scripts import; both OCR GUIs start; full suite: 2,497 passed, 2 skipped. |

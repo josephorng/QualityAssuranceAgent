@@ -25,14 +25,11 @@ Recording HTML rebuild POST to ``/api/runs/<id>/rebuild``.
 
 from __future__ import annotations
 
-from src.common.runs_report_server._constants import BUG_REPORT_SHARE_DIR
 from src.common.runs_report_server.event_add import add_recording_event
 from src.common.runs_report_server.event_delete import (
     delete_recording_event,
-    _delete_recording_event_files,
     delete_recording_events,
     purge_recording_event_from_session,
-    purge_recording_events_from_session,
     sync_recording_events,
 )
 from src.common.runs_report_server.event_edits import (
@@ -72,15 +69,12 @@ __all__ = [
     "apply_recording_event_text",
     "apply_recording_event_verify_conditions",
     "apply_recording_verifications",
-    "BUG_REPORT_SHARE_DIR",
     "delete_recording_event",
-    "_delete_recording_event_files",
     "delete_recording_events",
     "delete_run_report_folder",
     "ensure_runs_report_server",
     "pick_recording_event_target",
     "purge_recording_event_from_session",
-    "purge_recording_events_from_session",
     "rebuild_recording_html_report",
     "rename_recording_folder",
     "rerun_recording_event_yolo_ocr",

@@ -5,13 +5,10 @@ from __future__ import annotations
 from cua_mcp.select_mouse_target._shared import (
     _click_window_identity_log,
     CLICK_WINDOW_MISS_MESSAGE,
-    DEFAULT_OCR_ROI_PAD,
     EMPTY_IN_HUB_YOLO_MAX_EXTRA,
     EMPTY_IN_HUB_YOLO_SLEEP_S,
-    OCR_REUSE_MIN_IOU,
     RECORDED_ANCHOR_MISS_MESSAGE,
     _run_manager,
-    UI_CHANGE_MAD_THRESHOLD,
 )
 from cua_mcp.select_mouse_target.attempt import _find_mouse_point_attempt
 from cua_mcp.select_mouse_target.candidate_filter import (
@@ -36,7 +33,6 @@ from cua_mcp.select_mouse_target.capture_candidates import (
 from cua_mcp.select_mouse_target.detect_bgr import _detect_mouse_targets_from_bgr
 from cua_mcp.select_mouse_target.detections import (
     _dedupe_overlapping_detections,
-    DEFAULT_DEDUPE_OVERLAP_IOU_THRESHOLD,
     _detection_from_bbox,
     _expand_bbox_avoiding_text,
     _is_empty_unknown_detection,
@@ -51,7 +47,6 @@ from cua_mcp.select_mouse_target.detections import (
 from cua_mcp.select_mouse_target.disambiguate import (
     _finish_deferred_ocr_pendings,
     _matches_for_phrase,
-    _maybe_disambiguate_similar_selection,
     _phrase_match_pool,
     _write_yolo_ocr_sidecars,
 )
@@ -100,10 +95,8 @@ from cua_mcp.select_mouse_target.landmark_geometry import (
 )
 from cua_mcp.select_mouse_target.landmarks import (
     _anchor_type_suffix,
-    _box_edge_gap,
     _detections_same_place,
     _efp_gate_required_for_hub,
-    _GENERIC_CONTAINER_EFP_NAMES,
     _hub_is_input_or_scrollbar,
     _keep_uia_first_on_subtarget_efp_soft_miss,
     _live_html_overlay_fields,
@@ -131,12 +124,9 @@ from cua_mcp.select_mouse_target.overlays import (
 )
 from cua_mcp.select_mouse_target.similarity import (
     _detection_exact_match_to_query,
-    _detection_similarity_to_query,
-    _detections_label_similar,
     _detections_similar_to,
     _expand_keep_indices_with_similar,
     _label_similarity,
-    _MOUSE_FILTER_SIMILARITY_THRESHOLD,
     _normalize_recorded_anchor_label,
     _normalize_similarity_label,
     _recorded_anchor_label_similarity,
@@ -273,7 +263,6 @@ __all__ = [
     "_admit_unknown_icon_peers",
     "_anchor_type_suffix",
     "_assign_reused_ocr_texts",
-    "_box_edge_gap",
     "_build_move_mouse_timing",
     "_capture_and_detect_mouse_candidates",
     "_chebyshev_ring_offsets",
@@ -291,15 +280,11 @@ __all__ = [
     "_DATA_ITEM_EFP_STEP_X",
     "_DATA_ITEM_EFP_STEP_Y",
     "_dedupe_overlapping_detections",
-    "DEFAULT_DEDUPE_OVERLAP_IOU_THRESHOLD",
-    "DEFAULT_OCR_ROI_PAD",
     "_detect_mouse_targets_from_bgr",
     "_detection_exact_match_to_query",
     "_detection_from_bbox",
-    "_detection_similarity_to_query",
     "_detections_from_live_uia_snapshot",
     "_detections_from_uia_prefetched",
-    "_detections_label_similar",
     "_detections_same_place",
     "_detections_similar_to",
     "_distance_synth_to_det_bbox",
@@ -321,7 +306,6 @@ __all__ = [
     "_finish_mouse_ocr_pending",
     "_fold_prior_vision_pass",
     "_fresh_fingerprint_for_compare",
-    "_GENERIC_CONTAINER_EFP_NAMES",
     "_grab_selected_monitors",
     "_hub_is_input_or_scrollbar",
     "_in_hub_opposite_toggle_icon",
@@ -341,12 +325,10 @@ __all__ = [
     "_local_bbox_on_monitor",
     "_matches_for_phrase",
     "_matches_landmark_fallback_type",
-    "_maybe_disambiguate_similar_selection",
     "_merge_anchor_detections",
     "_merge_nearby_labels",
     "_monitor_geometry",
     "_monitor_index_from_image_path",
-    "_MOUSE_FILTER_SIMILARITY_THRESHOLD",
     "_mouse_select_fields_from_ocr_fallback_instruction",
     "_mouse_vision_plan",
     "_MouseOcrPending",
@@ -356,7 +338,6 @@ __all__ = [
     "_normalize_similarity_label",
     "_notify_replay_phase",
     "_ocr_fallback_keeps_scrollbar_metric",
-    "OCR_REUSE_MIN_IOU",
     "_OcrFrameEntry",
     "_offset_detection",
     "_offset_synth_lands_on_glyph",
@@ -406,7 +387,6 @@ __all__ = [
     "_try_uia_first_unique_select",
     "_twin_anchor_fits_hub",
     "_ui_change_mad",
-    "UI_CHANGE_MAD_THRESHOLD",
     "_uia_only_detections_for_click_window",
     "_uia_yolo_subtarget_preferred_class",
     "_UiChangeFingerprint",
